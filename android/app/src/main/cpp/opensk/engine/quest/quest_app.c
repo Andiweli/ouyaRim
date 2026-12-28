@@ -382,10 +382,11 @@ static struct { u32 fourcc; OskRecLookup t; } g_rows[32];
 static u32 g_nrows;
 #define RARE_PRKE OSK_FOURCC('P', 'R', 'K', 'E') /* read when the player takes a perk only: not kept (94 KB) */
 static const OskRecLookup *rows_of(u32 fourcc) {
-    for (u32 i = 0; i < g_nrows; i++) if (g_rows[i].fourcc == fourcc) return g_rows[i].t.ok ? &g_rows[i].t : NULL;
+    for (u32 i = 0; i < g_nrows; i++) if (g_rows[i].fourcc == fourcc) return osk_rec_lookup_need(&g_rows[i].t, fourcc) ? &g_rows[i].t : NULL;
     if (g_nrows >= sizeof g_rows / sizeof g_rows[0]) return NULL;
-    g_rows[g_nrows].fourcc = fourcc; /* a table the pak does not have is remembered too */
-    return osk_rec_lookup_open(&g_rows[g_nrows].t, fourcc) ? &g_rows[g_nrows++].t : (g_nrows++, NULL);
+    g_rows[g_nrows].fourcc = fourcc;
+    OskRecLookup *t = &g_rows[g_nrows++].t;
+    return osk_rec_lookup_need(t, fourcc) ? t : NULL;
 }
 static int app_form_row(void *user, u32 fourcc, u32 form, void *row, u32 cap) {
     (void)user;

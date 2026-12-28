@@ -23,6 +23,7 @@ struct AnimBuildOptions {
     bool adaptive_rate = true;       // try 10/15/20 Hz keys and keep the lowest rate within tolerance
     double rate_rot_tol_deg = 0.5;   // body-bone local rotation tolerance for a reduced key rate
     double rate_model_tol = 0.25;    // body-bone model-space position tolerance (units, 1 unit ~ 1.4 cm)
+    std::map<std::string, std::array<f32, 3>> lags; // appended bones that trail: move, turn, most (OskSkelLag)
     u32 extends_clip_bones = 0;      // T-CHARS4: OSKS with OSK_SKEL_F_EXTENDS (bones [0, n) = a base skeleton's)
 };
 
@@ -88,6 +89,9 @@ void anim_ref_model_positions(const HkxSkeleton &sk, const RefPose &p, std::vect
 int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array<f32, 12>> &world,
                          const std::map<std::string, std::string> &parent, const std::string &prefix,
                          double *shared_rot_deg, double *shared_trans, std::string *err);
+int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array<f32, 12>> &world,
+                         const std::map<std::string, std::string> &parent, std::vector<std::string> todo,
+                         double *shared_rot_deg, double *shared_trans, std::string *err); // these nodes
 
 // Converter line lists. which = "sets": the lines the shared set table (osk/anim_sets.h) needs (skeleton, extend,
 // project, anim); "all": the default list (human / wolf / draugr / dragon wildcard folders) + "sets".

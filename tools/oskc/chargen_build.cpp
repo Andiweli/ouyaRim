@@ -146,7 +146,7 @@ struct Db {
                 std::fprintf(stderr, "osk-chargen: %s\n", err.c_str());
                 return false;
             }
-            st.load_for_plugin(o.data_dir + "/Strings", p, o.lang);
+            st.load_for_plugin(o.data_dir, p, o.lang);
         }
         lo.set_strings(&st);
         if (!lo.build(&err)) {

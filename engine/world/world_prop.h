@@ -67,6 +67,7 @@ typedef struct OskWorldPropState {
     u8 owns_collision;
 } OskWorldPropState;
 int osk_world_prop_state(u32 ref_id, OskWorldPropState *out); /* 0 = never moved */
+u32 osk_world_prop_part_sets(u32 *of);                /* how many props have parts of their own in play, of so many */
 /* Object -> world of a loaded reference as it is now (of the whole mesh: a sequence of several parts moves them on top). */
 int osk_world_ref_matrix(u32 ref_id, f32 out[12]);
 u64 osk_world_ref_model(u32 ref_id); /* the model a loaded reference was placed with, 0 = none, or not loaded */

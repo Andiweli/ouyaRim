@@ -82,12 +82,16 @@ the time-of-day column order, the cinematic matrix (exact, SKYRIM_RENDERING.md "
     1.05 there). Per pixel the ratio stays within 0.96 to 1.09 for L ≤ 1 with the shipped whites, so the error of
     one scalar is at most about 4 % (white 0.85, sunlit highlights).
   - pivot: Skyrim's Avg.x, the slow channel of the eye adaptation (env.c `adapt_from_raw`, at the rates of §1.4),
-    which chases the scene luminance measured on the Vita's screen (`osk_gfx_scene_luma`: every picture turned back with the grade it was drawn with, engine/gfx/gfx_luma.h), with
-    no bounds (2026-12-21; it was held within 0.13..0.27 before). The measurement is about six frames old. So that a turn of
-    the view does not overshoot, the light seen is remembered by direction (gfx_luma.h `OskLumaView`: 32 x 32 octahedral, eight
-    height bands) and the present view's luminance is put together from that; a white pixel counts as "at least", a black one
-    as what is known of the place. Against the original (looking up from the ground, then down): it no longer brightens too
-    far and falls back; coming down it is 0.15 s later. A load door snaps it to the new place
+    which chases the scene luminance measured on the Vita's screen (`osk_gfx_scene_luma`), with no bounds (2026-12-21; it was held
+    within 0.13..0.27 before). **Measured as Skyrim does since 1.3.0**: every opaque program writes the light it draws into the
+    picture's alpha (`OSK_LIGHT`, inc_common.cg; blends leave the alpha alone), and a pass after the scene (light_f.cg, 32 x 18 points of
+    16 taps, gfx_post.c) reads colour and alpha: the colour turned back through the grade, or the alpha where the picture was cut at
+    white or black. The mean of the points is the picture's luminance, two frames old. Before, pixels cut at white or black were guessed
+    from what had been seen in that direction earlier. Against recordings of the original from the same six spots (noon, night,
+    snow, Dragonsreach, Bleak Falls Barrow, an inn; standing, looking down and up, sweeping, turning): the same settled values,
+    the trembling while turning is the original's (it was two to ten times that), the flash from night sky to ground 0.33
+    (original 0.29; it was 0.51), the dip at noon 0.26 (0.27; it was 0.15).
+    Check: script words `eye T`, `turn YAW PITCH YAW2 PITCH2 T` and `flicker T` (engine/app/app_script.h). A load door snaps it to the new place
     (`osk_env_adapt_reset`). Before the first measurement, and on the host, it is a CPU estimate of the adapted
     luminance:
     - exteriors `0.26 luma(ambient mean) + 0.33 luma(fog far colour) + 0.06 luma(sun_color)` (the last: §7). Without it: This is a least-squares fit to the mean frame

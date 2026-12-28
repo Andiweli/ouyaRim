@@ -112,6 +112,7 @@ const GxcStats *gxc_stats(void);
 /* ---- what the build's hooks tell the checker (gxc_hooks.c) and what the tests tell it themselves -------------------- */
 void gxc_note_alloc(void *p, u32 size);        /* a piece of a mapped block was handed out ... */
 void gxc_note_free(void *p);                   /* ... and given back */
+void gxc_note_trim(void *p, u32 size); /* its end was given back */
 void gxc_note_frame_alloc(void *p, u32 size, u32 frame); /* memory good for one frame */
 void gxc_note_frame_ring(u32 seg_size, int refused);
 void gxc_note_frame(u32 frame);                /* the frame being built (a new one when it differs) */

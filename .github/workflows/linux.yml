@@ -1,0 +1,43 @@
+# Linux: the converters and host tests built with GCC, and the conversion script and installer started with the
+# system Python. The Mac build uses Clang, so this is what keeps the host code building for GCC. No game data.
+name: linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev
+      - name: No OpenGL in the engine
+        run: sh scripts/check_no_gl.sh .
+      - name: Build (converters, osk-view, tests)
+        run: cmake --preset host && cmake --build --preset host
+      - name: Host tests
+        run: ctest --preset host -j 4 --timeout 600 --no-tests=error
+      - name: Converters start
+        run: |
+          set -e
+          out=$(./build/host/tools/oskc/osk-bsa 2>&1 || true)  # no arguments: prints usage, exits 2
+          echo "$out" | grep -qi usage
+      - name: Conversion script and installer start
+        run: |
+          set -e
+          python3 scripts/convert_all.py --list > /dev/null
+          # no Skyrim here: it must stop with its message and "@@ END fail"
+          out=$(python3 scripts/convert_all.py --data "$RUNNER_TEMP/nothing" --out "$RUNNER_TEMP/out" 2>&1) && exit 1
+          echo "$out" | grep -q "no Skyrim.esm"
+          python3 scripts/opensk_install.py status
+          python3 -c "import curses, sys; sys.path.insert(0, 'scripts'); import opensk_install"

@@ -187,6 +187,8 @@ static int app_notices(const OskCombatant *c, u32 who) {
     memcpy(h.pos, b.pos, sizeof h.pos);
     h.eye_z = 0.9f * b.cap_height;
     h.noise = 1.f, h.size = 1, h.exterior = !DR.interior, h.moving = b.moving;
+    OskQuestActorStats st;
+    if (b.sneaking) h.sneaking = 1, h.skill = osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), who, b.npc_id, &st) ? (f32)st.skill[OSK_AV_SNEAK - OSK_AV_FIRST_SKILL] : 15.f;
     h.flying = b.flies;
     h.invisible = (u8)app_magic_has_status(who, OSK_MGEF_ARCH_INVISIBILITY);
     const f32 dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);

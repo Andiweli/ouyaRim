@@ -222,6 +222,7 @@ static void sit_place(const f32 p[3], f32 h) { /* there, on his feet (a placed p
 }
 static void sit_forget(void) { /* taken elsewhere, a load */
     km_forget();
+    ps_forget();
     if (!SU.state) return;
     osk_actors_furn_take(0, 0);
     if (osk_quest_app_sys()) osk_quest_player_plays(osk_quest_app_sys(), 0), osk_quest_player_sits(osk_quest_app_sys(), 0);
@@ -236,8 +237,8 @@ static void sit_event(void *user, const OskAnimEvent *ev, const char *text) {
     const char *snd = event_sound(text);
     if (snd) {
         const f32 at[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 90.f};
-        cb_named_sound(snd, at);
-    } else if (osk_quest_app_sys()) osk_quest_anim_event(osk_quest_app_sys(), 0x14u, text);
+        clip_sound(0x14u, snd, at, 0);
+    } else if (!clip_sound_stop(0x14u, text) && osk_quest_app_sys()) osk_quest_anim_event(osk_quest_app_sys(), 0x14u, text);
 }
 /* When the enter clip hands over to the next ("00NextClip"), else its end. */
 static void sit_next_event(void *user, const OskAnimEvent *ev, const char *text) {

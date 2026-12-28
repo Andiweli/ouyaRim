@@ -1,0 +1,5 @@
+/* effect2_pa_add_px_f.cg - effect2_pa_add_f with the effect lighting per pixel (osk_effect_light_px). */
+#define OSK_LIGHT_PX 1
+#define OSK_PALETTE 1
+#define OSK_ADDITIVE 1
+#include "inc_effect2_frag.cg"

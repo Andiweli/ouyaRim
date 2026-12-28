@@ -97,6 +97,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     n = normalize(osk_nm_tilt(n, aTangent));
 #endif
     float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
+#ifdef OSK_SNOW
+    float cover = osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w);
+    aColor.rgb *= osk_cover_tint(uDraw[OSK_D_SUN].w, cover);
+#endif
 #if defined(OSK_TREE) && !defined(OSK_NO_SOFT)
     /* sun factor = saturate(N.L) + saturate(smoothstep(wrapped N.L) - smoothstep(N.L)) (inc_lit_vert.cg); for
      * wrap >= 0 the difference is already in [0, 1], so both smoothsteps run as one float2. wrap < 0 is clamped
@@ -163,7 +167,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     half3 k = aColor.rgb * vFog.a;
 #ifdef OSK_SNOW
     /* Fold projected snow into vFog/vLight in the vertex shader so shadow-free snow uses standard lit_nosh_f / lit_at_nosh_f (0 extra frag ops!). */
-    float sw = osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w);
+    float sw = cover;
     vFog.rgb += (half3)((amb_part + sun_part) * OSK_SNOW_RGB * sw) * k;
     vLight = half4((half3)((amb_part + sun_part) * (1.0 - sw)) * k, alpha);
 #else
@@ -178,7 +182,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vLight = half4((half3)amb_part * k, alpha);
 #ifdef OSK_SNOW
     vShPos = float3(sh_tmp.x, sh_tmp.y, sh_tmp.z - bias);
-    vSun = half4((half3)sun_part * k, (half)(osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w)));
+    vSun = half4((half3)sun_part * k, (half)cover);
 #else
     vShUV = sh_tmp.xy;
     vSun = half4((half3)sun_part * k, (half)(sh_tmp.z - bias));
@@ -191,7 +195,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
 #ifdef OSK_SNOW
     vShPos = sh_tmp;
-    vSun = half4((half3)(sun_part * k_sh) * k, (half)(osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w)));
+    vSun = half4((half3)(sun_part * k_sh) * k, (half)cover);
 #else
     vShUV = sh_tmp.xy;
     vSun = half4((half3)(sun_part * k_sh) * k, (half)sh_tmp.z);

@@ -52,6 +52,8 @@ const char *osk_cg_label(u32 label_id);    /* OSK_CG_LABEL_* */
 u32 osk_cg_race_count(void);
 const OskCgRace *osk_cg_race(u32 i);
 int osk_cg_race_find(u32 form);            /* index or -1 */
+/* The bare skin of a race, sex, slot (0x4 body and feet, 0x8 hands): diffuse, normal, subsurface texture keys. 0 = the models' own. */
+int osk_cg_race_skin(u32 race, int female, u32 slot, u64 tex[3]);
 
 /* Look editing. */
 void osk_cg_look_default(OskCgLook *l, u32 race_index, int female); /* race defaults (parts, tints, colours) */

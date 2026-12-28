@@ -54,6 +54,12 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(test_audio_ui_save_parity PRIVATE m)
 endif()
 
+osk_add_test(ui_swf_retry_test ui_swf_retry_test.c
+  LIBS osk_audio osk_ui osk_swf osk_chargen osk_game osk_save osk_inventory osk_quest osk_script osk_hud osk_asset osk_platform osk_core)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(ui_swf_retry_test PRIVATE m)
+endif()
+
 if(TARGET osk_actor AND TARGET osk_quest AND TARGET osk_game AND TARGET osk_world)
   osk_add_test(test_ai_physics_stealth_crime_parity test_ai_physics_stealth_crime_parity.c
     LIBS osk_actor osk_quest osk_game osk_world osk_anim osk_asset osk_platform osk_core)

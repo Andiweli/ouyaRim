@@ -145,6 +145,7 @@ typedef struct OskResStats {
     u32 tail_bytes;         /* sidecar CPU memory */
     u32 tail_hits;          /* total textures created from a sidecar tail (no storage read) */
     u32 tail_stale;         /* total sidecar entries rejected: the mounted pak entry differs (rebuild the sidecar) */
+    u32 tex_trims;          /* total textures read again at a smaller size to make room for others (shares of the memory) */
     u32 tex_downgrades;     /* total full textures dropped back to their tail under budget pressure */
     u32 requests_issued;    /* total stream requests issued by the residency manager */
     /* T-P5: main-thread cost of creating resources in completion callbacks (renderer *_create + dependency acquire),
@@ -195,6 +196,13 @@ void osk_res_set_budget(u32 type, u32 bytes); /* from now on; what is over it go
 void osk_res_set_upgrades(u32 in_flight); /* max_upgrades_in_flight from now on */
 
 OskResMesh osk_res_mesh_acquire(u64 key, f32 priority);
+/* The mesh with another skin on: on its SKIN materials the textures of a look, set once at the start (looks 1 ..). Look 0, or one
+ * that is not set: the mesh itself. A mesh of its own beside that one, released like any other. */
+#define OSK_RES_SKIN_LOOKS 64
+#define OSK_RES_SKIN_SWAPS 12
+typedef struct OskResSkinSwap { u64 from, diffuse, normal, subsurface; } OskResSkinSwap; /* from: the diffuse it takes the place of */
+void osk_res_set_skin_look(u32 look, const OskResSkinSwap *s, u32 n);
+OskResMesh osk_res_mesh_acquire_as(u64 key, u32 look, f32 priority);
 OskResTexture osk_res_texture_acquire(u64 key, f32 priority);
 OskResTerrain osk_res_terrain_acquire(u64 key, f32 priority);
 void osk_res_release(OskResHandle h);
@@ -245,6 +253,7 @@ int osk_res_mesh_has_lod_cells(OskResMesh h);
 int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]);
 OskResState osk_res_state(OskResHandle h);
 u32 osk_res_texture_first_mip(OskResTexture h); /* resident base level (0 = full chain) */
+void osk_res_texture_says(u64 key, char *out, u32 size); /* tests: one texture's size and why, and all of them together */
 u32 osk_res_draw_state(OskResHandle h);         /* OSK_RES_DRAW_* (ignores the draw gate setting) */
 /* What a material's texture is at (test logs): slot 0 diffuse, 1 normal, 2 glow, 3 env or palette, 4 extra. NULL = none there. */
 const char *osk_res_mesh_texture_note(OskResMesh h, u32 material, u32 slot, char *buf, u32 cap);
@@ -287,8 +296,9 @@ typedef struct OskResMeshIoHint {
     u32 skin_vb_bytes;
     struct OskSkinView **skv_ptr;  /* asset/skin_view.h: a body's pieces against the view (NULL = none); claimed the same way */
     struct OskFxTrim **fx_ptr;     /* asset/fx_trim.h: haze that is partly transparent (NULL = none); claimed the same way */
+    const struct OskMeshLevels *levels; /* asset/mesh_brim.h: the detail levels' index lists to take in place of the payload's (NULL = those are
+                                           fine). runs_ptr goes with them */
     struct OskMeshRuns **runs_ptr; /* asset/mesh_runs.h: the mesh's index lists cut into runs (NULL = none); claimed like skin_vb_ptr */
-    const struct OskMeshBrim *brim; /* asset/mesh_brim.h: what the detail levels lack at the open edges (NULL = nothing) */
 } OskResMeshIoHint;
 const OskResMeshIoHint *osk_res_mesh_io_hint(void);
 

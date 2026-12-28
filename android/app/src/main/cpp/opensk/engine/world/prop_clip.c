@@ -177,7 +177,9 @@ int osk_prop_anim_sample(const OskPropAnimHeader *h, const OskPropTrack *t, f32 
     for (int i = 0; i < 3; i++) p[i] = a->pos[i] + (b->pos[i] - a->pos[i]) * u;
     for (int i = 0; i < 4; i++) dot += a->rot[i] * b->rot[i];
     for (int i = 0; i < 4; i++) q[i] = a->rot[i] * (1.f - u) + (dot < 0.f ? -u : u) * b->rot[i];
-    osk_m34_from_quat(q, p, a->scale + (b->scale - a->scale) * u, m);
+    const int seen = a->scale >= 0.5f; /* it is there until the key that hides it, and does not shrink on the way to it */
+    osk_m34_from_quat(q, p, !seen ? 0.f : b->scale < 0.5f ? a->scale : a->scale + (b->scale - a->scale) * u, m);
+    if (!seen) return -1;
     if (!is_identity(m)) return 1;
     identity(m);
     return 0;

@@ -105,8 +105,8 @@ typedef struct OskWorldConfig {
      * OSK_WORLD_GRID_HYST=0, Vita ux0:data/opensk/world_grid_hyst.txt containing 0. */
     u32 grid_hyst;            /* default 1 */
     /* T-FADERANGE (clean-room behaviour report / 00472d50 + 00c6b620 + 00c6ba40: Skyrim's per-object fade range): an
-     * exterior ref of world radius r has far = min(2048 * (N - 1) - r, 10 r) (no 10 r cap for Visible-When-Distant refs),
-     * near = 0.6 far (near floor 500, raising far below 1000 to 1000), N = 2 * detail_radius + 1; with k = fade_range *
+     * exterior ref of world radius r has far = min(2048 * (N - 1) - r, 10 r) (what has a distant version: no end),
+     * near = 0.6 far (near floor 500, raising far below 1000 to 1000), N = 5 (OSK_FADE_GRID); with k = fade_range *
      * fade_range_mult it stops being drawn beyond k (near + 0.7 (far - near)) (fade score 0.3) and comes back inside
      * k (near + 0.3 (far - near)) (score 0.7) — engine/world/lod_select.h osk_fade_range. HOST env OSK_WORLD_FADE_RANGE,
      * Vita ux0:data/opensk/world_fade_range.txt (a number: 0 = off, 1 = Skyrim's range). */
@@ -239,6 +239,7 @@ typedef struct OskWorldStats {
     u32 cells_ring_hidden;    /* T-W3: ready cells kept only by hysteresis, not drawn (last build_draws) */
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
+    u32 draws_cloud;          /* the weather's cloud banks (last build_draws) */
     u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
     u32 billboards;           /* issue #4: billboard submeshes turned to the camera (last build_draws) */
     u32 refs_shaded;          /* refs drawn out of the sun (sunshade.osk) */
@@ -504,7 +505,7 @@ typedef struct OskWorldPhysRef { u32 cell_id, ref_index; f32 world[12]; } OskWor
 void osk_world_set_phys_refs(const OskWorldPhysRef *refs, u32 count);
 /* Doors that stand open or swing: each is drawn as these meshes instead of its placement, as soon as all of them are
  * loaded. Replaces the list (max OSK_WORLD_DOORS); call every frame. */
-#define OSK_WORLD_DOORS 32
+#define OSK_WORLD_DOORS 64
 #define OSK_WORLD_DOOR_PARTS 13
 typedef struct OskWorldDoorPart { u64 mesh; f32 world[12], sphere[4]; /* radius < 0: not seen now */ } OskWorldDoorPart;
 /* Several entries may share a form_id, each with a `slot` of its own (a set piece's dozens of stones): they show, and the
@@ -549,14 +550,26 @@ void osk_world_emit_update(const f32 tod_weight[4]);
 const u8 *osk_world_emit_lookup(u32 ref_form_id);
 s32 osk_world_emit_curve_index(u32 ref_form_id); /* -1 = not listed; O(1) lookup via osk_world_emit_curve_color */
 const u8 *osk_world_emit_curve_color(u32 curve);
+/* Weather clouds (osk/env.h OSK_ENV_CLOUDS_KEY_PATH, world_clouds.c): the cloud banks around the mountains, there at any
+ * distance, each while the weather lists it. `payload` must outlive the world, NULL clears; returns their number, -1 =
+ * invalid. _update, once a frame: the weather, the one before, how far it has come (0..1) and its sky statics colour. */
+int osk_world_clouds_set(const void *payload, u32 size);
+void osk_world_clouds_update(u32 weather, u32 previous, f32 share, const f32 rgb[3]);
+u32 osk_world_cloud_count(void);
+/* A placed reference: its kind (_color: what tints it now, [3] = 0: not drawn), -1 = no cloud. Those drawn by the layer
+ * itself get a kind that is never drawn. */
+s32 osk_world_cloud_kind(u32 base_form_id, u16 ref_flags);
+const u8 *osk_world_cloud_color(u32 kind);
+#define OSK_WORLD_CLOUD_CURVES 0x4000u /* + the kind: the curve of such a reference */
+s32 osk_world_emit_ref_curve(u32 ref_form_id, u32 base_form_id, u16 ref_flags); /* its cloud's, else its emittance's, else -1 */
 const u8 *osk_world_emit_light(u32 ref_form_id); /* a placed light whose colour follows an XEMI target, else NULL */
 
 /* T-SNOW projected snow (osk/snow.h, world_snow.c): `payload` (OSK_SNOW_KEY_PATH entry) must outlive the world; NULL = none.
  * Returns the STAT count, -1 = invalid (no snow). Set before the first cell is parsed: cells read it as they load. _ramps:
- * (ramp_scale, ramp_bias) per parameter index, for osk_gfx_set_snow. _lookup: OskDrawItem.snow of a base form (0 = none). */
+ * (ramp_scale, ramp_bias, colour, glows) per parameter index, for osk_gfx_set_snow. _lookup: OskDrawItem.snow of a base form (0 = none). */
 int osk_world_snow_set(const void *payload, u32 size);
 u32 osk_world_snow_count(void);
-const f32 (*osk_world_snow_ramps(u32 *count))[2];
+const f32 (*osk_world_snow_ramps(u32 *count))[4];
 u8 osk_world_snow_lookup(u32 base_form_id);
 
 /* osk/sunshade.h (OSK_SUNSHADE_KEY_PATH), the same way: the references the sun does not reach; returns how many. _lookup:

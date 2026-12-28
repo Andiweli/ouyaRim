@@ -17,18 +17,17 @@ const OskRecLookup *ui_tab(const char type[5]) {
     const u32 cs = (fc * 2654435761u) >> 26;
     if (s_tab_cache[cs].idx && s_tab_cache[cs].fcc == fc) {
         const u32 idx = s_tab_cache[cs].idx - 1u;
-        return s_tab[idx].t.ok ? &s_tab[idx].t : NULL;
+        return osk_rec_lookup_need(&s_tab[idx].t, fc) ? &s_tab[idx].t : NULL;
     }
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
         if (!s_tab[i].open) {
             memcpy(s_tab[i].type, type, 5);
             s_tab[i].open = 1;
-            osk_rec_lookup_open(&s_tab[i].t, fc);
         }
         if (!memcmp(s_tab[i].type, type, 4)) {
             s_tab_cache[cs].fcc = fc;
             s_tab_cache[cs].idx = (u8)(i + 1u);
-            return s_tab[i].t.ok ? &s_tab[i].t : NULL;
+            return osk_rec_lookup_need(&s_tab[i].t, fc) ? &s_tab[i].t : NULL;
         }
     }
     return NULL;

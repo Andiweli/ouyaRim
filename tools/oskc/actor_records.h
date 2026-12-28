@@ -37,6 +37,7 @@ struct Result {
     std::set<u64> payload_keys;              // keys of the payloads above (filled when moved into records.osk)
     std::vector<std::string> meshes_needed;  // every skinned .nif referenced by an 'NPCA' row (sorted, unique)
     std::vector<std::string> wardrobe;       // every model the player could wear, and see of it in first person
+    std::vector<std::string> skin_textures;  // of the races' own skins ('ASKN'), which no mesh names
     std::vector<std::string> static_meshes_needed;  // F4: rigid attachments ('ATTA' weapons), static .nif
     std::map<u32, LookParts> look_parts;     // key = the 'NPCA' key
     std::map<u32, std::string> shields;      // ARMO worn on the arm (biped slot 39, no body) -> its model

@@ -224,14 +224,23 @@ static void ride_pose(BRig *r, const OskBodyFrame *f, f32 dt) {
         }
         *B.ride_last = *p;
         heading_world(B.ride_world, R->heading, R->pos);
+        if (f->scale > 0.f && f->scale != 1.f) { /* his height: about the saddle, where he sits */
+            f32 *w = B.ride_world, seat[3];
+            const f32 s[3] = {R->saddle[3], R->saddle[7], R->saddle[11]};
+            mat34_point(w, s, seat);
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++) w[i * 4 + j] *= f->scale;
+            for (int i = 0; i < 3; i++) w[i * 4 + 3] = seat[i] - (w[i * 4] * s[0] + w[i * 4 + 1] * s[1] + w[i * 4 + 2] * s[2]);
+        }
     } else *B.pb = *B.ride_last;
     if (B.ride_w <= 0.f) B.ride_in = R ? R->at_once : 0;
     B.ride_w = R && B.ride_in ? 1.f : approach(B.ride_w, R ? 1.f : 0.f, 5.f, dt);
     if (B.ride_w < 1.f) { /* his own pose where he stands, seen from the horse */
         f32 inv[12], rel[12];
         const f32 *w = B.ride_world;
+        const f32 s2 = w[0] * w[0] + w[4] * w[4] + w[8] * w[8]; /* (his height, squared) */
         for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++) inv[i * 4 + j] = w[j * 4 + i];
+            for (int j = 0; j < 3; j++) inv[i * 4 + j] = w[j * 4 + i] / s2;
         for (int i = 0; i < 3; i++) inv[i * 4 + 3] = -(inv[i * 4] * w[3] + inv[i * 4 + 1] * w[7] + inv[i * 4 + 2] * w[11]);
         mat34_mul(inv, r->world, rel);
         pose_place(&r->skel, B.pa, rel);

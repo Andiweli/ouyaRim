@@ -249,6 +249,19 @@ int main(void) {
         CHECK(peak > 0);
         for (int i = 0; i < 24 * 20; i++) osk_hud_build(&hud, &e, &list);
         CHECK(hud.note_count == 0);
+        /* a word of power: the shout's name and the word in dragon letters under it, which stay longer */
+        CHECK(osk_hud_shout_update(&hud, "Unrelenting Force", "Fus") == 0 && hud.note_count == 1);
+        u32 under = 0;
+        int last = 0;
+        for (int i = 0; i < 24 * 12 && hud.note_count; i++) {
+            osk_hud_build(&hud, &e, &list);
+            u32 n = 0;
+            for (u32 k = 0; k < list.quad_count; k++) n += list.quads[k].image == 1 && list.quads[k].y > 122.f && list.quads[k].y < 170.f && list.quads[k].x > 380.f && list.quads[k].x < 580.f;
+            if (n > under) under = n;
+            if (n) last = i;
+        }
+        printf("word of power: %u letters under the title, the last gone after %d steps\n", under, last);
+        CHECK(under == 3 && hud.note_count == 0);
         /* subtitle: centred, bottom aligned, wraps */
         static OskHudList sub;
         memset(&sub, 0, sizeof sub);

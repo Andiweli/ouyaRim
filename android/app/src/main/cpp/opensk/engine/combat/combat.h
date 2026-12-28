@@ -31,6 +31,7 @@
 #ifndef OSK_COMBAT_H
 #define OSK_COMBAT_H
 
+#include <math.h>
 #include <osk/anim_attacks.h>
 #include <osk/types.h>
 
@@ -149,6 +150,11 @@ f32 osk_combat_weapon_damage(f32 base_damage, f32 skill, int power, const OskCom
 f32 osk_combat_skill_factor(f32 skill, int npc, const OskCombatGmst *g);
 /* What armour skill makes of a piece's rating: the player fArmorRatingPCBase..PCMax, others fArmorRatingBase..Max. */
 f32 osk_combat_armor_skill_factor(f32 skill, int npc, const OskCombatGmst *g);
+/* A worn piece's rating with that factor: rounded up, before the perks (TESV.exe 0x475a30). */
+static inline f32 osk_combat_armor_piece(f32 rating, f32 skill_factor) {
+    const f32 ar = rating * skill_factor; /* (as a float: 20 * 1.2 is 24, not a little more) */
+    return rating > 0.f ? ceilf(ar) : 0.f;
+}
 /* Fraction of damage removed by armour (0..fMaxArmorRating/100). */
 f32 osk_combat_armor_reduction(f32 armor_rating, u32 pieces, const OskCombatGmst *g);
 f32 osk_combat_fall_damage(f32 height, int npc, const OskCombatGmst *g);
@@ -228,6 +234,7 @@ typedef struct OskArmorPiece {
     u8 is_shield;     /* 1 = Shield (adds AR, does not count toward 4-piece body armor set perks) */
     u8 is_gauntlet;   /* 1 = Hands slot (supplies base AR for Fists of Steel when heavy) */
     u8 set_tag;       /* non-zero armor material/set tag for Matching Set check */
+    u32 form;         /* for OskArmorCalcIn.perk */
 } OskArmorPiece;
 
 typedef struct OskArmorCalcIn {
@@ -243,6 +250,8 @@ typedef struct OskArmorCalcIn {
     u8 deft_movement;     /* 10% melee dodge chance if 4+ light pieces */
     u8 npc;               /* the wearer is not the player */
     const OskCombatGmst *gmst; /* NULL: the defaults */
+    f32 (*perk)(void *user, u32 form, f32 rating); /* the wearer's "Modify Armor Rating", may be NULL */
+    void *perk_user;
 } OskArmorCalcIn;
 
 typedef struct OskArmorCalcOut {
@@ -460,6 +469,7 @@ typedef struct OskCombatant {
     f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
     f32 slips[OSK_SLIPS_MAX]; /* when the player struck it by mistake lately (osk_combat_slip) */
     u8 slip_n;
+    u8 wronged;              /* the player struck it without a cause: killing it is murder, whether it fights back or not */
     u8 threatens, threats;   /* it warns the player off (osk_combat_threat); how often it did with the player in the middle ring */
     u16 ring[3];             /* how near the player may come: it threatens, attacks after a while, attacks at once (0 0 0: it does not ask) */
     f32 threat_t;            /* since it last threatened */

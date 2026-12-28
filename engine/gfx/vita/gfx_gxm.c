@@ -10,7 +10,7 @@
  * into cached CPU records at create time.
  */
 #include "gfx/gfx_bench.h"
-#include "gfx/gfx_luma.h"
+
 #include <arm_neon.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -118,6 +118,11 @@ void gfx_mem_free_now(const GfxMem *m) {
     gfx_range_free(&g_gfx.pool[m->pool].range, m->node);
 }
 
+void gfx_mem_trim(const GfxMem *m, u32 size) {
+    if (!m->ptr || m->node == GFX_NONE) return;
+    gfx_range_trim(&g_gfx.pool[m->pool].range, m->node, size);
+}
+
 static void retire_frees(void);
 static void wait_frame(u32 frame);
 
@@ -206,45 +211,6 @@ static atomic_int s_flip_late_us = -1; /* worst arrival after a vblank since gfx
 /* osk_gov_feedback's measure (gfx_governor.h). */
 int gfx_flip_late_take(void) { return atomic_exchange_explicit(&s_flip_late_us, -1, memory_order_relaxed); }
 
-/* The picture's light for the eye adaptation (gfx/gfx_luma.h), taken here when the picture has just gone on the screen: the GPU is
- * done with it and nothing is drawn into it before the next flip. (The game thread used to look for a finished picture among
- * the last two; with the GPU a full queue behind there was none for as long as the view stayed heavy, and the eye stood still.)
- * One quarter of its points each time, 1,152 reads of uncached memory (0.2 ms); every second picture while nothing changes. */
-static OskLumaRead s_lread[4];
-static atomic_uint s_lreads; /* taken so far: the newest is s_lread[(s_lreads - 1) & 3] */
-static void luma_read(const DisplayData *d) {
-    static u32 phase, busy = 8u;
-    static f32 last[OSK_LUMA_PHASES];
-    if (d->width < 64u || d->height < 64u || (!busy && (d->frame & 1u))) return;
-    const u32 *px = (const u32 *)d->address;
-    const u32 at = atomic_load_explicit(&s_lreads, memory_order_relaxed);
-    OskLumaRead *q = &s_lread[at & 3u];
-    u32 sum = 0, blacks = 0, k = 0;
-    for (u32 j = 0; j < OSK_LUMA_GY; j++)
-        for (u32 i = 0; i < OSK_LUMA_GX; i++, k++) {
-            u32 x, y, c[OSK_LUMA_RUN], r = 0, g = 0, bl = 0, white = 0, black = 0;
-            osk_luma_point(phase, i, j, d->width, d->height, &x, &y);
-            vst1q_u32(c, vld1q_u32(px + y * d->pitch + x)); /* 4 pixels cost one read of uncached memory */
-            for (u32 n = 0; n < OSK_LUMA_RUN; n++) {
-                const u32 cr = c[n] & 0xFFu, cg = (c[n] >> 8) & 0xFFu, cb = (c[n] >> 16) & 0xFFu;
-                r += cr, g += cg, bl += cb;
-                black += 54u * (cr < 2u) + 183u * (cg < 2u) + 18u * (cb < 2u);
-                white += cg > 250u;
-            }
-            const u32 l = (13927u * r + 46884u * g + 4725u * bl + 32768u * OSK_LUMA_RUN) / (65536u * OSK_LUMA_RUN);
-            q->lum[k] = (u8)(l < 255u ? l : 255u);
-            q->white[k] = (u8)(white * 255u / OSK_LUMA_RUN);
-            q->black[k] = (u8)(black / OSK_LUMA_RUN);
-            sum += l, blacks += black;
-        }
-    q->frame = d->frame, q->phase = phase, q->lit = blacks != 255u * OSK_LUMA_RUN * OSK_LUMA_POINTS;
-    const f32 shown = (f32)sum / (255.f * (f32)OSK_LUMA_POINTS);
-    busy = fabsf(shown - last[phase]) > 0.02f ? 8u : busy ? busy - 1u : 0u;
-    last[phase] = shown;
-    phase = (phase + 1u) % OSK_LUMA_PHASES;
-    atomic_store_explicit(&s_lreads, at + 1u, memory_order_release);
-}
-
 static void display_callback(const void *data) {
     const DisplayData *d = (const DisplayData *)data;
     static u64 last_flip_us;
@@ -274,7 +240,6 @@ static void display_callback(const void *data) {
     } else {
         last_flip_us = 0;
     }
-    luma_read(d);
 }
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -1022,10 +987,8 @@ void gfx_viewport_far(void) { /* every fragment at depth 0.99999: behind all geo
     sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * k, g_gfx.rw * k, g_gfx.rh * k, -(f32)g_gfx.rh * k, 0.99999f, 0.0f);
 }
 
-static OskLumaMeter s_luma; /* noted by the thread that draws, read by the game thread after osk_gfx_rt_sync */
 void osk_gfx_end_frame(void) {
     if (!g_gfx.in_scene) return;
-    osk_luma_cover(&s_luma, g_gfx.frame, g_gfx.overlay, g_gfx.fade);
     gfx_glow_mix();
     if (gfx_post_wanted()) {
         sceGxmEndScene(g_gfx.ctx, NULL, NULL);
@@ -1047,6 +1010,7 @@ void osk_gfx_end_frame(void) {
     sceGxmEndScene(g_gfx.ctx, NULL, &n);
     g_gfx.end_scene_us = gfx_time_us();
     g_gfx.in_scene = 0;
+    gfx_light_pass();
     sceGxmPadHeartbeat(&g_gfx.disp_surf[g_gfx.back], g_gfx.disp_sync[g_gfx.back]);
     gfx_seq_grab();
 
@@ -1128,26 +1092,6 @@ void osk_gfx_end_frame(void) {
 void gfx_publish_frame(void) {
     g_gfx.stats_pub = g_gfx.stats;
     g_gfx_extra_pub = g_gfx_extra;
-}
-
-void gfx_luma_note(const OskFrameView *view) {
-    OskLumaView v;
-    osk_luma_view(&v, view->view, view->proj, view->cam_pos);
-    osk_luma_note(&s_luma, g_gfx.frame, view->grade, &v);
-}
-
-f32 osk_gfx_scene_luma(const OskFrameView *now, f32 *shown) {
-    static u32 taken;
-    const u32 n = atomic_load_explicit(&s_lreads, memory_order_acquire);
-    if (n - taken > 3u) taken = n - 3u;
-    for (; taken != n; taken++) {
-        const OskLumaRead *q = &s_lread[taken & 3u];
-        /* nothing but black from the start on is the emulator, which does not show the CPU its pictures */
-        if ((q->lit || s_luma.n) && osk_luma_known(&s_luma, q->frame)) osk_luma_add(&s_luma, q);
-    }
-    OskLumaView v;
-    osk_luma_view(&v, now->view, now->proj, now->cam_pos);
-    return osk_luma_scene(&s_luma, &v, shown);
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats_pub; }

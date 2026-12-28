@@ -11,7 +11,15 @@
 #define OSK_CORE_JOBS_H
 
 #include <osk/types.h>
+
+/* g++ before C++23 has no C atomics, and its <stdatomic.h> does not compile as C++ at all, so host tests
+ * that include this header from C++ get a member of the same size and alignment instead. They only need
+ * the layout of OskJobCounter; the job system itself is compiled as C. */
+#if defined(__cplusplus) && !defined(__clang__) && __cplusplus <= 202002L
+#define OSK_JOBS_NO_C_ATOMICS 1
+#else
 #include <stdatomic.h>
+#endif
 
 #define OSK_JOBS_MAX_WORKERS 4
 #define OSK_JOBS_QUEUE_SIZE 1024 /* power of two */
@@ -20,8 +28,7 @@ typedef void (*OskJobFn)(void *arg);
 
 /* Zero-initialise before first use. Reusable after osk_jobs_wait returns. */
 typedef struct OskJobCounter {
-#if defined(__cplusplus) && !defined(__clang__) && __cplusplus <= 202002L
-    /* g++ before C++23 has no C atomics: same size and alignment (host tests that include this from C++) */
+#ifdef OSK_JOBS_NO_C_ATOMICS
     alignas(int) volatile int pending;
 #else
     atomic_int pending;

@@ -353,19 +353,20 @@ static void test_ambient_and_grade(OskEnv &e) {
     s = at(e, 12.0f);
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 4; c++) CHECK_NEAR(s.grade[r][c], r == c ? 1.0 : 0.0, 1e-5);
-    /* a screen effect's tint: colour and amount both go to it by its amount, so alone half of it shows as a quarter */
+    /* screen effects' tints: their mean, each by its amount, as strong as the strongest; the weather's counts among them */
     OskEnvImod m;
     std::memset(&m, 0, sizeof m);
     m.active = 1;
     for (f32 &v : m.mult) v = 1.0f;
-    m.tint[0] = 1.0f, m.tint[1] = 0.8f, m.tint[2] = 0.4f, m.tint[3] = 0.5f;
-    const f32 was = s.image.tint_amount, red = s.image.tint[0];
+    m.tint[0] = 0.5f, m.tint[1] = 0.4f, m.tint[2] = 0.2f, m.tint[3] = 0.5f, m.tint_sum = 0.5f; /* (1, 0.8, 0.4) by a half */
+    const f32 was = s.image.tint_amount;
     osk_env_set_imod(&e, &m);
     s = at(e, 12.0f);
     osk_env_set_imod(&e, nullptr);
     CHECK_NEAR(was, 0.0, 1e-6);
-    CHECK_NEAR(s.image.tint_amount, 0.25, 1e-5);
-    CHECK_NEAR(s.image.tint[0], (red + 1.0) / 2, 1e-5);
+    CHECK_NEAR(s.image.tint_amount, 0.5, 1e-5);
+    CHECK_NEAR(s.image.tint[0], 1.0, 1e-5);
+    CHECK_NEAR(s.image.tint[2], 0.4, 1e-5);
 }
 
 // T-LIGHT: sun * imagespace sunlight scale, tonemap white folded into the grade, calibrated exterior pivot; A/B legacy.
@@ -578,13 +579,13 @@ static void test_selection(const Payload &p) {
     osk_env_update(&a, 6.0f, &s);
     for (int i = 0; i < 4; i++) osk_env_update(&a, 6.0f, &s);
     CHECK(s.weather_form_id == ID_CLEAR);
-    // a child worldspace uses the parent's regions
+    // a child worldspace has its climate's weathers, never those of its parent's region at the same coordinates (TESV.exe 0x7537e0)
     osk_env_update(&b, 0.3f, &s);
     osk_env_update(&b, 0.3f, &s);
     osk_env_set_position(&b, 500, 500);
     CHECK(osk_env_set_exterior(&b, ID_CITY) == OSK_OK);
     osk_env_evaluate(&b, &s);
-    CHECK(s.weather_form_id == ID_RAIN || s.weather_form_id == ID_SNOW);
+    CHECK(s.weather_form_id == ID_CLEAR);
     CHECK(s.transition == 1.0f);
     CHECK(osk_env_set_exterior(&b, 0xDEAD) == OSK_ERR_NOT_FOUND);
 }

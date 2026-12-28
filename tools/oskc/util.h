@@ -66,6 +66,9 @@ bool write_text(const std::string &path, const std::string &s);
 std::vector<std::string> read_lines(const std::string &path);  // trims, skips empty and '#' lines
 bool file_exists(const std::string &path);
 void make_dirs(const std::string &path);
+// The names in `dir` ("." and ".." left out), sorted, so what a converter makes never depends on the order the
+// file system hands entries out: macOS and Linux hand them out differently. Empty if `dir` cannot be read.
+std::vector<std::string> list_dir(const std::string &dir);
 
 // Normalised data-relative path: lowercase, '/', no leading "data/" or '/'. Matches osk_path_key.
 std::string norm_path(const std::string &p);

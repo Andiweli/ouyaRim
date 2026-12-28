@@ -5,6 +5,7 @@
  * records into cached CPU memory and builds SceGxmTexture descriptors. Vertex/index/texel data are
  * used exactly where they were read. *_destroy defers the GPU free behind the frame fence.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +18,7 @@
 #include <osk/skin.h>
 #include <osk/world.h>
 
+#include "asset/mesh_brim.h"
 #include "asset/resource.h"
 #include "gfx/gfx_actorshade.h"
 #include "gfx/gfx_lightset.h"
@@ -342,10 +344,21 @@ static int glow_mapped(const OskMaterial *m, int layout) {
      * only the plain LIT / LIT_NM classes (FACEGEN / SKIN / HAIR reuse their extra texture slots) */
     return (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) &&
            (m->flags & OSK_MAT_GLOW) && m->glow_key &&
-           !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
+           !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
                          OSK_MAT_TREE_ANIM | OSK_MAT_LAYER_PARALLAX)) &&
            (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) &&
            !(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && !s_glowmap_off;
+}
+
+/* The same for the per-vertex lit programs, which plants and everything with an alpha test draw with (Blackreach's
+ * mushrooms, burnt rubble, spriggans): lit_glow*_f, lit_glow_at*_f. */
+static int glow_mapped_vl(const OskMaterial *m, int layout) {
+    OskMaterial t = *m;
+    if (osk_material_shines(m) && !(m->flags & OSK_MAT_ALPHA_TEST)) return 0;
+    t.flags &= ~(u32)(OSK_MAT_ALPHA_TEST | OSK_MAT_AT_SOLID | OSK_MAT_TREE_ANIM);
+    if (t.shader_class == OSK_SHADER_FOLIAGE) t.shader_class = OSK_SHADER_LIT;
+    else if (!(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_TREE_ANIM))) return 0;
+    return glow_mapped(&t, layout);
 }
 
 /* C6 (mesh.h [v1.11]): an opaque static normal-mapped material with Skyrim's multi-layer parallax draws with the
@@ -360,7 +373,7 @@ static int layer_parallax(const OskMaterial *m, int layout) {
 }
 
 /* ---- T-EFFECT2 (effect_fast.txt): fitted effect palettes (osk/effpal.h), copied by osk_gfx_set_effect_palettes ---- */
-#define GFX_MAX_EFFPALS 512
+#define GFX_MAX_EFFPALS 1024
 static OskEffPal s_effpal[GFX_MAX_EFFPALS];
 static u32 s_effpal_count;
 
@@ -473,13 +486,16 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
             return;
         }
         *vs = nm ? "litnm_skin_v" : "lit_skin_v";
-        *fs = nm ? "litnm_fast_nosh_f" : (at ? "lit_at_nosh_f" : "lit_nosh_f");
+        *fs = nm ? "litnm_fast_nosh_f" : at ? (glow_mapped_vl(m, layout) ? "lit_glow_at_nosh_f" : "lit_at_nosh_f") : "lit_nosh_f";
         return;
     }
     switch (m->shader_class) {
     case OSK_SHADER_FOLIAGE:
-        if (osk_material_shines(m)) { *vs = "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; return; } /* two-sided metal, no plant: foliage_v fades close by */
-        *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; return;
+        if (osk_material_shines(m)) { *vs = "lit_v"; *fs = at ? (glow_mapped_vl(m, layout) ? "lit_glow_at_f" : "lit_at_f") : "lit_f"; return; } /* two-sided metal, no plant: foliage_v fades close by */
+        *vs = "foliage_v";
+        if (glow_mapped_vl(m, layout)) *fs = at ? "lit_glow_at_nosh_f" : "lit_glow_nosh_f";
+        else *fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
+        return;
     case OSK_SHADER_WATER: *vs = "water_v"; *fs = "water_f"; return;
     case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
     case OSK_SHADER_LOD:
@@ -499,8 +515,11 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         }
         if (nm && mat_has_specular(m)) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
         else if (nm) { *vs = "litnm_v"; *fs = "litnm_f"; }
-        else if (m->flags & OSK_MAT_TREE_ANIM) { *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; }
-        else { *vs = "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        else if (m->flags & OSK_MAT_TREE_ANIM) {
+            *vs = "foliage_v";
+            if (glow_mapped_vl(m, layout)) *fs = at ? "lit_glow_at_nosh_f" : "lit_glow_nosh_f";
+            else *fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
+        } else { *vs = "lit_v"; *fs = at ? (glow_mapped_vl(m, layout) ? "lit_glow_at_f" : "lit_at_f") : "lit_f"; }
         return;
     }
 }
@@ -516,9 +535,10 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     }
     /* Glow-mapped materials keep the glow sampler in their point-light twins (lit glow fragments are per-vertex lit,
      * so the lit_pl4_v family feeds them unchanged; the normal-mapped ones take the pl2 glow fragments). */
-    if (strstr(fs, "_glow_f") || strstr(fs, "_glow_nosh_f")) {
-        if (!strcmp(vs, "lit_v") && !strcmp(fs, "lit_glow_f")) *pvs = "lit_pl4_v";
-        else if (!strcmp(vs, "lit_skin_v") && !strcmp(fs, "lit_glow_nosh_f")) *pvs = "lit_skin_pl4_v";
+    if (strstr(fs, "_glow_f") || strstr(fs, "_glow_nosh_f") || strstr(fs, "_glow_at_")) {
+        if (!strcmp(vs, "lit_v") || !strcmp(vs, "lit_shv_v")) *pvs = "lit_pl4_v";
+        else if (!strcmp(vs, "foliage_v") || !strcmp(vs, "foliage_shv_v")) *pvs = "foliage_pl4_v";
+        else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
         else if ((!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) && strstr(fs, "_glow_f")) {
             *pvs = "litnm_pl2_v";
             *pfs = "litnm_pl2_glow_f";
@@ -602,10 +622,10 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
         if (!synth && height_u > 8.0f && !(m->flags & OSK_MAT_DECAL)) {
             if (!strcmp(vs, "foliage_v")) {
                 vs = "foliage_shv_v";
-                fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
+                if (!strstr(fs, "_glow_")) fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
             } else if (height_u < PLANT_LOW_U && !strcmp(vs, "lit_v") && at && (m->flags & OSK_MAT_TWO_SIDED)) {
                 vs = "lit_shv_v";
-                fs = "lit_at_nosh_f";
+                fs = strstr(fs, "_glow_") ? "lit_glow_at_nosh_f" : "lit_at_nosh_f";
             }
         }
         /* W2 synthetic meshes (world/synth_mesh.h): dedicated vertex programs, fast 3-varying fragment */
@@ -863,6 +883,21 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
             for (int i = 0; i < 3; i++) b->v[OSK_M_SPEC][i] = e ? e->corner[0][i] / 255.0f : 1.0f;
         }
     }
+    if (!effect && !synth && (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) && !(m->flags & OSK_MAT_TREE_ANIM)) {
+        /* soft, rim and back light of a body (osk_edge_light, skinned programs) */
+        const OskEffPal *e = effpal_find(osk_edge_key(m->diffuse_key));
+        if (!e) e = effpal_find(osk_edge_key(m->normal_key));
+        b->v[OSK_M_PARAMS][2] = 0.0f;
+        if (e) {
+            const u8 *s = e->corner[0], *k = e->corner[1];
+            const int on = (m->flags & (OSK_MAT_SOFT_LIGHT | OSK_MAT_RIM_LIGHT)) != 0;
+            b->v[OSK_M_PARAMS][1] = m->flags & OSK_MAT_RIM_LIGHT ? 1.0f + half_to_f32(m->param_h[1]) : 1.0f;
+            b->v[OSK_M_PARAMS][2] = m->flags & OSK_MAT_SOFT_LIGHT ? half_to_f32(m->param_h[0]) : 0.0f;
+            b->v[OSK_M_EXTRA1][2] = on ? (f32)((u32)s[0] << 16 | (u32)s[1] << 8 | s[2]) : 0.0f;
+            b->v[OSK_M_EXTRA1][3] = (f32)((u32)k[0] << 16 | (u32)k[1] << 8 | k[2]);
+            if (b->v[OSK_M_EXTRA1][2] + b->v[OSK_M_EXTRA1][3] <= 0.0f) b->v[OSK_M_PARAMS][1] = 0.0f;
+        }
+    }
     /* foliage_shv_v's shadow bias over the shadow map's depth (~2350 u): 20 u clears roots sunk into the ground; a crown
      * is a caster itself and sways, so what shades a branch is at least 60 u nearer to the sun */
     if (!effect && !synth && (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)))
@@ -946,6 +981,52 @@ static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
     if (*node == GFX_NONE) return NULL;
     memset(s_cpu_arena + off, 0, count * sizeof(GfxSubDraw)); /* fields a create path does not set read as 0 */
     return (GfxSubDraw *)(s_cpu_arena + off);
+}
+
+/* The mean longest edge of a submesh's triangles, in the mesh's units. */
+static f32 mesh_edge(const OskMeshHeader *h, const u8 *base, const OskSubmesh *sm) {
+    const u16 *ix = (const u16 *)(base + h->index_offset) + sm->index_first;
+    const u8 *vb = base + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride;
+    f32 sum = 0.0f;
+    const u32 tris = sm->index_count / 3u;
+    for (u32 t = 0; t < tris; t++) {
+        f32 p[3][3], most = 0.0f;
+        for (int k = 0; k < 3; k++) {
+            if (ix[t * 3u + (u32)k] >= sm->vertex_count) return 0.0f;
+            const s16 *q = (const s16 *)(vb + (size_t)ix[t * 3u + (u32)k] * h->vertex_stride);
+            for (int a = 0; a < 3; a++) p[k][a] = (f32)q[a] * h->pos_scale[a];
+        }
+        for (int k = 0; k < 3; k++) {
+            const f32 *u = p[k], *v = p[(k + 1) % 3];
+            const f32 l = (u[0] - v[0]) * (u[0] - v[0]) + (u[1] - v[1]) * (u[1] - v[1]) + (u[2] - v[2]) * (u[2] - v[2]);
+            if (l > most) most = l;
+        }
+        sum += sqrtf(most);
+    }
+    return tris ? sum / (f32)tris : 0.0f;
+}
+
+/* Takes the detail levels' lists that reach to the mesh's open edges (asset/mesh_brim.h). The payload's own come last in it,
+ * with tables that are read by now: they go, so the mesh needs hardly more memory than before. */
+static void take_levels(GfxMeshObj *m, const OskMeshHeader *h, const OskMeshLevels *l) {
+    if (!m->subs || m->lod_cells || l->submeshes != m->sub_count || l->levels != m->lod_levels ||
+        gfx_mem_alloc(l->index_count * 2u, 16, GFX_POOL_CDRAM, &m->lod_mem) < 0) {
+        free(m->runs); /* their boxes are for those lists */
+        m->runs = NULL;
+        return;
+    }
+    OskMeshLodRange *rg = (OskMeshLodRange *)(m->subs + m->sub_count); /* (the cached copy of the payload's) */
+    const u32 n = (u32)l->levels * l->submeshes;
+    u32 own = ~0u;
+    for (u32 k = 0; k < n; k++)
+        if (rg[k].index_count && rg[k].index_first < own) own = rg[k].index_first;
+    memcpy(rg, osk_mesh_levels_ranges(l), n * sizeof *rg);
+    memcpy(m->lod_mem.ptr, osk_mesh_levels_indices(l), l->index_count * 2u);
+    m->lod_ranges = m->lod_ranges_gpu = rg;
+    m->lod_ib = (const u16 *)m->lod_mem.ptr;
+    const u32 end = h->index_offset + h->index_count * 2u;
+    if (own >= h->index_count && own != ~0u && h->submesh_offset < end && h->material_offset < end && h->vertex_offset < end)
+        gfx_mem_trim(&m->mem, h->index_offset + own * 2u);
 }
 
 GfxMeshTable g_gfx_mesh_tab;
@@ -1319,6 +1400,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1, d->program_sum = 0; g_gfx_skipped_submeshes++; }
         d->eff_lit = h->material_count && (mt->flags & OSK_MAT_EFFECT_LIT) && mt->effect_lighting &&
                      ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
+        d->eff_edge = d->eff_lit && h->vertex_format != OSK_VF_SKINNED ? mesh_edge(h, base, &sm[i]) : 0.0f;
+        d->eff_plain = h->material_count && !(mt->flags & OSK_MAT_EFFECT_LIT) && ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
         d->program_solid = d->program_solid_pl = 0;
         d->at_two = 0;
         if (d->program >= 0 && d->program_pal < 0 && h->material_count && !osk_synth_kind(h) && at_two_step(mt, h->vertex_format)) {
@@ -1352,13 +1435,20 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
         d->xtex = GFX_XTEX_NONE;
+        /* the program without the alpha test (program_solid) samples the glow map that the tested one has no use for:
+         * spriggans, flame atronachs */
+        OskMaterial solid = *mt;
+        if (d->program_solid) {
+            solid.flags &= ~(u32)(OSK_MAT_ALPHA_TEST | OSK_MAT_AT_SOLID);
+            if (d->at_two) solid.shader_class = OSK_SHADER_LIT_NM;
+        }
         if (h->material_count && h->vertex_format == OSK_VF_SKINNED) {
             if (mt->shader_class == OSK_SHADER_FACEGEN) d->xtex = GFX_XTEX_FACEGEN;
             else if (mt->shader_class == OSK_SHADER_SKIN && osk_actorshade_subsurface(mt)) d->xtex = GFX_XTEX_SKIN;
             else if (d->program_pal >= 0 && mt->shader_class == OSK_SHADER_EYE) d->xtex = GFX_XTEX_EYE;
-            else if (d->program >= 0 && glow_mapped(mt, h->vertex_format)) d->xtex = GFX_XTEX_GLOW;
+            else if (d->program >= 0 && (glow_mapped(&solid, h->vertex_format) || glow_mapped_vl(mt, h->vertex_format))) d->xtex = GFX_XTEX_GLOW;
         } else if (h->material_count && d->program >= 0 &&
-                   (glow_mapped(mt, h->vertex_format) || layer_parallax(mt, h->vertex_format))) {
+                   ((glow_mapped(&solid, h->vertex_format) || glow_mapped_vl(mt, h->vertex_format)) || layer_parallax(&solid, h->vertex_format))) {
             d->xtex = GFX_XTEX_GLOW; /* C6: the multi-layer parallax inner layer binds as a glow map (unit 2) */
         } else if (is_water(mt)) d->xtex = GFX_XTEX_WATER;
         d->shine = 0;
@@ -1398,6 +1488,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                  (mt->shader_class == OSK_SHADER_FOLIAGE || (mt->flags & OSK_MAT_TREE_ANIM));
     }
     m->plant = (u8)plant;
+    if (io_hint && io_hint->levels) take_levels(m, h, io_hint->levels);
     free(sm_heap);
     free(mat_heap);
     p->kind = PEND_FREE; /* memory ownership moves to the mesh */
@@ -1455,6 +1546,7 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) { osk_gfx_rt_sync();
         g_gfx.cskin_bind_bytes -= m->cpu_skin_vb_bytes;
     }
     gfx_mem_free_deferred(&m->mem);
+    gfx_mem_free_deferred(&m->lod_mem);
     if (m->mat_mem.node != GFX_NONE) gfx_mem_free_deferred(&m->mat_mem);
     memset(m, 0, sizeof *m);
     gfx_handles_free(&s_mesh_h, mesh);
@@ -2142,7 +2234,7 @@ void gfx_resource_audit(OskGfxAudit *a, int log_details) {
     for (u32 i = 0; i < GFX_MAX_MESHES; i++) {
         const GfxMeshObj *m = &s_mesh[i];
         if (!m->subs || !m->mem.ptr || m->mem.node == GFX_NONE) continue; /* raw meshes (sky dome, bench) are not owned */
-        u32 kb = mem_kb(&m->mem) + mem_kb(&m->mat_mem);
+        u32 kb = mem_kb(&m->mem) + mem_kb(&m->mat_mem) + mem_kb(&m->lod_mem);
         int main = m->mem.pool == GFX_POOL_MAIN;
         if (m->is_terrain) {
             a->terrains++;
@@ -2209,3 +2301,5 @@ void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
              g_gfx.pool[GFX_POOL_CDRAM2].size >> 10, count_cdram2 ? "counted (gfx_cdram2_budget)" : "headroom, not counted", used_kb, b.reserve_kb, mb_max_kb - mb_now_kb, GFX_BUDGET_SYNTH_KB,
              b.headroom_kb, b.cdram2_short_kb, *mesh_mb, *texture_mb, *terrain_mb);
 }
+
+#include "gfx_audit.inc.h"

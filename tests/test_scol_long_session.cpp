@@ -2,7 +2,7 @@
 // for every mesh ever seen, so after enough places every new mesh got none and the player fell through floors
 // (Dragonsreach arrived with 242 of its 831 instances after hours of the main quest). Dragonsreach, then ruins and
 // caves until the table must have been reclaimed, then Dragonsreach again: the same instances.
-// Needs $OSK_REAL_DATA or ~/OpenSK-Vita-data/ (else skipped, 77).
+// Needs $OSK_REAL_DATA, $OSK_DATA or ~/OpenSK-Vita-data/ (else skipped, 77).
 #include "app_test_paks.h"
 extern "C" {
 #include "quest/quest.h"
@@ -51,8 +51,10 @@ static u32 travel(u32 cell, f32 x, f32 y, f32 z, const char *name) {
 }
 
 int main() {
-    const char *e = std::getenv("OSK_REAL_DATA"), *home = std::getenv("HOME");
-    s_dir = e ? e : std::string(home ? home : "") + "/OpenSK-Vita-data/";
+    const char *e = std::getenv("OSK_REAL_DATA");
+    if (!e || !*e) e = std::getenv("OSK_DATA");  /* what the rest of the suite is told, so one variable is enough */
+    const char *home = std::getenv("HOME");
+    s_dir = e && *e ? e : std::string(home ? home : "") + "/OpenSK-Vita-data/";
     if (s_dir.back() != '/') s_dir += '/';
     struct stat sb;
     for (const char *f : {"interiors.osk", "collision.osk", "meshes.osk"})

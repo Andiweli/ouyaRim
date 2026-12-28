@@ -114,7 +114,7 @@ static void describe(char *mesh, size_t nm, char *mat, size_t nt) {
         return;
     }
     const OskMeshHeader *h = (const OskMeshHeader *)(const void *)a->ptr;
-    if (gxc_opt.mesh_name) gxc_opt.mesh_name(a->ptr, a->size, mesh, nm);
+    if (gxc_opt.mesh_name) gxc_opt.mesh_name(a->ptr, a->made, mesh, nm);
     if (!mesh[0])
         snprintf(mesh, nm, "mesh %016llx (%u vertices, %u submeshes)", (unsigned long long)a->id, (unsigned)h->vertex_count,
                  (unsigned)h->submesh_count);

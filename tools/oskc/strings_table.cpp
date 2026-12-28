@@ -2,10 +2,11 @@
 
 #include <osk/utf8.h>
 
+#include "util.h"
+
 #include <cctype>
 #include <cstdio>
 #include <cstring>
-#include <dirent.h>
 
 namespace osk {
 namespace esm {
@@ -106,37 +107,16 @@ bool StringTables::add_table(const std::string &plugin_name, const u8 *data, siz
     return true;
 }
 
-int StringTables::load_for_plugin(const std::string &dir, const std::string &plugin_name, const std::string &lang) {
+int StringTables::load_for_plugin(const std::string &data_dir, const std::string &plugin_name, const std::string &lang) {
     std::string stem = plugin_name;
     size_t dot = stem.find_last_of('.');
     if (dot != std::string::npos) stem = stem.substr(0, dot);
     static const char *ext[3] = {"STRINGS", "DLSTRINGS", "ILSTRINGS"};
     int n = 0;
     for (int k = 0; k < 3; k++) {
-        std::string path = dir + "/" + stem + "_" + lang + "." + ext[k];
-        FILE *f = std::fopen(path.c_str(), "rb");
-        // Windows installations can use different filename casing on a case-sensitive host.
-        if (!f) {
-            DIR *d = opendir(dir.c_str());
-            if (d) {
-                const std::string wanted = lower(stem + "_" + lang + "." + ext[k]);
-                while (dirent *entry = readdir(d)) {
-                    if (lower(entry->d_name) == wanted) {
-                        f = std::fopen((dir + "/" + entry->d_name).c_str(), "rb");
-                        break;
-                    }
-                }
-                closedir(d);
-            }
-        }
-        if (!f) continue;
-        std::fseek(f, 0, SEEK_END);
-        long sz = std::ftell(f);
-        std::fseek(f, 0, SEEK_SET);
-        std::vector<u8> buf(sz > 0 ? (size_t)sz : 0);
-        size_t got = buf.empty() ? 0 : std::fread(buf.data(), 1, buf.size(), f);
-        std::fclose(f);
-        if (got == buf.size() && add_table(plugin_name, buf.data(), buf.size(), k == 0 ? 0 : 1)) n++;
+        std::vector<u8> buf;
+        if (!oska::read_file_nocase(data_dir, "Strings/" + stem + "_" + lang + "." + ext[k], buf)) continue;
+        if (add_table(plugin_name, buf.data(), buf.size(), k == 0 ? 0 : 1)) n++;
     }
     if (n) to_utf8(tables_[lower(plugin_name)], lang);
     return n;

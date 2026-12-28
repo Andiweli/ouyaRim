@@ -709,7 +709,7 @@ static void test_console_names(void) {
     static const struct { const char *shrt, *lng, *args; } k_app[] = {
         {"sqv", "ShowQuestVars", "MQ101"}, {"sqs", "ShowQuestStages", "MQ101"}, {"sgtm", "SetGlobalTimeMultiplier", "0.5"},
         {"sucsm", "SetUFOCamSpeedMult", "4"}, {"psb", "PlayerSpellBook", ""}, {"killall", "KillAllActors", ""},
-        {"resetai", "ResetAI", ""}, {"removespell", "RemoveSpellFromActor", "00012FCD"}, {"removeperk", "RemovePerkFromActor", "000BABED"},
+        {"resetai", "ResetAI", ""}, {"removespell", "RemoveSpellFromActor", "00012FCD"}, {"equipitem", "EquipItem", "00012EB7"}, {"unequipitem", "UnequipItem", "00012EB7"}, {"removeperk", "RemovePerkFromActor", "000BABED"},
         {"addshout", "AddShoutToActor", "00013E07"}, {"startquest", "StartQuest", "MQ102"}, {"stopquest", "StopQuest", "MQ102"},
         {"fw", "ForceWeather", "0010A230"}, {"sw", "SetWeather", "0010A230"}, {"movetoqt", "MoveToQuestTarget", "MQ101"},
         {"sexchange", "SexChange", ""}, {"coe", "CenterOnExterior", "5 -3"}, {"inv", "ShowInventory", ""},

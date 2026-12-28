@@ -4,19 +4,26 @@
  *   OSK_FIT the greyscale-to-palette colour as a bilinear function of (texture green, row v = vertex colour x base
  *           colour): SPEC row = its 4 corners (0,0) (0,1) (1,0) (1,1) as (green, v), packed r * 65536 + g * 256 + b
  *           (osk/effpal.h). mul / add are graded here: the fragment needs no palette read and no grade.
- * mul.a = vertex alpha x material alpha x view-angle falloff, as effect_v / particle_v. */
+ * mul.a = vertex alpha x material alpha x view-angle falloff, as effect_v / particle_v.
+ *   OSK_LIGHT_PX the effect lighting is left to the fragment (osk_effect_light_px), as Skyrim does it: beams and mist cards run
+ *           over hundreds of units without a vertex, far past a lamp's reach. OSK_FIT then grades in the fragment too, and its fog is
+ *           vFogAdd. */
 #ifdef OSK_ADDITIVE
 void osk_effect2_add(half4 col, float3 lit, float4 cpos, out half4 vMul)
 {
     half4 fog = osk_fog(cpos);
-    float3 k = lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * fog.a;
+    float3 k = osk_effect_k(lit) * fog.a;
     vMul = half4((half3)(col.rgb * k), col.a);
 }
 #else
-void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 vAdd)
+void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 vAdd
+#if defined(OSK_FIT) && defined(OSK_LIGHT_PX)
+                 , out half3 vFogAdd
+#endif
+                 )
 {
     half4 fog = osk_fog(cpos);
-    float3 k = lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * fog.a;
+    float3 k = osk_effect_k(lit) * fog.a;
     float3 add = fog.rgb * (1.0 - uMat[OSK_M_EXTRA1].x);
 #ifdef OSK_FIT
     float w = uMat[OSK_M_PARAMS].w;
@@ -32,8 +39,14 @@ void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 v
     float3 lo = float3(rl.x, gl.x, bl.x);
     float3 hi = float3(rl.y, gl.y, bl.y);
     k *= (w * (1.0 / 255.0));
+#ifdef OSK_LIGHT_PX
+    vMul.rgb = (half3)((hi - lo) * k);
+    vAdd = (half3)(lo * k);
+    vFogAdd = (half3)add;
+#else
     vMul.rgb = osk_grade((half3)((hi - lo) * k));
     vAdd = osk_grade((half3)(lo * k + add));
+#endif
 #else
     vMul.rgb = (half3)(col.rgb * k);
     vAdd = (half3)add;

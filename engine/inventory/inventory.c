@@ -866,6 +866,12 @@ void osk_inv_break_invisibility(void) {
     for (u32 i = 0; i < P.nfx; i++)
         if (P.fx[i].kind == FX_INVIS) P.fx[i].left = 0.f;
 }
+u32 osk_inv_end_effects(void) {
+    u32 n = 0;
+    player_init_once();
+    for (u32 i = 0; i < P.nfx; i++) n += P.fx[i].left > 0.f, P.fx[i].left = 0.f;
+    return n;
+}
 
 /* ------------------------------------------------------------------ consumables & poisons */
 static void add_vital_effect(u32 mgef, u32 av, f32 mag, u32 dur, int detrimental) {

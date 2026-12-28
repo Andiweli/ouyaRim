@@ -124,6 +124,7 @@ struct Arma {
     u32 biped = 0, race = 0;
     std::vector<u32> races;
     std::string model[2], first[2];
+    u32 skin_set[2] = {0, 0}; // NAM0, NAM1: the skin's TXST
     u8 priority[2] = {0, 0}, slider[2] = {0, 0};
 };
 struct Hdpt { std::string model; u8 type = 0, flags = 0; std::vector<u32> extra; };
@@ -354,6 +355,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             if (const Subrecord *s = d.find(tag("BODT")); s && s->size >= 4) a.biped = rd32(s->data);
             else if (const Subrecord *s2 = d.find(tag("BOD2")); s2 && s2->size >= 4) a.biped = rd32(s2->data);
             if (const Subrecord *s = d.find(tag("RNAM")); s && s->size >= 4) a.race = db.ref(r, rd32(s->data));
+            for (int sx = 0; sx < 2; sx++)
+                if (const Subrecord *s = d.find(sx ? tag("NAM1") : tag("NAM0")); s && s->size >= 4) a.skin_set[sx] = db.ref(r, rd32(s->data));
             if (const Subrecord *s = d.find(tag("DNAM")); s && s->size >= 4) {
                 a.priority[0] = s->data[0];
                 a.priority[1] = s->data[1];
@@ -791,8 +794,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         out.placements_csv += "\n";
     }
 
-    // NPCs no ACHR places that scripts and quest aliases can make (PlaceActorAtMe: Helgen's headsman and the soldiers
-    // round him): the ones a script property (any u32 of a VMAD) or an alias (ALCO) names. Their looks follow the placed
+    // NPCs no ACHR places that scripts, quest aliases and spells can make (PlaceActorAtMe: Helgen's headsman and the
+    // soldiers round him; the storm atronach): the ones a script property (any u32 of a VMAD), an alias (ALCO), a summoning
+    // effect or a form list names. Their looks follow the placed
     // ones, in form order, seeded by their own form.
     {
         std::set<u32> made;
@@ -805,13 +809,15 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
             for (const auto &s : d.subs()) {
                 if (s.type == tag("ALCO") && s.size >= 4) take(r, rd32(s.data));
+                else if (r.type == tag("MGEF") && s.type == tag("DATA") && s.size >= 12) take(r, rd32(s.data + 8)); // whom a spell summons
+                else if (r.type == tag("FLST") && s.type == tag("LNAM") && s.size >= 4) take(r, rd32(s.data));     // (the atronach forge)
                 else if (s.type == tag("VMAD"))
                     for (size_t o = 0; o + 4 <= s.size; o++) take(r, rd32(s.data + o));
             }
         }
         db.level = pc_level;
         for (u32 f : made) build_look(db.npc.at(f), f);
-        appendf(rep, "looks of NPCs only scripts make: %zu\n", made.size());
+        appendf(rep, "looks of NPCs only scripts and spells make: %zu\n", made.size());
     }
 
     // ---- everybody the game may pick (osk_quest_person): their bodies, and every piece they may wear ----
@@ -843,6 +849,11 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         };
         std::set<std::pair<u32, u32>> pairs;  // (traits, inventory)
         std::set<u32> who(look_done.begin(), look_done.end()), bodies;
+        std::set<u32> dressed_alike;  // always in the same clothes, until they are given others or lie there robbed
+        auto wears_clothes = [&](const Npc &n) {
+            auto rc = db.race.find(n.race);
+            return !n.head_parts.empty() || (rc != db.race.end() && !rc->second.head_parts[(n.flags & 1) ? 1 : 0].empty());
+        };
         who.insert(placed_bases.begin(), placed_bases.end());  // (a creature's look is the one its list gave the converter)
         for (u32 f : who) {
             std::set<u32> bases, seen;
@@ -866,7 +877,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                 for (u32 x : i->items) levelled = levelled || (db.lvli.count(x) && gear(x, 0));
                 if (auto o = db.otft.find(i->outfit); o != db.otft.end())
                     for (u32 x : o->second) levelled = levelled || db.lvli.count(x);
-                if (levelled) pairs.insert({t->form, i->form});
+                // (a list placed as it is may give a stronger kind later on: the spriggan matron, a storm atronach)
+                if (levelled || b != f) pairs.insert({t->form, i->form});
+                else if (wears_clothes(*t)) dressed_alike.insert(t->form);
             }
         }
         std::function<void(u32, std::set<u32> &, std::set<u32> &)> items = [&](u32 f, std::set<u32> &seen, std::set<u32> &to) {
@@ -893,11 +906,12 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                     const Arma &am = db.arma.at(ad);
                     const std::string m = db.arma_model(am, sex, t.weight);
                     if (m.empty()) continue;
-                    const bool shield = (am.biped & 0x200u) && !(am.biped & 0x4u);  // a static NIF on the arm
+                    const bool shield = osk_look_is_shield(am.biped);  // a static NIF on the arm
                     if (!db.has(m)) { S.mesh_paths_missing++; continue; }
                     (shield ? out.worn_static : meshes_needed).insert(m);
                 }
         }
+        for (u32 t : dressed_alike) if (bodies.insert(t).second) build_look(db.npc.at(t), t, true);
         appendf(rep, "people the game picks itself: %zu traits and inventories together, %zu inventories, %d bodies, %zu outfits\n",
                 pairs.size(), out.gear.size(), S.bodies, worn.size());
     }
@@ -923,6 +937,41 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     out.payloads.push_back(standin_t.payload(rtab_key(OSK_FOURCC('X', 'L', 'I', 'B')), "records:XLIB"));
     out.payloads.push_back(look_t.payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), "records:NPCA"));
     out.payloads.push_back(body_t.payload(rtab_key(OSK_FOURCC('B', 'O', 'D', 'Y')), "records:BODY"));
+    { // ---- ASKN: races whose skin has textures of its own ----
+        TableBuilder askn_t(OSK_FOURCC('A', 'S', 'K', 'N'), sizeof(OskRecRaceSkin));
+        std::set<std::string> textures;
+        for (const auto &[form, rc] : db.race) {
+            OskRecRaceSkin row{};
+            std::set<std::string> own;
+            bool any = false;
+            for (u32 ad : db.addons_for(rc.skin, form)) {
+                const Arma &am = db.arma.at(ad);
+                for (int sx = 0; sx < 2; sx++) {
+                    const Record *tr = am.skin_set[sx] ? lo.winner(am.skin_set[sx]) : nullptr;
+                    if (!(am.biped & 0xCu) || !tr || !lo.read(*tr, d)) continue;
+                    std::string t[8];
+                    for (int k : {0, 1, 2, 7}) {
+                        const char tg[5] = {'T', 'X', '0', (char)('0' + k), 0};
+                        if (const std::string p = d.zstring(tag(tg)); !p.empty()) t[k] = esm::normalize_asset_path(p, "textures/");
+                    }
+                    if (t[0].empty() || t[1].empty()) continue;
+                    const std::string file = t[0].substr(t[0].rfind('/') + 1); // (people's: malebody_1.dds and its like)
+                    if (file == "malebody_1.dds" || file == "femalebody_1.dds" || file == "malehands_1.dds" || file == "femalehands_1.dds" ||
+                        am.model[sx].find("character assets/") == std::string::npos) continue;
+                    const std::string sub = t[2].empty() && t[7].empty() ? std::string() : t[2] + "|" + t[7];
+                    u64 *q = row.tex[sx][am.biped & 0x4u ? 0 : 1];
+                    q[0] = osk_path_key(t[0].c_str()), q[1] = osk_path_key(t[1].c_str()), q[2] = sub.empty() ? 0 : osk_path_key(sub.c_str());
+                    for (const std::string &x : {t[0], t[1], sub}) if (!x.empty()) own.insert(x);
+                    any = true;
+                }
+            }
+            if (!any) continue;
+            askn_t.add(form, row);
+            textures.insert(own.begin(), own.end());
+        }
+        out.skin_textures.assign(textures.begin(), textures.end());
+        out.payloads.push_back(askn_t.payload(rtab_key(OSK_FOURCC('A', 'S', 'K', 'N')), "records:ASKN"));
+    }
     out.payloads.push_back(arma_t.payload(rtab_key(OSK_FOURCC('A', 'R', 'M', 'A')), "records:ARMA"));
     out.payloads.push_back(hdpt_t.payload(rtab_key(OSK_FOURCC('H', 'D', 'P', 'T')), "records:HDPT"));
     for (auto &w : cells) {
@@ -987,14 +1036,34 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             for (const auto &a : db.armo)
                 for (u32 ad : db.addons_for(a.first, rc.first)) {
                     const Arma &am = db.arma.at(ad);
-                    const bool shield = (am.biped & 0x200u) && !(am.biped & 0x4u); // (a static model)
+                    const bool shield = osk_look_is_shield(am.biped); // (a static model)
                     for (int s = 0; s < 2; s++) if (!shield) both(am.model[s]), both(am.first[s]);
                 }
         }
         out.wardrobe.assign(wardrobe.begin(), wardrobe.end());
+        // what scripts put on creatures: the mist of a dragon priest, the smoke of an ice wraith, a burnt-out flame atronach
+        size_t put_on = 0;
+        for (const Record &r : lo.records()) {
+            if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            for (const auto &x : d.subs())
+                for (size_t o = 0; x.type == tag("VMAD") && o + 4 <= x.size; o++) {
+                    const u32 v = rd32(x.data + o), f = v ? lo.resolve(r.plugin, v) : 0;
+                    const auto it = f ? db.armo.find(f) : db.armo.end();
+                    if (it == db.armo.end() || osk_look_is_shield(it->second.biped)) continue;
+                    for (u32 ad : it->second.addons) {
+                        const auto am = db.arma.find(ad);
+                        for (int sex = 0; am != db.arma.end() && sex < 2; sex++) {
+                            const std::string m = db.arma_model(am->second, sex, 100.f);
+                            if (!m.empty() && db.has(m) && !wardrobe.count(m) && meshes_needed.insert(m).second) appendf(rep, "put on by a script (%08X): %s\n", r.form_id, m.c_str()), put_on++;
+                        }
+                    }
+                }
+        }
+        appendf(rep, "models only scripts put on somebody: %zu\n", put_on);
+        out.meshes_needed.assign(meshes_needed.begin(), meshes_needed.end());
     }
     for (const auto &am : db.armo) {
-        if (!(am.second.biped & 0x200u) || (am.second.biped & 0x4u)) continue;
+        if (!osk_look_is_shield(am.second.biped)) continue;
         for (u32 ad : am.second.addons) {
             auto ai = db.arma.find(ad);
             if (ai == db.arma.end() || ai->second.model[0].empty()) continue;

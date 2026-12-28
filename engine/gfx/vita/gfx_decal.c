@@ -11,6 +11,8 @@
 #include <math.h>
 #include <string.h>
 
+#include <osk/placed_marks.h>
+
 #include "gfx_internal.h"
 #include "shaders/embed_shaders.h"
 #include "shaders/shader_abi.h"
@@ -142,26 +144,52 @@ u32 gfx_decal_prewarm(void) {
     return made;
 }
 
+/* Does the camera see any of a sphere about `rel` (from the eye)? */
+static int in_view(const OskFrameView *v, const f32 at[3], f32 r) {
+    const f32 *m = v->view_proj;
+    for (int side = 0; side < 5; side++) { /* left, right, bottom, top, behind */
+        f32 p[4];
+        for (int k = 0; k < 4; k++) p[k] = m[12 + k] + (side == 4 ? 0.f : (side & 1 ? -1.f : 1.f) * m[(side >> 1) * 4 + k]);
+        if (p[0] * at[0] + p[1] * at[1] + p[2] * at[2] + p[3] < -r * sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])) return 0;
+    }
+    return 1;
+}
+static DecalVert *shape_verts(DecalVert *o, const Decal *q, const OskFrameView *v, f32 fade) {
+    const OskGfxDecal *d = &q->d;
+    f32 u[3], w[3], at[3];
+    osk_gfx_decal_frame(d->normal, d->angle, u, w);
+    for (int a = 0; a < 3; a++) at[a] = (d->pos[a] - v->cam_pos[a] + d->normal[a] * 0.4f) * (32767.0f / GFX_DECAL_RANGE);
+    const f32 k = OSK_MARK_VERT_SCALE * (32767.0f / GFX_DECAL_RANGE);
+    DecalVert t = {.tan = {q8(u[0]), q8(u[1]), q8(u[2]), -127}, .col = {u8n(d->color[0]), u8n(d->color[1]), u8n(d->color[2]), u8n(d->color[3] * fade)}};
+    for (u32 i = 0; i < d->verts; i++) {
+        const OskMarkVert *s = &d->vert[i];
+        for (int a = 0; a < 3; a++) t.pos[a] = (s16)lrintf(at[a] + (f32)s->pos[a] * k), t.nrm[a] = s->nrm[a];
+        t.uv[0] = s->uv[0], t.uv[1] = s->uv[1];
+        *o++ = t;
+    }
+    return o;
+}
+
 static int look_of(const OskGfxDecal *d) {
     if (!d->texture) return 0;
     if (!d->relief) return 1;
     return (d->gloss > 1.f ? 4 : 2) + (d->glow != 0);
 }
 static int alike(const OskGfxDecal *a, const OskGfxDecal *b) {
-    return a->texture == b->texture && a->relief == b->relief && a->glow == b->glow && a->gloss == b->gloss;
+    return !a->vert == !b->vert && a->texture == b->texture && a->relief == b->relief && a->glow == b->glow && a->gloss == b->gloss;
 }
 
 u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out, const u8 **sets) {
     *out = s_sub, *sets = s_set;
     if (v->local_map || v->world_map) return 0;
     u32 live = 0;
-    for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) live += s_pool[i].seq != 0;
-    if (!live) return 0;
+    for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) live += s_pool[i].seq && !s_pool[i].d.vert;
+    if (!live && !osk_gfx_decal_count()) return 0;
     if (!s_prog_ready) gfx_decal_prewarm(), quad_indices(s_quad_ib);
     /* index buffer: GPU memory made at init, else (no memory then) a frame-ring copy: the static array is CPU memory the
      * GPU may not read */
     u16 *ib = s_ib_mem.ptr ? (u16 *)s_ib_mem.ptr : (u16 *)gfx_frame_alloc(sizeof s_quad_ib, 16);
-    DecalVert *vb = (DecalVert *)gfx_frame_alloc(live * 9u * (u32)sizeof(DecalVert), 16);
+    DecalVert *vb = (DecalVert *)gfx_frame_alloc((live ? live : 1u) * 9u * (u32)sizeof(DecalVert), 16);
     if (!ib || !vb) return 0;
     if (ib != s_ib_mem.ptr) memcpy(ib, s_quad_ib, sizeof s_quad_ib);
     struct { u8 i, set, lamps, done; } o[OSK_GFX_MAX_DECALS];
@@ -172,7 +200,7 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out, const u8 **se
         f32 rel[3];
         for (int a = 0; a < 3; a++) rel[a] = q->d.pos[a] - v->cam_pos[a];
         const f32 r = q->d.size[0] + q->d.size[1], lim = GFX_DECAL_RANGE - r;
-        if (fabsf(rel[0]) > lim || fabsf(rel[1]) > lim || fabsf(rel[2]) > lim) continue;
+        if (fabsf(rel[0]) > lim || fabsf(rel[1]) > lim || fabsf(rel[2]) > lim || !in_view(v, q->d.pos, r + 64.f)) continue; /* (64: how deep one reaches) */
         o[nord].i = (u8)i, o[nord].done = 0;
         o[nord].lamps = (u8)gfx_decal_lights(q->d.pos, r, &o[nord].set);
         nord++;
@@ -197,7 +225,30 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out, const u8 **se
         m.v[OSK_M_UV][0] = m.v[OSK_M_UV][1] = 1.0f;
         memcpy(mb, &m, sizeof m);
         const u32 first = nq;
-        for (u32 k = lead; k < nord; k++) {
+        DecalVert *svb = NULL, *se = NULL;
+        u16 *sib = NULL;
+        u32 snv = 0, sni = 0;
+        if (g->vert) {
+            for (u32 k = lead; k < nord; k++) {
+                const OskGfxDecal *q = &s_pool[o[k].i].d;
+                if (o[k].done || o[k].set != o[lead].set || o[k].lamps != o[lead].lamps || !alike(q, g) || snv + q->verts > 0xFFFFu) continue;
+                o[k].done = 2, snv += q->verts, sni += q->indices;
+            }
+            svb = se = (DecalVert *)gfx_frame_alloc(snv * (u32)sizeof(DecalVert), 16), sib = (u16 *)gfx_frame_alloc(sni * 2u, 16);
+            sni = 0;
+            for (u32 k = lead; k < nord; k++) {
+                if (o[k].done != 2) continue;
+                o[k].done = 1;
+                const Decal *q = &s_pool[o[k].i];
+                if (!svb || !sib) continue;
+                const u16 base = (u16)(se - svb);
+                for (u32 i = 0; i < q->d.indices; i++) sib[sni++] = (u16)(base + q->d.index[i]);
+                const f32 left = q->d.life - q->age;
+                se = shape_verts(se, q, v, q->d.life > 0.f && left < 1.f ? left : 1.f);
+            }
+            if (!svb || !sib) continue;
+        }
+        for (u32 k = lead; !g->vert && k < nord; k++) {
             const Decal *q = &s_pool[o[k].i];
             if (o[k].done || o[k].set != o[lead].set || o[k].lamps != o[lead].lamps || !alike(&q->d, g)) continue;
             o[k].done = 1;
@@ -220,7 +271,7 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out, const u8 **se
                 dv.uv[0] = kHalf[(u32)(4.f * (q0[0] + part * (f32)(c % 3u)))];
                 dv.uv[1] = kHalf[(u32)(4.f * (q0[1] + part * (f32)(2u - c / 3u)))];
                 for (int k2 = 0; k2 < 3; k2++) dv.col[k2] = u8n(q->d.color[k2]);
-                dv.col[3] = u8n(q->d.color[3] * fade);
+                dv.col[3] = q->d.bare >> c & 1u ? 0 : u8n(q->d.color[3] * fade);
                 vb[nq * 9u + c] = dv;
             }
             nq++;
@@ -228,10 +279,10 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out, const u8 **se
         s_set[ndraw] = o[lead].set;
         GfxSubDraw *d = &s_sub[ndraw++];
         memset(d, 0, sizeof *d);
-        d->vb = vb + first * 9u;
-        d->ib = ib;
-        d->index_count = (nq - first) * DECAL_IDX;
-        d->vertex_count = (nq - first) * 9u;
+        d->vb = svb ? svb : vb + first * 9u;
+        d->ib = svb ? sib : ib;
+        d->index_count = svb ? sni : (nq - first) * DECAL_IDX;
+        d->vertex_count = svb ? snv : (nq - first) * 9u;
         d->program = (s16)prog;
         d->program_pl = d->program_pal = -1;
         d->state = GFX_ST_NO_ZWRITE | GFX_ST_DECAL | GFX_ST_TWO_SIDED;

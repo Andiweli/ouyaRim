@@ -621,7 +621,14 @@ static void law() {
         if (a.loaded && !a.dead && a.ref_id != g && n && !std::strstr(n, "Guard") && c && is_playable(a.npc_id)) near.push_back({d, a.ref_id});
     }
     std::sort(near.begin(), near.end());
-    near.push_back({1e9f, g}); // fallback to the guard if bystanders are behind stalls/forges
+    // fallback: a guard, if bystanders are behind stalls/forges or gone to bed; the one who took the fine may have gone on his round
+    OskActorState there{};
+    u32 watch = osk_actors_get_loaded(g, &there) ? g : 0;
+    for (const OskActorState &a : ig_actors()) {
+        const char *n = osk_quest_ref_name(ig_qs(), a.ref_id);
+        if (!watch && a.loaded && !a.dead && n && std::strstr(n, "Guard") && osk_combatant_get(a.ref_id)) watch = a.ref_id;
+    }
+    near.push_back({1e9f, watch});
     ig_console("player.setav health 2000");
     ig_console("player.modav health 2000");
     ig_arm(IG_SWORD);

@@ -22,12 +22,16 @@ std::string lower(std::string s) {
 // Fields of the 32-bit layout (Skyrim's files of 2011).
 enum : u32 { NODE_NAME = 32, GENERATOR = 40, SM_START = 56, ST_ENTER = 40, ST_TO = 48, ST_PLAYS = 52, ST_ID = 60, TO_EVENT = 40, TO_STATE = 44, TO_FLAGS = 58, TO_SIZE = 60 };
 enum : u32 { ALLOW_SELF = 512 };
+// hkbClipGenerator: its animation is where a BGSGamebryoSequenceGenerator has its clip (GENERATOR).
+enum : u32 { CLIP_TRIGGERS = 44, CLIP_SPEED = 60, CLIP_AT = 68, CLIP_MODE = 74, TRIGGER_SIZE = 16 };
 
 struct Graph {
     const HkxPack &pk;
     std::vector<PropGraphState> &out;
     std::vector<std::string> events;
-    std::map<u32, u32> node; // state object -> its place in out
+    const char *plays_what = "BGSGamebryoSequenceGenerator";
+    std::map<u32, u32> node{}; // state object -> its place in out
+    std::vector<u32> gen{};    // the generators whose clips are in out
     struct To { std::string event; s32 state; u32 flags; };
 
     bool is(u32 o, const char *cls) const { const char *c = pk.class_of(o); return c && !std::strcmp(c, cls); }
@@ -40,9 +44,9 @@ struct Graph {
         return r;
     }
     // The clips and machines a state plays (through blenders and the like), in the file's order.
-    void plays(u32 o, std::vector<std::string> &clips, std::vector<u32> &machines, std::set<u32> &seen) const {
+    void plays(u32 o, std::vector<u32> &clips, std::vector<u32> &machines, std::set<u32> &seen) const {
         if (!o || !seen.insert(o).second) return;
-        if (is(o, "BGSGamebryoSequenceGenerator")) { clips.push_back(pk.str(o + GENERATOR)); return; }
+        if (is(o, plays_what)) { clips.push_back(o); return; }
         if (is(o, "hkbStateMachine")) { machines.push_back(o); return; }
         for (u32 at = o, e = pk.object_end(o); at + 4 <= e; at += 4) {
             const u32 k = pk.ptr(at);
@@ -65,7 +69,7 @@ struct Graph {
         }
         return r;
     }
-    void inside(u32 state, std::vector<std::string> &clips, std::vector<u32> &machines) const {
+    void inside(u32 state, std::vector<u32> &clips, std::vector<u32> &machines) const {
         std::set<u32> seen;
         plays(pk.ptr(state + ST_PLAYS), clips, machines, seen);
     }
@@ -85,18 +89,18 @@ struct Graph {
         for (int start = 1; start >= 0; start--)
             for (const auto &s : q.states) {
                 if ((s.first == q.start) != (start == 1)) continue;
-                std::vector<std::string> clips;
-                std::vector<u32> machines;
+                std::vector<u32> clips, machines;
                 inside(s.second, clips, machines);
-                std::vector<std::string> with = clips;
+                std::vector<std::string> with;
+                for (u32 k : clips) with.push_back(pk.str(k + GENERATOR));
                 with.insert(with.end(), beside.begin(), beside.end());
                 if (depth < 8) for (u32 k : machines) collect(k, depth + 1, first && start, with);
-                if (clips.empty() || clips[0].empty() || (!machines.empty() && has(machines)) || node.count(s.second)) continue;
+                if (clips.empty() || with[0].empty() || (!machines.empty() && has(machines)) || node.count(s.second)) continue;
                 PropGraphState o;
                 o.beside.assign(with.begin() + 1, with.end());
-                o.clip = clips[0], o.sound = sound(pk.ptr(s.second + ST_ENTER)), o.start = first && start;
+                o.clip = with[0], o.sound = sound(pk.ptr(s.second + ST_ENTER)), o.start = first && start;
                 node[s.second] = (u32)out.size();
-                out.push_back(o);
+                out.push_back(o), gen.push_back(clips[0]);
             }
     }
     bool has(const std::vector<u32> &machines) const {
@@ -106,8 +110,7 @@ struct Graph {
     int entry(u32 state, int depth) const { // where one comes into it
         const auto n = node.find(state);
         if (n != node.end()) return (int)n->second;
-        std::vector<std::string> clips;
-        std::vector<u32> machines;
+        std::vector<u32> clips, machines;
         inside(state, clips, machines);
         for (u32 m : machines) if (const int e = depth < 8 ? entry_of(m, depth + 1) : -1; e >= 0) return e;
         return -1;
@@ -134,8 +137,7 @@ struct Graph {
             for (const auto &x : outer) add(w, x.first, (int)x.second);
             const auto n = node.find(s.second);
             if (n != node.end()) { out[n->second].to = w; continue; }
-            std::vector<std::string> clips;
-            std::vector<u32> machines;
+            std::vector<u32> clips, machines;
             inside(s.second, clips, machines);
             if (depth < 8) for (u32 k : machines) link(k, w, depth + 1);
         }
@@ -144,20 +146,20 @@ struct Graph {
 
 }  // namespace
 
-bool prop_graph(const BsaSet &bsa, const std::string &project, std::vector<PropGraphState> &out, std::string &report) {
-    out.clear(), report.clear();
+// The project names its character, that names its graph and its skeleton. `then`: what to do with the graph.
+template <class F> static bool with_graph(const BsaSet &bsa, const std::string &project, std::vector<std::string> &files, std::string &report, F then) {
+    report.clear();
     const std::string dir = project.substr(0, project.rfind('/') + 1);
     std::vector<u8> d;
     std::string err;
     std::set<std::string> paths;
-    // the project names its character, that names its graph
     auto named = [&](const std::string &file, std::vector<std::string> &to) {
         HkxPack p;
         if (!bsa.find(file) || !bsa.extract(file, d, &err) || !p.parse(d, &err)) return;
         for (const auto &s : p.strings_in(p.sections().empty() ? 0 : 64, (u32)p.data().size()))
             if (const std::string l = lower(s.second); l.size() > 4 && !l.compare(l.size() - 4, 4, ".hkx")) to.push_back(dir + l);
     };
-    std::vector<std::string> chars, files;
+    std::vector<std::string> chars;
     named(project, chars);
     for (const std::string &c : chars) named(c, files);
     for (const std::string &f : files) {
@@ -167,18 +169,87 @@ bool prop_graph(const BsaSet &bsa, const std::string &project, std::vector<PropG
         const std::vector<u32> names = p.of_class("hkbBehaviorGraphStringData"), graph = p.of_class("hkbBehaviorGraph"), machines = p.of_class("hkbStateMachine");
         if (names.empty() || machines.empty()) continue;
         if (p.ptr_size() != 4) { report = f + ": not a 32-bit file"; continue; }
-        Graph g{p, out, {}, {}};
-        u32 at = 0, n = 0;
-        if (p.array(names[0] + 8, at, n)) for (u32 i = 0; i < n; i++) g.events.push_back(p.str(at + i * 4));
+        std::vector<PropGraphState> none;
+        Graph look{p, none, {}};
         u32 root = 0; // the one no other holds
         if (!graph.empty())
-            for (u32 o = graph[0], e = p.object_end(graph[0]); o + 4 <= e && !root; o += 4) if (const u32 k = p.ptr(o); k && g.is(k, "hkbStateMachine")) root = k;
+            for (u32 o = graph[0], e = p.object_end(graph[0]); o + 4 <= e && !root; o += 4) if (const u32 k = p.ptr(o); k && look.is(k, "hkbStateMachine")) root = k;
         if (!root) { report = f + ": no root"; continue; }
+        std::vector<std::string> events;
+        u32 at = 0, n = 0;
+        if (p.array(names[0] + 8, at, n)) for (u32 i = 0; i < n; i++) events.push_back(p.str(at + i * 4));
+        return then(p, events, root);
+    }
+    return false;
+}
+
+bool prop_graph(const BsaSet &bsa, const std::string &project, std::vector<PropGraphState> &out, std::string &report) {
+    out.clear();
+    std::vector<std::string> files;
+    return with_graph(bsa, project, files, report, [&](const HkxPack &p, const std::vector<std::string> &events, u32 root) {
+        Graph g{p, out, events};
         g.collect(root, 0, true, {});
         g.link(root, {}, 0);
         return !out.empty();
+    });
+}
+
+bool havok_graph(const BsaSet &bsa, const std::string &project, HavokGraph &out, std::string &report) {
+    out = HavokGraph();
+    std::vector<std::string> files;
+    std::vector<PropGraphState> st;
+    const std::string dir = project.substr(0, project.rfind('/') + 1);
+    const bool ok = with_graph(bsa, project, files, report, [&](const HkxPack &p, const std::vector<std::string> &events, u32 root) {
+        Graph g{p, st, events};
+        g.plays_what = "hkbClipGenerator";
+        g.collect(root, 0, true, {});
+        g.link(root, {}, 0);
+        for (size_t i = 0; i < st.size(); i++) {
+            const u32 o = g.gen[i], mode = p.u8_at(o + CLIP_MODE);
+            HavokState h;
+            h.clip = dir + lower(st[i].clip), h.start = st[i].start, h.to = st[i].to, h.sound = st[i].sound;
+            h.speed = p.f32_at(o + CLIP_SPEED), h.held = mode == 2, h.loops = mode == 1, h.at = p.f32_at(o + CLIP_AT);
+            u32 d = 0, n = 0;
+            if (const u32 t = p.ptr(o + CLIP_TRIGGERS); t && p.array(t + 8, d, n))
+                for (u32 k = 0; k < n; k++) {
+                    const u32 q = p.ptr(d + k * TRIGGER_SIZE + 8);
+                    std::string e = g.event(p.s32_at(d + k * TRIGGER_SIZE + 4));
+                    if (q && g.is(q, "hkbStringEventPayload")) e += "." + p.str(q + 8);
+                    h.says.push_back({p.f32_at(d + k * TRIGGER_SIZE), p.u8_at(d + k * TRIGGER_SIZE + 12) != 0, e});
+                }
+            out.state.push_back(h);
+        }
+        return !out.state.empty();
+    });
+    std::vector<u8> d;
+    std::string err;
+    for (const std::string &f : files) { // the skeleton: the file with one
+        HkxPack p;
+        if (out.rig.empty() && f.find("characterassets/") != std::string::npos && bsa.find(f) && bsa.extract(f, d, &err) && p.parse(d, &err) && !p.of_class("hkaSkeleton").empty()) out.rig = f;
     }
-    return false;
+    return ok;
+}
+
+int HavokGraph::start() const {
+    for (size_t i = 0; i < state.size(); i++) if (state[i].start) return (int)i;
+    return -1;
+}
+int HavokGraph::hears(const std::string &event) const {
+    for (int own = 1; own >= 0; own--) // (a way back to where it waits is no answer to a script)
+        for (const HavokState &s : state)
+            for (const auto &t : s.to) if (lower(t.first) == lower(event) && (!own || !state[t.second].held)) return (int)t.second;
+    return -1;
+}
+int HavokGraph::settles(int s) const {
+    for (int k = 0; s >= 0 && k < 16; k++) {
+        int next = -1;
+        if (state[(size_t)s].held) break;
+        for (const HavokState::Says &e : state[(size_t)s].says)
+            for (const auto &t : state[(size_t)s].to) if (next < 0 && lower(t.first) == lower(e.event)) next = (int)t.second;
+        if (next < 0) break;
+        s = next;
+    }
+    return s;
 }
 
 std::vector<std::string> placed_clips(const BsaSet &bsa, const std::string &model, const std::vector<u8> &nif) {

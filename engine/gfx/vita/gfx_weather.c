@@ -52,6 +52,12 @@ void osk_gfx_set_weather(const OskGfxWeather *w) {
     else s_w.wind_dir[0] = 1.0f, s_w.wind_dir[1] = 0.0f;
 }
 
+/* Half a drop's or flake's width. A streak of rain is half a pixel wide on a picture as narrow as ours, and most of them would
+ * fall between two pixels: as many pixels wide as Skyrim's are at 1920. */
+static f32 precip_width(void) {
+    return s_w.spgd_type == 0 && GFX_W < 1920 ? s_w.spgd_size[0] * (1920.0f / (f32)GFX_W) : s_w.spgd_size[0];
+}
+
 static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
 
 void gfx_weather_grass_wind(f32 out[4], f32 t) {
@@ -79,7 +85,7 @@ static f32 wrap(f32 v, f32 b) {
 
 /* The batch for this record (0x4b2b10): made anew when another record's particles start to fall. */
 static int precip_make(void) {
-    const f32 want[7] = {s_w.spgd_size[0], s_w.spgd_size[1], s_w.spgd_swing, s_w.spgd_rotation[1], s_w.spgd_subtex[0],
+    const f32 want[7] = {precip_width(), s_w.spgd_size[1], s_w.spgd_swing, s_w.spgd_rotation[1], s_w.spgd_subtex[0],
                          s_w.spgd_subtex[1], 1.f};
     if (s_mem.ptr && !memcmp(want, s_made, sizeof want)) return 1;
     if (s_prog == -2) s_prog = gfx_program_get("precip_v", "precip_f", GFX_VL_STATIC, GFX_BLEND_ADD_ALPHA);
@@ -154,7 +160,7 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
             mb->v[OSK_M_POS_BIAS][a] = ahead[a];
         }
         mb->v[OSK_M_EXTRA0][3] = box;
-        mb->v[OSK_M_PARAMS][0] = sqrtf(s_w.spgd_size[0] * s_w.spgd_size[0] + s_w.spgd_size[1] * s_w.spgd_size[1]);
+        mb->v[OSK_M_PARAMS][0] = sqrtf(precip_width() * precip_width() + s_w.spgd_size[1] * s_w.spgd_size[1]);
         mb->v[OSK_M_PARAMS][1] = rain ? 0.f : s_w.spgd_swing;
         mb->v[OSK_M_PARAMS][2] = clamp01(density - (f32)n);
         mb->v[OSK_M_UV][0] = rain ? 1.f : cosf(s_spin);

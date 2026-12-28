@@ -6,12 +6,13 @@
  *   vMul.a   = col.a
  *   vAdd.rgb = fog.rgb
  *   vAdd.a   = saturate(col.r / w)
+ * OSK_LIGHT_PX: without the effect lighting, which the fragment works out (inc_effect2_vert.cg).
  */
 void osk_effect2_pal(half4 col, float3 lit, float4 cpos, out half4 vMul, out half4 vAdd)
 {
     half4 fog = osk_fog(cpos);
     float w = max(uMat[OSK_M_PARAMS].w, 1e-4);
-    float3 k = lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * (w * (float)fog.a);
+    float3 k = osk_effect_k(lit) * (w * (float)fog.a);
     vMul = half4((half3)k, col.a);
     vAdd = half4(fog.rgb, (half)saturate((float)col.r / w));
 }

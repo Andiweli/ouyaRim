@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "asset/pak.h"
+#include "core/profile.h"
 
 /* T-P3: shared resident payload ranges */
 #define REC_RES_SLOTS 96
@@ -103,6 +104,15 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
     }
     t->ok = 1;
     return 1;
+}
+
+int osk_rec_lookup_need(OskRecLookup *t, u32 fourcc) {
+    if (t->ok) return 1;
+    const u64 now = osk_time_us();
+    if (now < t->again) return 0;
+    if (osk_rec_lookup_open(t, fourcc)) return 1;
+    t->again = now + 1000000u;
+    return 0;
 }
 
 void osk_rec_lookup_close(OskRecLookup *t) {

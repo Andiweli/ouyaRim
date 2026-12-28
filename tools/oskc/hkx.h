@@ -79,6 +79,8 @@ struct HkxSkeleton {
     std::vector<std::string> bones;
     std::vector<s16> parents;
     std::vector<HkxQs> ref_pose;
+    std::vector<std::string> float_slots;  // "hkVis:<node>": whether that node is seen
+    std::vector<f32> ref_floats;           // their values at rest; empty = all 0
 };
 
 struct HkxAnnotation {
@@ -105,6 +107,7 @@ struct HkxSplineAnim {
     u32 num_frames = 0, num_blocks = 0, max_frames_per_block = 0;
     f32 block_duration = 0, frame_duration = 0;
     std::vector<std::vector<HkxTrackBlock>> blocks;  // [block][track]
+    std::vector<std::vector<HkxCurve>> floats;       // [block][float track], one number each; empty = none, or not readable
     std::vector<std::vector<HkxAnnotation>> annotation_tracks;
     std::vector<std::string> annotation_track_names;
     u32 rot_quant_hist[6] = {0};  // histogram of rotation quantisation types (diagnostics)
@@ -113,11 +116,17 @@ struct HkxSplineAnim {
 
     // Evaluates track `tr` at animation time `time` (seconds, clamped to [0, duration]).
     void eval(u32 tr, double time, double t[3], double q[4], double s[3]) const;
+    // The same for float track `tr` (0 when `floats` is empty).
+    double eval_float(u32 tr, double time) const;
+
+private:
+    u32 block_at(double time, double &u) const;
 };
 
 struct HkxBinding {
     std::string skeleton_name;
     std::vector<s16> track_to_bone;  // empty = identity
+    std::vector<s16> float_to_slot;  // empty = identity
     int blend_hint = 0;              // 0 normal, 1 additive (hkaAnimationBinding::BlendHint)
 };
 

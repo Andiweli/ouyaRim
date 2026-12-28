@@ -1625,6 +1625,36 @@ int main(int argc, char **argv) {
             const u32 *got = (const u32 *)osk_save_find(&img, OSK_SAVE_CHUNK_MAP, &size, nullptr);
             CHECK(got && size == 8 && got[0] == 1 && got[1] == (id == 0x999 ? id : 0x100u));
         }
+        // told of a place: on the map, no way to travel there; near enough (its own radius) it is discovered, unless it is off
+        osk_ui_map_reset_discovered();
+        CHECK(osk_ui_map_hear_of(0x100) == 1); CHECK(osk_ui_map_hear_of(0x100) == 0); CHECK(m[0].heard && !m[0].discovered);
+        {
+            std::vector<u8> buf(4096);
+            OskSaveWriter w;
+            OskSaveMeta meta{};
+            OskSaveImage img;
+            for (const bool mark : {false, true}) {
+                const f32 my[3] = {1.f, 2.f, 3.f};
+                osk_ui_map_set_mark(mark ? my : nullptr);
+                osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+                osk_ui_map_write_chunk(&w);
+                osk_ui_map_reset_discovered(); CHECK(!m[0].heard);
+                CHECK(osk_save_parse(buf.data(), osk_save_finish(&w, &meta), &img) == OSK_OK);
+                osk_ui_map_read_chunk(&img);
+                CHECK(m[0].heard && !m[0].discovered && !m[1].heard); CHECK((osk_ui_map_mark() != nullptr) == mark);
+            }
+        }
+        map.resize(map.size() + 8); // the places' radii
+        const f32 reveal[2] = {500.f, 0.f};
+        std::memcpy(map.data() + map.size() - 8, reveal, 8);
+        CHECK(osk_ui_set_map(map.data(), (u32)map.size()) == 0); CHECK(m[0].reveal == 500.f && m[1].reveal == OSK_MAP_REVEAL);
+        const f32 near_it[3] = {49300.f, 0.f, 0.f}, at_it[3] = {49600.f, 0.f, 0.f}, over_it[3] = {50000.f, 0.f, 900.f};
+        osk_ui_map_update(near_it, 0x3c, 0); CHECK(!m[0].discovered);
+        osk_ui_map_update(over_it, 0x3c, 0); CHECK(!m[0].discovered);
+        osk_ui_map_set_off_fn([](u32) { return 1; });
+        osk_ui_map_update(at_it, 0x3c, 0); CHECK(!m[0].discovered);
+        osk_ui_map_set_off_fn(nullptr);
+        osk_ui_map_update(near_it, 0x3c, 0); osk_ui_map_update(at_it, 0x3c, 0); CHECK(m[0].discovered);
         CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(osk_ui_map_markers(&m) == 0);
         osk_ui_map_reset_discovered();
     }

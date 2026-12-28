@@ -71,10 +71,7 @@ static int passes(const OskRecLscr *r, const OskUiContext *ctx) {
     return 1;
 }
 static int choose(const OskUiContext *ctx) {
-    if (!D.tried) {
-        D.tried = 1;
-        osk_rec_lookup_open(&D.tab, OSK_FOURCC('L', 'S', 'C', 'R'));
-    }
+    osk_rec_lookup_need(&D.tab, OSK_FOURCC('L', 'S', 'C', 'R'));
     memset(&D.row, 0, sizeof D.row);
     if (!D.tab.ok) return 0;
     if (D.next && osk_rec_lookup_row(&D.tab, D.next, &D.row, sizeof D.row)) return 1;

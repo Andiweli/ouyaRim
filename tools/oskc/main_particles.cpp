@@ -15,6 +15,7 @@
 #include "efsh_bake.h"
 #include "cell_build.h"
 #include "esm_reader.h"
+#include "nif_parts.h"
 #include "nif_chain.h"
 #include "particles_build.h"
 #include "placed_models.h"
@@ -169,7 +170,7 @@ int main(int argc, char **argv) {
         if (it != cache.end()) return it->second;
         Parsed &p = cache[model];
         std::vector<u8> bytes;
-        if (!bsa.extract(model, bytes, &p.err)) return p;
+        if (!extract_model(bsa, model, bytes, &p.err)) return p;
         NifParseOptions po;
         po.particles = true;
         p.ok = nif_parse(bytes.data(), bytes.size(), po, p.nif, p.err);
@@ -343,6 +344,18 @@ int main(int argc, char **argv) {
             const auto ip = x && x->size >= 16 ? ipds.find(lo.resolve(r->plugin, rd_u32(x->data + 12))) : ipds.end();
             if (ip != ipds.end()) for (u32 c : ip->second) add(c);
         }
+        for (const auto &r : lo.records()) { // what scripts play (PlayImpactEffect): the sets a record's script properties name
+            const bool k = r.type == tag("NPC_") || r.type == tag("RACE") || r.type == tag("ACTI") || r.type == tag("QUST") ||
+                           r.type == tag("MGEF") || r.type == tag("TACT") || r.type == tag("FURN");
+            esm::RecordData d;
+            if (!k || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(tag("VMAD"));
+            for (u32 i = 0; x && i + 4 <= x->size; i++) {
+                const u32 v = rd_u32(x->data + i);
+                const auto ip = v ? ipds.find(lo.resolve(r.plugin, v)) : ipds.end();
+                if (ip != ipds.end()) for (u32 c : ip->second) add(c);
+            }
+        }
         for (const auto &r : lo.records()) { // what weapons do to what they strike (osk/combatsnd.h impacts)
             const bool race = r.type == tag("RACE");
             if ((!race && r.type != tag("WEAP")) || lo.winner(r.form_id) != &r || r.deleted()) continue;
@@ -364,7 +377,14 @@ int main(int argc, char **argv) {
             esm::RecordData d;
             if (!lo.read(r, d)) continue;
             const esm::Subrecord *x = d.find(tag("DATA"));
-            if (x && x->size >= 12 && rd_u32(x->data) && !(rd_u32(x->data + 8) & 2u)) add(lo.resolve(r.plugin, rd_u32(x->data))); // (2: over the camera, app/lens_fx)
+            if (x && x->size >= 12 && rd_u32(x->data)) add(lo.resolve(r.plugin, rd_u32(x->data)));
+        }
+        for (const std::string &m : std::vector<std::string>(art.begin(), art.end())) { // what hangs on several bones: each part by itself
+            std::vector<u8> b;
+            NifFile nif;
+            if (!bsa.extract(m, b, &err) || !nif_parse(b.data(), b.size(), nif, err)) continue;
+            const size_t parts = nif_parts(b, nif.blocks).size();
+            for (size_t k = 0; k < parts; k++) art.insert(m + "@" + std::to_string(k));
         }
         FILE *f = std::fopen(magic_out.c_str(), "wb");
         if (!f) { std::fprintf(stderr, "error: cannot write %s\n", magic_out.c_str()); return 1; }

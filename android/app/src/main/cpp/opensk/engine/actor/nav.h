@@ -72,6 +72,14 @@ u32 osk_nav_request_marker(const f32 from[3], const f32 to[3]);
 /* The same for who hunts somebody: not through the shut doors found by osk_nav_shut_door. opens: it can open those that
  * are only closed. */
 u32 osk_nav_request_hunt(const f32 from[3], const f32 to[3], int opens);
+/* Locked doors, each a line across it: a way for `who` leads through those only that passes(user, who, door) lets him through
+ * (the original's PathingLockData: his own, his faction's, or he has the key). firm: when there is no other way there is none
+ * (osk_nav_poll: -2); else he gets the way through them. */
+typedef struct OskNavBar { f32 a[2], b[2], z; u32 door; } OskNavBar;
+typedef int (*OskNavPassFn)(void *user, u32 who, u32 door);
+#define OSK_NAV_MAX_BARS 64
+void osk_nav_set_bars(const OskNavBar *b, u32 n, OskNavPassFn passes, void *user);
+void osk_nav_ticket_who(u32 ticket, u32 who, int firm);
 /* A door found shut at p, its face looking along n: hunts look for another way for the next half minute. locked: all of
  * them, else those who cannot open doors. */
 void osk_nav_shut_door(const f32 p[3], const f32 n[2], int locked);

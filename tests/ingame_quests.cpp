@@ -107,6 +107,7 @@ static void opening() {
         if (was == 250) { // in the keep Hadvar waits for the player to come within 100 units and have the bindings cut, as long as that takes
             const u32 hadvar = 0x2BFA2u;
             OskActorState l;
+            for (int i = 0; i < 30 && !osk_actors_get_loaded(hadvar, &l); i++) ig_idle(60); // (he comes in after the player)
             for (int side = 0; side < 8 && stage(MQ101) == 250 && osk_actors_get_loaded(hadvar, &l); side++) {
                 const f32 h = l.heading + (f32)side * (f32)M_PI / 4.f;
                 ig_stand({l.pos[0] + 60.f * std::sin(h), l.pos[1] + 60.f * std::cos(h), l.pos[2] + 4.f}, h + (f32)M_PI);

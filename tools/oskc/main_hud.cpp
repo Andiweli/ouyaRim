@@ -75,7 +75,7 @@ struct Interface : SwfResolver {
         if (read_file("interface/translate_" + lower(lang) + ".txt", tr) || read_file("interface/translate_english.txt", tr)) osk::esm::read_words(tr, translate);
         {  // the letters its texts are written with (English: the fonts' Latin ones; or a translation sits in the English files)
             osk::esm::StringTables st;
-            for (const char *p : {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"}) st.load_for_plugin(dir + "/Strings", p, lang);
+            for (const char *p : {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"}) st.load_for_plugin(dir, p, lang);
             auto add = [&](const std::string &t) {
                 for (const char *s = t.c_str(); *s;) {
                     const u32 c = osk_utf8_next(&s);
@@ -1161,6 +1161,8 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     // QuestUpdateBaseInstance; ShowLetter re-places each duplicate's _x), the QuestUpdateBaseInstance origin, and the
     // objective text box at rest in position one (ObjectiveLine frame 24 = end of the OutToPositionOne slide).
     bake_text_anchor(*mv, "text_quest_letter", R + "QuestUpdateBaseInstance.AnimatedLetter_mc.Letter_mc.LetterTextInstance", sp);
+    // A word of power learned (SHOUT_UPDATE): the word under the shout's name, in the letters of the dragons
+    bake_text_anchor(*mv, "text_dragon_letter", R + "QuestUpdateBaseInstance.ShoutAnimatedLetter.Letter_mc.LetterTextInstance", sp);
     bake_text_anchor(*mv, "quest_origin", R + "QuestUpdateBaseInstance", sp);
     bake_text_anchor(*mv, "text_objective",
                      R + "QuestUpdateBaseInstance.ObjectiveLineInstance.ObjectiveTextFieldInstance.TextFieldInstance", sp,
@@ -1253,7 +1255,7 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
                             {"$EverywhereMediumFont", 16, false}, {"$EverywhereFont", 24, false},
                             {"$EverywhereBoldFont", 26, false},   {"$EverywhereMediumFont", 32, false},
                             {"$EverywhereMediumFont", 24, false}, {"$EverywhereMediumFont", 15, false},
-                            {"$EverywhereBoldFont", 24, false}};
+                            {"$EverywhereBoldFont", 24, false},   {"$DragonFont", 44.5f, true}};
     std::vector<BakedFont> fonts;
     for (auto &r : reqs) {
         BakedFont bf;

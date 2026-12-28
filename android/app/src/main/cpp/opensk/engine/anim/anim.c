@@ -74,6 +74,12 @@ OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 
     out->key = key;
     out->bone_count = n;
     out->bone_stride = st;
+    if (h->lag_count && h->lag_count <= OSK_ANIM_LAGS && h->flags & OSK_SKEL_F_EXTENDS && in_payload(total, h->lag_offset, (u64)h->lag_count * sizeof(OskSkelLag), 4)) {
+        const OskSkelLag *l = (const OskSkelLag *)(b + h->lag_offset);
+        for (u32 i = 0; i < h->lag_count; i++)
+            if (l[i].bone >= n || l[i].bone < h->clip_bones || par[l[i].bone] < 0 || (i && l[i].bone <= l[i - 1].bone)) return OSK_ERR_FORMAT;
+        out->lag = l, out->lag_count = h->lag_count;
+    }
     return OSK_OK;
 }
 
@@ -128,8 +134,9 @@ OskResult osk_anim_clip_bind(OskAnimClip *out, const void *payload, u32 size) {
 }
 
 static int clip_rigs_compatible(const OskAnimClip *c, const OskAnimSkeleton *source, const OskAnimSkeleton *target) {
-    if (!c->hdr || !source || !source->hdr || !target->hdr || c->hdr->skeleton_key != source->key ||
-        c->hdr->skeleton_bones != source->bone_count) return 0;
+    if (!c->hdr || !source || !source->hdr || !target->hdr || c->hdr->skeleton_key != source->key) return 0;
+    if (source->hdr == target->hdr && source->lag_count && c->hdr->skeleton_bones == source->hdr->clip_bones) return 1; /* its own, before what trails */
+    if (c->hdr->skeleton_bones != source->bone_count) return 0;
     return source->bone_count == target->bone_count ||
            ((target->hdr->flags & OSK_SKEL_F_EXTENDS) && source->bone_count == target->hdr->clip_bones);
 }
@@ -646,5 +653,85 @@ void osk_anim_root_motion(const OskAnimClip *c, const OskAnimSkeleton *s, f32 t0
         root_accum(root_at(c, s, cur), root_at(c, s, d), dpos, dyaw);
         rem -= d - cur;
         cur = 0.0f;
+    }
+}
+
+/* ---- bones that trail behind (BSLagBoneController) */
+static void lag_quat(const f32 *m, f32 s, f32 q[4]) { /* of a 3x4 matrix that turns and grows by 1 / s */
+    const f32 a = m[0] * s, b = m[5] * s, c = m[10] * s, t = a + b + c;
+    if (t > 0.f) {
+        const f32 r = sqrtf(t + 1.f), k = 0.5f / r;
+        q[3] = 0.5f * r, q[0] = (m[9] - m[6]) * s * k, q[1] = (m[2] - m[8]) * s * k, q[2] = (m[4] - m[1]) * s * k;
+    } else if (a >= b && a >= c) {
+        const f32 r = sqrtf(fmaxf(1.f + a - b - c, 1e-12f)), k = 0.5f / r;
+        q[0] = 0.5f * r, q[1] = (m[1] + m[4]) * s * k, q[2] = (m[2] + m[8]) * s * k, q[3] = (m[9] - m[6]) * s * k;
+    } else if (b >= c) {
+        const f32 r = sqrtf(fmaxf(1.f + b - a - c, 1e-12f)), k = 0.5f / r;
+        q[1] = 0.5f * r, q[0] = (m[1] + m[4]) * s * k, q[2] = (m[6] + m[9]) * s * k, q[3] = (m[2] - m[8]) * s * k;
+    } else {
+        const f32 r = sqrtf(fmaxf(1.f + c - a - b, 1e-12f)), k = 0.5f / r;
+        q[2] = 0.5f * r, q[0] = (m[2] + m[8]) * s * k, q[1] = (m[6] + m[9]) * s * k, q[3] = (m[4] - m[1]) * s * k;
+    }
+}
+static void lag_mul(const f32 a[4], const f32 b[4], f32 o[4]) {
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+static void lag_put(const f32 *parent, const f32 t[3], const f32 q[4], f32 grow, f32 *out) { /* parent x (turned, moved, grown) */
+    const f32 x = q[0], y = q[1], z = q[2], w = q[3];
+    const f32 r[9] = {1.f - 2.f * (y * y + z * z), 2.f * (x * y - z * w), 2.f * (x * z + y * w), 2.f * (x * y + z * w), 1.f - 2.f * (x * x + z * z),
+                      2.f * (y * z - x * w), 2.f * (x * z - y * w), 2.f * (y * z + x * w), 1.f - 2.f * (x * x + y * y)};
+    for (int i = 0; i < 3; i++) {
+        const f32 *p = parent + i * 4;
+        for (int c = 0; c < 3; c++) out[i * 4 + c] = (p[0] * r[c] + p[1] * r[3 + c] + p[2] * r[6 + c]) * grow;
+        out[i * 4 + 3] = p[0] * t[0] + p[1] * t[1] + p[2] * t[2] + p[3];
+    }
+}
+void osk_anim_lag(const OskAnimSkeleton *s, OskAnimLagState *st, const f32 world[12], f32 dt, OskAnimMat34 *model) {
+    if (!s->lag_count) return;
+    const f32 *B = s->bind;
+    const u32 w = s->bone_stride;
+    for (u32 i = s->hdr->clip_bones, l = 0; i < s->bone_count; i++) {
+        const f32 rest_q[4] = {B[i], B[w + i], B[2 * w + i], B[3 * w + i]}, rest_t[3] = {B[4 * w + i], B[5 * w + i], B[6 * w + i]};
+        const f32 *pm = model[s->parent[i] < 0 ? 0 : s->parent[i]];
+        if (l >= s->lag_count || s->lag[l].bone != i) { lag_put(pm, rest_t, rest_q, B[7 * w + i], model[i]); continue; }
+        const OskSkelLag *g = &s->lag[l];
+        OskAnimLagState *a = &st[l++];
+        f32 P[12], pq[4], to[3], t[3], q[4];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 4; c++) P[r * 4 + c] = world[r * 4] * pm[c] + world[r * 4 + 1] * pm[4 + c] + world[r * 4 + 2] * pm[8 + c];
+            P[r * 4 + 3] += world[r * 4 + 3];
+        }
+        const f32 grown = sqrtf(P[0] * P[0] + P[4] * P[4] + P[8] * P[8]), by = grown > 1e-6f ? 1.f / grown : 0.f;
+        lag_quat(P, by, pq);
+        for (int r = 0; r < 3; r++) to[r] = P[r * 4] * rest_t[0] + P[r * 4 + 1] * rest_t[1] + P[r * 4 + 2] * rest_t[2] + P[r * 4 + 3];
+        memcpy(t, rest_t, sizeof t), memcpy(q, rest_q, sizeof q);
+        if (dt <= 0.f) {
+            memcpy(a->pos, to, sizeof to), lag_mul(pq, rest_q, a->q);
+        } else {
+            if (g->move > 0.f) {
+                f32 d[3] = {to[0] - a->pos[0], to[1] - a->pos[1], to[2] - a->pos[2]};
+                const f32 far = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), step = g->move * dt < 1.f ? g->move * dt : 1.f;
+                const f32 over = far > g->most ? (far - g->most) / far : 0.f; /* that much of the way at once */
+                for (int k = 0; k < 3; k++) a->pos[k] = step > far ? to[k] : a->pos[k] + d[k] * (over + (1.f - over) * step);
+                for (int k = 0; k < 3; k++) d[k] = a->pos[k] - P[k * 4 + 3];
+                for (int k = 0; k < 3; k++) t[k] = (P[k] * d[0] + P[4 + k] * d[1] + P[8 + k] * d[2]) * by * by;
+            } else memcpy(a->pos, to, sizeof to);
+            if (g->turn > 0.f) {
+                const f32 back[4] = {-pq[0], -pq[1], -pq[2], pq[3]}, u = g->turn * dt < 1.f ? g->turn * dt : 1.f;
+                f32 h[4], c = 0.f, n = 0.f;
+                lag_mul(back, a->q, h);
+                for (int k = 0; k < 4; k++) c += h[k] * rest_q[k];
+                const f32 sign = c < 0.f ? -1.f : 1.f, an = acosf(fminf(fabsf(c), 1.f)), sn = sinf(an);
+                const f32 k0 = sn > 1e-3f ? sinf((1.f - u) * an) / sn : 1.f - u, k1 = (sn > 1e-3f ? sinf(u * an) / sn : u) * sign;
+                for (int k = 0; k < 4; k++) q[k] = h[k] * k0 + rest_q[k] * k1, n += q[k] * q[k];
+                n = n > 1e-12f ? 1.f / sqrtf(n) : 0.f;
+                for (int k = 0; k < 4; k++) q[k] = n > 0.f ? q[k] * n : rest_q[k];
+            }
+            lag_mul(pq, q, a->q);
+        }
+        lag_put(pm, t, q, B[7 * w + i], model[i]);
     }
 }

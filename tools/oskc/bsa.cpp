@@ -5,7 +5,6 @@
 #include <osk/hash.h>
 
 #include <cerrno>
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -215,12 +214,9 @@ std::vector<std::string> language_archives(const std::string &data_dir, const st
             }
     add_tag(l);
     std::map<std::string, std::string> have;
-    if (DIR *d = ::opendir(data_dir.c_str())) {
-        while (const dirent *e = ::readdir(d)) {
-            const std::string n = e->d_name, low = to_lower(n);
-            if (low.size() > 4 && !low.compare(low.size() - 4, 4, ".bsa")) have[low.substr(0, low.size() - 4)] = data_dir + "/" + n;
-        }
-        ::closedir(d);
+    for (const std::string &n : list_dir(data_dir)) {
+        const std::string low = to_lower(n);
+        if (low.size() > 4 && !low.compare(low.size() - 4, 4, ".bsa")) have[low.substr(0, low.size() - 4)] = data_dir + "/" + n;
     }
     for (const std::string &w : want)
         if (auto it = have.find(w); it != have.end()) out.push_back(it->second);

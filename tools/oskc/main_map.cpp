@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "osk-map: %s\n", err.c_str());
             return 1;
         }
-        strings.load_for_plugin(data_dir + "/Strings", name, lang);
+        strings.load_for_plugin(data_dir, name, lang);
     }
     lo.set_strings(&strings);
     if (!lo.build(&err)) {
@@ -75,6 +75,7 @@ int main(int argc, char **argv) {
 
     std::unordered_map<u32, u32> location; // world location marker -> LCTN
     std::vector<OskMapMarker> markers;
+    std::vector<f32> radii;
     for (const auto &r : lo.records()) {
         RecordData d;
         u32 local;
@@ -105,13 +106,17 @@ int main(int argc, char **argv) {
         std::memcpy(m.arrive, at, sizeof m.arrive);
         m.heading = at[5];
         markers.push_back(m);
+        f32 reveal = 0.f;
+        if (const Subrecord *s = d.find(tag("XRDS")); s && s->size >= 4) std::memcpy(&reveal, s->data, 4);
+        radii.push_back(reveal > 0.f ? reveal : 0.f);
     }
     h.marker_count = (u32)markers.size();
     h.child_count = (u32)children.size();
     const std::string tmp = out + ".tmp";
     FILE *f = std::fopen(tmp.c_str(), "wb");
     const bool ok = f && std::fwrite(&h, sizeof h, 1, f) == 1 && std::fwrite(markers.data(), sizeof markers[0], markers.size(), f) == markers.size() &&
-                    std::fwrite(children.data(), 4, children.size(), f) == children.size();
+                    std::fwrite(children.data(), 4, children.size(), f) == children.size() &&
+                    std::fwrite(radii.data(), sizeof radii[0], radii.size(), f) == radii.size();
     if (!f || std::fclose(f) != 0 || !ok || std::rename(tmp.c_str(), out.c_str()) != 0) {
         std::fprintf(stderr, "osk-map: cannot write %s\n", out.c_str());
         return 1;

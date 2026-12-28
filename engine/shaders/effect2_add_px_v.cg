@@ -1,0 +1,4 @@
+/* effect2_add_px_v.cg - effect2_add_v for its _px fragment programs: the effect lighting per pixel (osk_effect_light_px). */
+#define OSK_LIGHT_PX 1
+#define OSK_ADDITIVE 1
+#include "effect2_v.cg"

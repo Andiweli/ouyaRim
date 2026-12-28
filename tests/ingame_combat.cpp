@@ -124,7 +124,7 @@ static void chases() {
                     OskRayHit hit;
                     if (l > 0.5f && osk_collision_raycast(osk_app_collision(), o, way, l, &hit)) {
                         walls++;
-                        ig_note("through a wall at %.0f %.0f %.0f (normal %.1f %.1f %.1f)", (double)at.x, (double)at.y, (double)at.z, (double)hit.normal[0],
+                        ig_note("through %08x at %.0f %.0f %.0f (normal %.1f %.1f %.1f)", hit.owner, (double)at.x, (double)at.y, (double)at.z, (double)hit.normal[0],
                                 (double)hit.normal[1], (double)hit.normal[2]);
                     }
                     was = at;

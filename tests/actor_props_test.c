@@ -221,6 +221,7 @@ static void helmets(void) {
         CHECK(osk_head_part_hidden(part[i], closed) == want[2][i]);
     }
     CHECK(osk_look_head_first(OSK_LOOK_F_FACEGEN | 4u << OSK_LOOK_HEAD_SHIFT, 9) == 3);
+    CHECK(osk_look_is_shield(0x200u) && !osk_look_is_shield(0x201u) && !osk_look_is_shield(0x204u) && !osk_look_is_shield(0x4u)); /* the wispmother (30 and 39) is no shield */
     CHECK(osk_look_head_first(OSK_LOOK_F_FACEGEN, 9) == 9); /* a table from before it was written: nothing is the head's */
 }
 

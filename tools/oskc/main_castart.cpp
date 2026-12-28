@@ -7,6 +7,7 @@
 #include "esm_reader.h"
 #include "mesh.h"
 #include "nif_chain.h"
+#include "plugin_list.h"
 #include "texture_driver.h"
 #include "util.h"
 
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 
 using namespace oska;
@@ -39,6 +41,8 @@ struct Out {
     std::vector<OskCastCurve> curves;
     std::vector<OskCastKey> keys;
 };
+std::string lower(std::string s) { for (char &c : s) c = (char)std::tolower((unsigned char)c); return s; }
+struct Said { std::string path, clip, text; f32 t; }; // a text key that does something
 
 f32 apart(const OskCastKey &a, const OskCastKey &b, f32 u, const OskCastKey &x, const f32 s[4]) { // of the farthest of its corners
     f32 worst = 0;
@@ -70,6 +74,21 @@ seq::M spread(const seq::M &from, const seq::M &to) { // `from` as large as `to`
     seq::M r = from;
     for (int i = 0; i < 12; i++) if (i % 4 != 3 && a > 1e-9) r[(size_t)i] *= b / a;
     return r;
+}
+
+void words(const std::string &path, const std::vector<u8> &d, std::vector<Said> &out) {
+    NifFile nif;
+    std::string err;
+    if (!nif_parse(d.data(), d.size(), nif, err)) return;
+    const seq::File f{d, nif};
+    std::set<std::string> done;
+    for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+        seq::Sequence q;
+        if (!f.is_sequence(b) || !done.insert(f.sequence_name(b)).second || !f.sequence(f.sequence_name(b).c_str(), q, err)) continue;
+        for (const auto &k : q.text)
+            if (!k.second.compare(0, 10, "SoundPlay.") || !k.second.compare(0, 5, "Imod.") || k.second == OSK_CAST_PLACE_ACTOR)
+                out.push_back({path, f.sequence_name(b), k.second, (k.first - q.start) / (q.frequency > 0.f ? q.frequency : 1.f)});
+    }
 }
 
 bool g_once; // the last model has but one sequence: what cannot be done to it is no fault
@@ -220,10 +239,12 @@ int main(int argc, char **argv) {
     osk::PakWriter pak;
     if (paths.empty() || !pak.open(out)) { std::fprintf(stderr, "error: nothing to do or cannot write\n"); return 1; }
     Out o;
+    std::vector<Said> said;
     u32 failed = 0;
     for (const std::string &p : paths) {
         std::vector<u8> d;
         if (!bsa.find(p) || !bsa.extract(p, d, &err)) continue;
+        words(p, d, said);
         const Out before = o;
         err.clear();
         if (model(p, d, o, pak, err)) {
@@ -237,6 +258,33 @@ int main(int argc, char **argv) {
     std::sort(o.models.begin(), o.models.end(), [](const OskCastModel &a, const OskCastModel &b) { return a.key < b.key; });
     for (OskCastModel &m : o.models)
         std::sort(o.clips.begin() + m.clip_first, o.clips.begin() + m.clip_first + m.clips, [](const OskCastClip &a, const OskCastClip &b) { return a.state < b.state; });
+    std::map<std::string, u32> imods; // by editor id
+    if (std::any_of(said.begin(), said.end(), [](const Said &s) { return !s.text.compare(0, 5, "Imod."); })) {
+        osk::esm::LoadOrder lo;
+        std::string plugins = osk::esm::resolve_plugins_or_die(data, "auto");
+        for (size_t p = 0; p <= plugins.size();) {
+            const size_t c = std::min(plugins.find(',', p), plugins.size());
+            if (c > p && !lo.add_file(data + "/" + plugins.substr(p, c - p), &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+            p = c + 1;
+        }
+        if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        for (const auto &r : lo.records()) {
+            osk::esm::RecordData d;
+            if (r.type == osk::esm::tag("IMAD") && lo.winner(r.form_id) == &r && !r.deleted() && lo.read(r, d)) imods[lower(d.zstring(osk::esm::tag("EDID")))] = r.form_id;
+        }
+    }
+    std::vector<OskCastEvent> events;
+    for (const Said &s : said) {
+        OskCastEvent e{};
+        e.key = osk_path_key(s.path.c_str()), e.clip = (u32)osk_path_key(s.clip.c_str()), e.t = std::max(0.f, s.t);
+        const std::string name = s.text.substr(s.text.find('.') + 1);
+        if (!s.text.compare(0, 5, "Imod.")) e.form = imods.count(lower(name)) ? imods[lower(name)] : 0;
+        if ((!s.text.compare(0, 5, "Imod.") && !e.form) || name.empty() || name.size() >= sizeof e.name) { std::printf("%s: nobody knows %s\n", s.path.c_str(), s.text.c_str()); continue; }
+        std::memcpy(e.name, name.data(), name.size());
+        events.push_back(e);
+        std::printf("%s: %s %.3f %s\n", s.path.c_str(), s.clip.c_str(), (double)e.t, s.text.c_str());
+    }
+    std::stable_sort(events.begin(), events.end(), [](const OskCastEvent &a, const OskCastEvent &b) { return a.key != b.key ? a.key < b.key : a.clip != b.clip ? a.clip < b.clip : a.t < b.t; });
     std::vector<u8> b(sizeof(OskCastHeader));
     OskCastHeader h{};
     h.magic = OSK_CASTART_MAGIC, h.version = OSK_CASTART_VERSION;
@@ -250,12 +298,13 @@ int main(int argc, char **argv) {
     put(o.parts.data(), o.parts.size(), sizeof(OskCastPart), h.part_count, h.part_offset);
     put(o.curves.data(), o.curves.size(), sizeof(OskCastCurve), h.curve_count, h.curve_offset);
     put(o.keys.data(), o.keys.size(), sizeof(OskCastKey), h.key_count, h.key_offset);
+    put(events.data(), events.size(), sizeof(OskCastEvent), h.event_count, h.event_offset);
     std::memcpy(b.data(), &h, sizeof h);
     std::vector<u32> aligned((b.size() + 3) / 4);
     std::memcpy(aligned.data(), b.data(), b.size());
     if (const char *e = osk_castart_check(aligned.data(), (u32)b.size())) { std::fprintf(stderr, "error: %s\n", e); return 1; }
     pak.add(osk_path_key(OSK_CASTART_KEY_PATH), OSK_ASSET_RAW, b.data(), b.size(), OSK_CASTART_KEY_PATH);
     if (!pak.finish()) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
-    std::printf("castart: %u models, %u states, %u parts, %u keys, %zu KB, %u failed\n", h.model_count, h.clip_count, h.part_count, h.key_count, b.size() / 1024, failed);
+    std::printf("castart: %u models, %u states, %u parts, %u keys, %u events, %zu KB, %u failed\n", h.model_count, h.clip_count, h.part_count, h.key_count, h.event_count, b.size() / 1024, failed);
     return failed != 0;
 }

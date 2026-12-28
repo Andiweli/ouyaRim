@@ -1646,7 +1646,7 @@ static void h_music(void *u, u32 m, int add) { (void)u; H.music[add]++, H.a = m;
 static void h_visual(void *u, u32 e, u32 ref, f32 s) { (void)u; H.visual++, H.a = e, H.b = ref, H.f = s; }
 static void h_shake(void *u, f32 k, f32 s) { (void)u, (void)s; H.shake++, H.f = k; }
 static void h_fade(void *u, int out, f32 w, f32 s) { (void)u, (void)w; H.fade += out ? 1 : 10, H.f = s; }
-static void h_marker(void *u, u32 ref) { (void)u; H.marker++, H.a = ref; }
+static void h_marker(void *u, u32 ref, int travel) { (void)u; H.marker++, H.a = ref, H.b = (u32)travel; }
 static void h_moved(void *u, const f32 p[3], f32 r, u32 w, u32 c) { (void)u, (void)r, (void)w; H.moved++, H.f = p[1], H.a = c; }
 static void h_text(void *u, u32 form, const char *t, int kind) { (void)u, (void)form, (void)t; if (kind == 2) H.box++; else H.note++; }
 static void h_stage(void *u, u32 q, u32 s) { (void)u; H.stages++, H.a = q, H.b = s; }

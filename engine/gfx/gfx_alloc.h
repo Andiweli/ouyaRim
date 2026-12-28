@@ -43,6 +43,8 @@ void gfx_range_init(GfxRange *r, u32 size, GfxRangeNode *nodes, u32 node_cap);
  * `align` must be a power of two. */
 u32 gfx_range_alloc(GfxRange *r, u32 size, u32 align, u32 *offset);
 void gfx_range_free(GfxRange *r, u32 node);
+/* Gives back what a block has beyond its first `size` bytes. */
+void gfx_range_trim(GfxRange *r, u32 node, u32 size);
 u32 gfx_range_largest_free(const GfxRange *r);
 /* Debug consistency check: returns 0 when OK. */
 int gfx_range_validate(const GfxRange *r);

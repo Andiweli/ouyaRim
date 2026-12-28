@@ -40,7 +40,14 @@ Outputs next to `env.osk` (default `/Users/jwalr/OpenSK-Vita-data/`): `env_dump.
 | `PNAM` | 32 layers x 4 ToD x RGBX | X, D |
 | `JNAM` | 32 layers x 4 ToD x f32 alpha | X, D |
 
-Not converted: `TNAM` sky statics, `SNAM` sounds, `MODL` aurora, `LNAM`.
+| `TNAM` | the sky statics (STAT) this weather shows, one form id each: the cloud banks placed around the mountains. Table `env/clouds.bin` (osk/env.h) | X, D (TESV.exe 0x592e20, 0x592c40) |
+
+**Cloud banks**: Skyrim hands every placed sky static to its Sky object, which keeps it loaded at any distance, shows it while the
+current weather lists it, fades it with the weather's transition and colours it with the `NAM0` row "sky statics"; lamps do not light it
+(seen in the running game's memory). 775 stand in Tamriel. `engine/world/world_clouds.c` draws them; those with an enable parent
+(Sovngarde, Skuldafn) stay with their cells and take the same colour.
+
+Not converted: `SNAM` sounds, `MODL` aurora, `LNAM`.
 
 ### CLMT
 `WLST` {weather, s32 chance, global} · `FNAM` sun texture · `GNAM` glare texture · `MODL` stars ·
@@ -77,8 +84,10 @@ lighting.
 ### Worlds and globals [D]
 - Tamriel (`0000003C`) `CNAM` = SkyrimClimate (`00000812`), whose only entry is SkyrimCloudy.
   Region weather overrides it nearly everywhere in the playable area.
-- WhiterunWorld has a parent (`WNAM` Tamriel) and `PNAM` bit 4 "use parent climate"; the runtime also
-  searches the parent's weather regions for it [M].
+- WhiterunWorld has a parent (`WNAM` Tamriel) and `PNAM` bit 4 "use parent climate". Only regions of the very world the
+  player is in count (TESV.exe 0x7537e0, called by the region update 0x753990): the walled towns, Blackreach, Skuldafn and
+  others have a weather region of their own, the rest (Sovngarde, the Labyrinthian, caves) take their climate's weathers, never Tamriel's
+  at the same coordinates.
 - Time scale is the global `TimeScale` = 20 (not a GMST). `GameHour` = 8, `GameDaysPassed` = 1.
 - GMST: `fSunXExtreme` 400, `fSunYExtreme` 40, `fSunZExtreme` -150, `fSunDirXExtreme` 200,
   `fWeatherTransAccel` 16.

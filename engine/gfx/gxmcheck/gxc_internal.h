@@ -26,6 +26,7 @@ enum { GXC_PAYLOAD_UNKNOWN = 0, GXC_PAYLOAD_MESH, GXC_PAYLOAD_TERRAIN, GXC_PAYLO
 typedef struct GxcAlloc { /* a memory block, or a piece of one */
     u8 *ptr;
     u32 size;
+    u32 made;       /* its size when it was handed out: a mesh may give back its end */
     u32 gen;        /* changes when the record is used again */
     u32 last_scene; /* newest scene that uses it */
     u32 born;       /* frame */

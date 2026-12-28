@@ -65,6 +65,16 @@ enum {
     OSK_SKEL_F_EXTENDS = 1u << 1
 };
 
+/* A bone that no clip moves: it trails behind its parent (BSLagBoneController of skeleton.nif, TESV.exe 0xb221e0;
+ * osk_anim_lag). The scarves and skirt of a wisp mother, an ice wraith's body, a witchlight, dwarven machines' steam. */
+typedef struct OskSkelLag {
+    u16 bone, reserved;
+    f32 move;             /* of the way to where it rests, a second; 0: it does not trail */
+    f32 turn;             /* the same of its turning */
+    f32 most;             /* units it is behind at most */
+} OskSkelLag;             /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskSkelLag) == 16, "OskSkelLag size");
+
 typedef struct OskSkelHeader {
     u32 magic;            /* OSK_SKEL_MAGIC */
     u16 version;          /* OSK_SKEL_VERSION */
@@ -82,7 +92,8 @@ typedef struct OskSkelHeader {
     u32 total_size;       /* payload size, for validation */
     u16 clip_bones;       /* OSK_SKEL_F_EXTENDS: bone count of the base skeleton whose clips play here (else 0) */
     u16 reserved16;
-    u32 reserved[2];
+    u32 lag_offset;       /* OskSkelLag[lag_count], ascending bone; appended bones only (0 before anims 12) */
+    u32 lag_count;
 } OskSkelHeader;
 OSK_STATIC_ASSERT(sizeof(OskSkelHeader) == 56, "OskSkelHeader size");
 

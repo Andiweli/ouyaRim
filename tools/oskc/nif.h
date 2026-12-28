@@ -134,6 +134,8 @@ struct NifGeom {
     std::vector<f32> uv;         // uv or empty
     std::vector<f32> col;        // rgba or empty
     std::vector<u32> tris;       // triangle list (degenerates removed)
+    std::vector<u8> part;        // BSSegmentedTriShape: the segment of each vertex (distant objects: x * 4 + y of the
+                                 // cell the object belongs to), or empty
     f32 bound[4] = {0, 0, 0, 0}; // the file's bounding sphere (xyz, radius), object space
     u32 degenerate_dropped = 0;  // from strips/lists
     bool from_strips = false;
@@ -235,11 +237,15 @@ struct NifParticleSystem {
     };
     NifBall ball;
     std::vector<Clip> clips;
+    struct Own { std::string whose, kind /* its block type */; bool works; NifShaderAnim a; std::vector<std::pair<f32, u8>> on; };
+    std::vector<Own> own;         // controllers of modifiers that run by themselves, no sequence needed: whether it works, or how
+                                  // strongly it pulls (a); a has the timing of both
     NifShaderAnim own_alpha;      // the shader's alpha as the material's picked animation has it; interp_type "" = none
     bool subtex_mod = false;
     f32 subtex_params[7] = {0, 0, 0, 0, 0, 0, 0};  // start, start fudge, end, loop start, loop fudge, count, count fudge
     bool lod = false;
     f32 lod_params[4] = {0, 0, 0, 1};
+    std::map<std::string, std::string> kinds; // block types of the modifiers by name
     std::vector<std::string> modifiers;   // every modifier type in order (report)
     std::vector<std::string> unhandled;   // modifier / controller types not converted
     std::vector<std::string> warnings;
@@ -317,6 +323,8 @@ struct NifFile {
     std::vector<NifCollisionRef> collisions;
     std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
     std::map<std::string, std::string> node_parent_by_name;          // T-CHARS4: its parent node's name ("" = root)
+    struct Lag { std::string node; f32 move, turn, most; };
+    std::vector<Lag> lags;                   // BSLagBoneController of a node (opt.node_worlds)
     struct Moving { std::array<f32, 12> parent, local; }; // its parent in object space, itself in the parent
     std::map<std::string, Moving> moving;    // opt.moving: the topmost ones (opt.moving_nearest: every one met)
     std::map<std::string, std::array<f32, 12>> node_local; // where each node stands in its parent

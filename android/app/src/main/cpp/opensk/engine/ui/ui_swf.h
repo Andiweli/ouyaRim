@@ -19,6 +19,7 @@ typedef struct OskUiSwfHost {
     void (*sound)(const char *editor_id); /* optional */
     void (*item_sound)(u32 form, int up); /* optional: taken or put on, let go or taken off */
     void (*sound_loop)(const char *editor_id, int on); /* optional: one at a time */
+    void (*room)(void); /* optional: a menu's pictures or tables found no memory: let go of what nobody needs just now */
 } OskUiSwfHost;
 
 /* root: the data folder; the movies are there, else in ux0:data/opensk/. */
@@ -37,7 +38,7 @@ void osk_ui_titles_prewarm(void);
 void osk_ui_titles(int show);
 void osk_ui_title(const char *name);
 void osk_ui_titles_draw(f32 dt);
-int osk_ui_swf_has(OskUiScreen s);    /* 1 = s has a movie (not yet found missing or broken) */
+int osk_ui_swf_has(OskUiScreen s);    /* 1 = s has a movie (0: the data has none, or it would not come in since s was opened) */
 u32 osk_ui_swf_item(void);             /* form of the item (a spell: the STAT it is shown by) the movie wants shown in 3D, 0 none */
 
 #ifdef __cplusplus

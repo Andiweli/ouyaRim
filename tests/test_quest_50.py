@@ -8,7 +8,7 @@ Every quest listed has to complete with no forced stage (the replay sets the nex
 more: a quest the player would be stuck in) and no script error. A row is one game, its quests played in that order.
 Default: single quests and the first quests of the questlines (under a minute). --full: the whole questlines
 and all single quests.
-Exit 77 without the data (--data, $OSK_QUEST_DATA or ~/OpenSK-Vita-data)."""
+Exit 77 without the data (--data, $OSK_QUEST_DATA, $OSK_DATA or ~/OpenSK-Vita-data)."""
 import argparse
 import concurrent.futures
 import os
@@ -95,7 +95,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('replay')
     ap.add_argument('--full', action='store_true')
-    ap.add_argument('--data', default=os.environ.get('OSK_QUEST_DATA') or os.path.expanduser('~/OpenSK-Vita-data'))
+    ap.add_argument('--data', default=os.environ.get('OSK_QUEST_DATA') or os.environ.get('OSK_DATA')
+                    or os.path.expanduser('~/OpenSK-Vita-data'))
     ap.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1))
     ap.add_argument('--only', nargs='*')
     a = ap.parse_args()

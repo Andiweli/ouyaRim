@@ -2,6 +2,7 @@
  * one is in effect the world's scene ends before the HUD, the picture is read at half its size with the original's taps (post_f.cg), and
  * a second scene on the same display buffer lays that over it (post_mix_f.cg) before the fades and the HUD. */
 #include "gfx/vita/gfx_internal.h"
+#include "gfx/gfx_luma.h"
 
 #define POST_W (GFX_W / 2)
 #define POST_H (GFX_H / 2)
@@ -71,8 +72,10 @@ static int target(SceGxmRenderTarget **rt, GfxMem *mem, SceGxmColorSurface *surf
 }
 
 /* at osk_gfx_init: a blow blurs the screen in the middle of a fight, no time for it then */
+static void light_init(void);
 void gfx_post_init(void) {
     P.failed = 1;
+    light_init();
     P.blood = gfx_program_get("blood_v", "blood_f", GFX_VL_TEXT, GFX_BLEND_MUL);
     P.prog = gfx_program_get("post_copy_v", "post_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
     P.mix = gfx_program_get("post_v", "post_mix_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
@@ -93,6 +96,125 @@ void gfx_post_init(void) {
     P.failed = 0;
 }
 
+/* ---- the scene's light (gfx/gfx_luma.h) ---- */
+#define LIGHT_N 6u /* pictures: more than are ever under way at once */
+/* One frame in so many is measured: the eye takes seconds, and the graphics chip stands still for the scene of its own that it
+ * is (0.8 ms a frame: Windhelm 59 to 54 frames a second). While the picture is faded in, each: there he takes to the light at once. */
+#define LIGHT_EVERY 8u
+static struct {
+    SceGxmRenderTarget *rt;
+    GfxMem mem;
+    SceGxmColorSurface surf[LIGHT_N];
+    int prog;
+    OskLightNote note;               /* the frame being drawn */
+    u32 frame;                       /* ... which it is, 0 = none noted */
+    struct { u32 frame; f32 range; } of[LIGHT_N];
+    f32 scene, shown;                /* measured last */
+    u32 px[OSK_LIGHT_POINTS], px_frame; /* ... from this */
+    u32 asked;                       /* the frame in which somebody looked at the points, 0 = nobody */
+} L = {.prog = -1, .scene = -1.0f, .shown = -1.0f};
+#define LIGHT_BYTES OSK_ALIGN_UP(OSK_LIGHT_POINTS * 4u, 256u)
+
+static void light_init(void) {
+    static const f32 tri[6] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+    static const u16 idx[3] = {0, 1, 2};
+    SceGxmRenderTargetParams rp;
+    memset(&rp, 0, sizeof rp);
+    rp.width = OSK_LIGHT_W;
+    rp.height = OSK_LIGHT_H;
+    rp.scenesPerFrame = 1;
+    rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rp.driverMemBlock = -1;
+    const int prog = gfx_program_get("light_v", "light_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
+    if (prog < 0 || sceGxmCreateRenderTarget(&rp, &L.rt) < 0 ||
+        gfx_mem_alloc(LIGHT_N * LIGHT_BYTES + sizeof tri + sizeof idx, 256, GFX_POOL_MAIN, &L.mem) < 0)
+        return;
+    memset(L.mem.ptr, 0, LIGHT_N * LIGHT_BYTES);
+    memcpy((u8 *)L.mem.ptr + LIGHT_N * LIGHT_BYTES, tri, sizeof tri);
+    memcpy((u8 *)L.mem.ptr + LIGHT_N * LIGHT_BYTES + sizeof tri, idx, sizeof idx);
+    for (u32 i = 0; i < LIGHT_N; i++) {
+        g_gfx.notify[GFX_NOTIFY_SLOTS + i] = 0;
+        if (sceGxmColorSurfaceInit(&L.surf[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                   SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, OSK_LIGHT_W, OSK_LIGHT_H, OSK_LIGHT_W, (u8 *)L.mem.ptr + i * LIGHT_BYTES) < 0)
+            return;
+    }
+    L.prog = prog;
+}
+
+f32 gfx_light_range(void) { return L.frame == g_gfx.frame && L.frame ? L.note.range : osk_light_range(L.scene); }
+void gfx_light_note(const OskFrameView *view) { /* the first view of a frame counts */
+    if (L.frame == g_gfx.frame) return;
+    osk_light_note(&L.note, view->grade, osk_light_range(L.scene));
+    L.frame = g_gfx.frame;
+}
+
+static int finished(SceGxmTexture *t) { /* the picture just drawn, to be read */
+    if (sceGxmTextureInitLinear(t, g_gfx.disp_mem[g_gfx.back].ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, g_gfx.disp_stride[g_gfx.back],
+                                g_gfx.rh, 0) < 0)
+        return 0;
+    sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    return 1;
+}
+
+void gfx_light_pass(void) {
+    SceGxmContext *ctx = g_gfx.ctx;
+    SceGxmTexture t;
+    static u32 turn;
+    const u32 i = turn % LIGHT_N;
+    const int now = g_gfx.frame % LIGHT_EVERY == 0 || g_gfx.fade > 0.0f || L.scene < 0.0f || (L.asked && g_gfx.frame - L.asked < 8u);
+    if (L.prog < 0 || !L.frame || L.frame != g_gfx.frame || !now || !finished(&t)) return;
+    turn++, L.of[i].frame = 0;
+    osk_light_cover(&L.note, g_gfx.overlay, g_gfx.fade);
+    if (sceGxmBeginScene(ctx, 0, L.rt, NULL, NULL, NULL, &L.surf[i], NULL) < 0) return;
+    sceGxmSetViewport(ctx, OSK_LIGHT_W * 0.5f, OSK_LIGHT_W * 0.5f, OSK_LIGHT_H * 0.5f, -(f32)OSK_LIGHT_H * 0.5f, 0.0f, 1.0f);
+    gfx_state_reset();
+    gfx_set_program(L.prog);
+    sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    void *vb = NULL;
+    const GfxProgram *p = gfx_program(L.prog);
+    if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) >= 0 && vb && p->model.param) {
+        f32 m[12] = {0.0f};
+        osk_light_undo(&L.note, m);
+        memcpy((f32 *)vb + p->model.offset, m, sizeof m);
+        const u8 *tri = (const u8 *)L.mem.ptr + LIGHT_N * LIGHT_BYTES;
+        sceGxmSetFragmentTexture(ctx, 0, &t);
+        sceGxmSetVertexStream(ctx, 0, tri);
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, tri + 6u * sizeof(f32), 3);
+        L.of[i].frame = g_gfx.frame, L.of[i].range = L.note.range;
+    }
+    gfx_state_reset();
+    SceGxmNotification n;
+    n.address = &g_gfx.notify[GFX_NOTIFY_SLOTS + i];
+    n.value = g_gfx.frame;
+    sceGxmEndScene(ctx, NULL, &n);
+}
+
+/* On the game thread, after osk_gfx_rt_sync. */
+f32 osk_gfx_scene_luma(f32 *shown) {
+    u32 best = LIGHT_N;
+    for (u32 i = 0; i < LIGHT_N && L.prog >= 0; i++)
+        if (L.of[i].frame && g_gfx.notify[GFX_NOTIFY_SLOTS + i] == L.of[i].frame && (best == LIGHT_N || L.of[i].frame > L.of[best].frame)) best = i;
+    if (best < LIGHT_N) {
+        memcpy(L.px, (const u8 *)L.mem.ptr + best * LIGHT_BYTES, sizeof L.px); /* (uncached memory: copied out in long reads) */
+        L.px_frame = L.of[best].frame;
+        const f32 s = osk_light_mean(L.px, L.of[best].range, &L.shown);
+        if (s >= 0.0f) L.scene = s;
+        for (u32 i = 0; i < LIGHT_N; i++) if (i != best && L.of[i].frame < L.of[best].frame) L.of[i].frame = 0;
+    }
+    if (shown) *shown = L.shown;
+    return L.scene;
+}
+u32 osk_gfx_luma_points(u8 luma[32 * 18]) { /* (script step flicker: it sees each frame) */
+    L.asked = g_gfx.frame;
+    for (u32 i = 0; i < OSK_LIGHT_POINTS; i++) luma[i] = (u8)(L.px[i] >> 8);
+    return L.px_frame;
+}
+
 void gfx_post_shutdown(void) {
     if (P.rt) sceGxmDestroyRenderTarget(P.rt);
     if (P.mem.ptr) gfx_mem_free_now(&P.mem);
@@ -101,6 +223,10 @@ void gfx_post_shutdown(void) {
     if (G.rt) sceGxmDestroyRenderTarget(G.rt);
     if (G.mem.ptr) gfx_mem_free_now(&G.mem);
     memset(&G, 0, sizeof G);
+    if (L.rt) sceGxmDestroyRenderTarget(L.rt);
+    if (L.mem.ptr) gfx_mem_free_now(&L.mem);
+    memset(&L, 0, sizeof L);
+    L.prog = -1, L.scene = L.shown = -1.0f;
 }
 
 void gfx_glow_set(const OskFrameView *view, const OskDrawList *list) { G.view = view, G.list = list; }
@@ -191,13 +317,7 @@ static void screen(int prog, const SceGxmTexture *src) {
 /* Between the world's scene and the HUD's (osk_gfx_end_frame): no scene is open. */
 void gfx_post_copy(void) {
     SceGxmTexture t;
-    if (sceGxmTextureInitLinear(&t, g_gfx.disp_mem[g_gfx.back].ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, g_gfx.disp_stride[g_gfx.back],
-                                g_gfx.rh, 0) < 0)
-        return;
-    sceGxmTextureSetMinFilter(&t, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetMagFilter(&t, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetUAddrMode(&t, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    sceGxmTextureSetVAddrMode(&t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (!finished(&t)) return;
     if (sceGxmBeginScene(g_gfx.ctx, 0, P.rt, NULL, NULL, NULL, &P.surf, NULL) < 0) return;
     sceGxmSetViewport(g_gfx.ctx, POST_W * 0.5f, POST_W * 0.5f, POST_H * 0.5f, -POST_H * 0.5f, 0.0f, 1.0f);
     gfx_state_reset();

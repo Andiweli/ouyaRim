@@ -308,7 +308,7 @@ static int r_furniture_busy(OskScriptCall *c, void *u) {
     return ret_b(c, busy);
 }
 static int r_to_map(OskScriptCall *c, void *u) {
-    if (QS(u)->cfg.hooks.map_marker) QS(u)->cfg.hooks.map_marker(QS(u)->cfg.hooks.user, self_of(QS(u), c));
+    if (QS(u)->cfg.hooks.map_marker) QS(u)->cfg.hooks.map_marker(QS(u)->cfg.hooks.user, self_of(QS(u), c), ab(c, 0, 0));
     return done(c);
 }
 static int c_public(OskScriptCall *c, void *u) {
@@ -567,30 +567,17 @@ static int m_or(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)(au(c
 static int m_xor(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)(au(c, 0) ^ au(c, 1))); }
 static int m_not(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)~au(c, 0)); }
 
-/* ---- animation graph variables: what scripts set is what they read back (the graph itself is the game's) ---- */
+/* ---- animation graph variables: what scripts set is what they read back, else what the game says of the actor ---- */
+static const char *anim_name(OskScriptCall *c) { return c->argc ? osk_script_string_get(c->vm, c->args[0]) : ""; }
 static u32 *anim_var(OskQuestSys *qs, OskScriptCall *c, int create) {
     const u32 ref = self_of(qs, c);
-    const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    const char *name = anim_name(c);
     return ref && name[0] ? osk_q_kv(qs, KV_ANIMVAR, ref, osk_rec_edid_hash(name), create) : NULL;
 }
-static int r_anim_get_f(OskScriptCall *c, void *u) {
-    const u32 *k = anim_var(QS(u), c, 0);
-    f32 f = 0.f;
-    if (k) memcpy(&f, k, 4);
-    return ret_f(c, f);
-}
-static int r_anim_get_i(OskScriptCall *c, void *u) {
-    const u32 *k = anim_var(QS(u), c, 0);
-    f32 f = 0.f;
-    if (k) memcpy(&f, k, 4);
-    return ret_i(c, (s32)f);
-}
-static int r_anim_get_b(OskScriptCall *c, void *u) {
-    const u32 *k = anim_var(QS(u), c, 0);
-    f32 f = 0.f;
-    if (k) memcpy(&f, k, 4);
-    return ret_b(c, f != 0.f);
-}
+static f32 anim_get(OskScriptCall *c, void *u, int kind) { return osk_q_graph_variable(QS(u), self_of(QS(u), c), anim_name(c), kind); }
+static int r_anim_get_f(OskScriptCall *c, void *u) { return ret_f(c, anim_get(c, u, 0)); }
+static int r_anim_get_i(OskScriptCall *c, void *u) { return ret_i(c, (s32)anim_get(c, u, 1)); }
+static int r_anim_get_b(OskScriptCall *c, void *u) { return ret_b(c, anim_get(c, u, 2) != 0.f); }
 static int r_anim_set(OskScriptCall *c, void *u) {
     u32 *k = anim_var(QS(u), c, 1);
     if (k) {
@@ -867,8 +854,9 @@ f32 osk_quest_actor_alpha(const OskQuestSys *qs, u32 ref) {
     const u32 a = qs && ref ? osk_q_x(qs, ref, OSK_QX_ALPHA) : 0;
     return a ? bits_f(a) - 1.f : 1.f;
 }
-/* The abilities an actor always has (NPC_ spell list) that show on it: their scripts start (the ghosts' SetAlpha), and the
- * shader of the first is returned. Effects with conditions are left out, as everywhere in the game's magic. */
+/* The abilities an actor always has (its own and its race's spell lists): their scripts start (the ghosts' SetAlpha, the mist, steam
+ * and light of creatures), and the shader of the first with one is returned. Effects with conditions are left out, as everywhere in
+ * the game's magic. */
 u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc) {
     if (!qs || !ref || ref == OSK_PLAYER_REF || !qs->cb.form_row || !qs->cb.form_list) return 0;
     const u32 own = osk_q_ref_base(qs, ref);
@@ -876,20 +864,29 @@ u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc) {
     if (!n && own) n = osk_q_npc_part(qs, own, OSK_TPL_SPELL_LIST);
     const u32 *sp = n ? osk_q_list(qs->t.npc, n->spells, 1) : NULL;
     const u32 nown = sp ? n->spells.count : 0;
-    u32 shader = 0, added[8];
+    const int dead = osk_q_ref_dead(qs, ref);
+    u32 shader = 0, added[8], race = osk_q_race_of(qs, ref);
     const u32 nadd = osk_quest_added_spells(qs, ref, added, 8);
-    for (u32 i = 0; i < nown + nadd; i++) {
+    if (!race) {
+        const OskRecNpc *t = osk_q_npc_part(qs, npc ? npc : own, OSK_TPL_TRAITS);
+        race = t ? t->race : 0;
+    }
+    const OskRecRace *r = race && qs->t.race && !dead ? (const OskRecRace *)osk_rec_find(qs->t.race, race) : NULL;
+    const u32 *rs = r ? osk_q_list(qs->t.race, r->spells, 1) : NULL;
+    const u32 nrace = rs ? r->spells.count : 0;
+    for (u32 i = 0; i < nown + nadd + nrace; i++) {
         OskRecSpel s;
         u32 e[4 * 8];
-        if (!qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), i < nown ? sp[i] : added[i - nown], &s, sizeof s) || s.type != OSK_SPEL_ABILITY) continue;
+        const u32 spell = i < nown ? sp[i] : i < nown + nadd ? added[i - nown] : rs[i - nown - nadd];
+        if (!qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), spell, &s, sizeof s) || s.type != OSK_SPEL_ABILITY) continue;
         const u32 ne = qs->cb.form_list(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), s.effects, 4, e, 8);
         for (u32 k = 0; k < ne; k++) {
             OskRecMgef m;
             if (s.cond_mask >> k & 1u || !qs->cb.form_row(qs->cb.user, OSK_FOURCC('M', 'G', 'E', 'F'), e[4 * k], &m, sizeof m) ||
-                m.conditions || !m.hit_shader)
+                m.conditions || (dead && !(m.flags & OSK_MGEF_F_NO_DEATH_DISPEL)))
                 continue;
-            if (!shader) shader = m.hit_shader;
-            if (i < nown) osk_q_ability_start(qs, ref, e[4 * k]); /* (AddSpell started the others') */
+            if (!shader && i < nown + nadd) shader = m.hit_shader;
+            osk_q_ability_start(qs, ref, e[4 * k]); /* (unless AddSpell or a save has them running) */
         }
     }
     return shader;
@@ -1192,23 +1189,32 @@ int osk_q_relation(const OskQuestSys *qs, u32 ref_a, u32 ref_b, u32 i, OskQuestR
     return a && (b || !ref_b) && qs->cb.relationship(qs->cb.user, a, b, i, out);
 }
 u32 osk_q_worn_item(OskQuestSys *qs, u32 actor, int left_hand, u32 type) { return equipped_of_type(qs, actor, type, left_hand); }
-static u32 worn_in_slot(OskQuestSys *qs, u32 actor, u32 slot) {
-    f32 v = 0.f;
-    return qs->cb.query && qs->cb.query(qs->cb.user, OSK_QASK_WORN_IN_SLOT, actor, slot, 0, NULL, &v) ? f_bits(v) : 0;
-}
 static int armor_row(const OskQuestSys *qs, u32 form, OskRecArmo *r) {
     return form && qs->cb.form_row && osk_q_fdir(qs, form) == FCC4('A', 'R', 'M', 'O') && qs->cb.form_row(qs->cb.user, FCC4('A', 'R', 'M', 'O'), form, r, sizeof *r);
 }
 /* The items an NPC is dressed in: its outfit's, and what scripts put on (KV_EQUIP) and took off it. */
 static u32 worn_list(OskQuestSys *qs, u32 actor, u32 *out, u32 cap) {
     u32 n = 0, slots = 0;
+    int known = 0; /* who has a look of its own wears what that has on, or nothing (robbed): its outfit says no more */
     for (u32 s = 30; qs->cb.query && s < 62 && n < cap; s++) {
-        const u32 a = worn_in_slot(qs, actor, s);
+        f32 v = 0.f;
+        const int got = qs->cb.query(qs->cb.user, OSK_QASK_WORN_IN_SLOT, actor, s, 0, NULL, &v);
+        const u32 a = got ? f_bits(v) : 0;
+        known |= got;
         u32 k = 0;
         while (a && k < n && out[k] != a) k++;
-        if (a && k == n) out[n++] = a, slots++;
+        const u32 *off = a ? osk_q_kv(qs, KV_EQUIP, actor, a, 0) : NULL;
+        if (a && k == n && (actor == OSK_PLAYER_REF || !off || *off)) out[n++] = a;
+        slots += a != 0;
     }
-    if (!slots) {
+    if ((slots || known) && actor != OSK_PLAYER_REF) /* and what scripts put on it besides */
+        for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
+            u32 item = 0, k = 0;
+            if (!qs->kv[i].kind || !osk_q_kv_slot_ab(&qs->kv[i], KV_EQUIP, actor, &item) || !item || !qs->kv[i].val) continue;
+            while (k < n && out[k] != item) k++;
+            if (k == n && (slots || osk_q_is_equipped(qs, actor, item))) out[n++] = item;
+        }
+    if (!slots && !known) {
         for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
             u32 item = 0;
             if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_EQUIP, actor, &item) && item && qs->kv[i].val && osk_q_is_equipped(qs, actor, item))
@@ -1262,10 +1268,11 @@ static u32 equipped_shield(OskQuestSys *qs, u32 actor) {
  * 10 shield, 11 torch, 12 crossbow. hand 0 left, 1 right, 2 voice, 3 instant. */
 s32 osk_q_equipped_type(OskQuestSys *qs, u32 actor, int hand) {
     if (!actor) return 0;
+    const u32 *sp = osk_q_kv(qs, KV_EQSPELL, actor, (u32)hand + 1u, 0);
+    if (sp && *sp && actor != OSK_PLAYER_REF) return 9; /* (what scripts gave it to cast) */
     s32 t = qs->cb.equipped_type ? qs->cb.equipped_type(qs->cb.user, actor, hand) : -1;
     if (t < 0 && (hand == 0 || hand == 1) && qs->itf.equipped_type) t = qs->itf.equipped_type(qs->itf.user, actor, hand);
     if (t >= 0) return t;
-    const u32 *sp = osk_q_kv(qs, KV_EQSPELL, actor, (u32)hand + 1u, 0);
     if (sp && *sp) return 9;
     if (hand != 0 && hand != 1) return 0;
     OskRecWeap w;
@@ -1496,9 +1503,9 @@ static int a_idle_target(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const u32 a = self_of(qs, c), idle = arg_of(qs, c, 0);
     if (!a || !idle) return ret_b(c, 0);
-    act(qs, OSK_QDO_PLAY_IDLE_TARGET, a, idle, arg_of(qs, c, 1), NULL, 0, NULL);
+    const int did = act(qs, OSK_QDO_PLAY_IDLE_TARGET, a, idle, arg_of(qs, c, 1), NULL, 0, NULL);
     osk_q_ai_anim_sent(qs, a);
-    return ret_b(c, 1);
+    return ret_b(c, did); /* (MS11: Calixto's victim is killed by hand if they cannot) */
 }
 static int a_keep_offset(OskScriptCall *c, void *u) { /* (actor, offset xyz, angle xyz, catch-up radius = 20, follow radius = 5) */
     OskQuestSys *qs = QS(u);
@@ -1849,6 +1856,7 @@ static int r_get_scale(OskScriptCall *c, void *u) { return ret_f(c, osk_quest_re
 static int r_fast_travel(OskScriptCall *c, void *u) {
     const int on = ab(c, 0, 1);
     osk_quest_set_actor_state(QS(u), self_of(QS(u), c), OSK_QAS_NO_FAST_TRAVEL, !on);
+    if (QS(u)->cfg.hooks.map_marker) QS(u)->cfg.hooks.map_marker(QS(u)->cfg.hooks.user, self_of(QS(u), c), 2 + on);
     return plain(c, u, OSK_QDO_FAST_TRAVEL_ENABLE, (u32)on);
 }
 static int r_spline_node(OskScriptCall *c, void *u) { /* SplineTranslateToRefNode(target, node, bend, speed, turn speed) */

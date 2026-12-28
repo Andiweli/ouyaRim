@@ -46,6 +46,12 @@ void osk_art_cast(OskArtId id, u32 what, int fired);
 /* Reads the table of those models from the mounted paks (none: all have osk_art_start's way). */
 void osk_art_cast_init(void);
 void osk_art_cast_shutdown(void);
+/* What models call out as they play (OskCastEvent): a sound by name, or an image space modifier (form). own: it is in the player's hands. */
+typedef void (*OskArtEventFn)(const char *name, u32 form, const f32 at[3], int own);
+void osk_art_on_event(OskArtEventFn fn);
+/* Seconds until the model calls out `name` in the sequence it starts with; < 0: it does not. */
+f32 osk_art_event_time(u64 model, const char *name);
+f32 osk_art_length(u64 model); /* seconds of the one sequence it has; 0: not known */
 int osk_art_alive(OskArtId id); /* until it stopped (its particles and mesh may still show) */
 /* Once a frame (paused: not called) */
 void osk_art_frame(f32 dt);

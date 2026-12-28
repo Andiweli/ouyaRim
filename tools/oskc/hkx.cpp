@@ -202,6 +202,11 @@ bool hkx_read_skeletons(const HkxPack &pk, std::vector<HkxSkeleton> &out, std::s
                 if (err) *err = "hkaSkeleton: parent index not before child";
                 return false;
             }
+        u32 fd, fc;
+        if (pk.array(o + R + P + 3 * A, fd, fc) && pk.in_range(fd, fc * 4))
+            for (u32 i = 0; i < fc; i++) sk.ref_floats.push_back(pk.f32_at(fd + i * 4));
+        if (pk.array(o + R + P + 4 * A, fd, fc) && pk.in_range(fd, fc * P))
+            for (u32 i = 0; i < fc; i++) sk.float_slots.push_back(pk.str(fd + i * P));
         out.push_back(std::move(sk));
     }
     return true;
@@ -370,6 +375,24 @@ static bool read_vector(Cursor &c, u8 mask, int quant, double defv, HkxCurve &cv
     return c.ok;
 }
 
+// Float track: mask bit 0 = static, bit 4 = spline, bits 1..2 the quantisation (0 = 8-bit, 1 = 16-bit).
+static bool read_float(Cursor &c, u8 mask, HkxCurve &cv) {
+    const int quant = (mask >> 1) & 3;
+    cv.dims = 1;
+    if (mask & 0x10) {
+        u32 ncp;
+        if (quant > 1 || !read_knots(c, cv, ncp)) return false;
+        c.align(4);
+        const double mn = c.f32_(), mx = c.f32_();
+        for (u32 i = 0; i < ncp; i++) cv.cps.push_back(mn + (mx - mn) * (quant == 0 ? c.u8_() / 255.0 : c.u16_() / 65535.0));
+        c.align(4);
+        return c.ok;
+    }
+    cv.degree = 0;
+    cv.cps.assign(1, mask & 1 ? c.f32_() : 0.0);
+    return c.ok;
+}
+
 static bool read_quat(Cursor &c, int quant, double q[4]) {
     if (!c.need(kRotSize[quant])) return false;
     const u8 *b = c.base + c.p;
@@ -443,12 +466,26 @@ static void eval_curve(const HkxCurve &cv, double u, double *out) {
     for (int k = 0; k < d; k++) out[k] = tmp[p][k];
 }
 
-void HkxSplineAnim::eval(u32 tr, double time, double t[3], double q[4], double s[3]) const {
+u32 HkxSplineAnim::block_at(double time, double &u) const {
     double frame = frame_duration > 0 ? time / frame_duration : 0.0;
     frame = std::max(0.0, std::min(frame, (double)(num_frames ? num_frames - 1 : 0)));
     u32 fpb = max_frames_per_block > 1 ? max_frames_per_block - 1 : 1;
     u32 b = std::min((u32)(frame / fpb), num_blocks - 1);
-    double u = frame - (double)b * fpb;
+    u = frame - (double)b * fpb;
+    return b;
+}
+
+double HkxSplineAnim::eval_float(u32 tr, double time) const {
+    if (floats.empty() || tr >= num_float_tracks) return 0;
+    double u, v[4];
+    const u32 b = block_at(time, u);
+    eval_curve(floats[b][tr], u, v);
+    return v[0];
+}
+
+void HkxSplineAnim::eval(u32 tr, double time, double t[3], double q[4], double s[3]) const {
+    double u;
+    const u32 b = block_at(time, u);
     const HkxTrackBlock &tb = blocks[b][tr];
     eval_curve(tb.pos, u, t);
     eval_curve(tb.rot, u, q);
@@ -509,6 +546,9 @@ bool hkx_read_animation(const HkxPack &pk, HkxSplineAnim &a, HkxBinding &bind, s
     if (!read_annotations(pk, o, a)) return fail("spline: annotation fixups");
     const u8 *data = pk.data().data() + dd;
     a.blocks.resize(a.num_blocks);
+    a.floats.assign(a.num_float_tracks ? a.num_blocks : 0, {});
+    u32 fo_d, fo_c;  // where each block's float tracks begin, from the block
+    bool floats = pk.array(o + arrays + A, fo_d, fo_c) && fo_c == a.num_blocks && pk.in_range(fo_d, fo_c * 4);
     for (u32 b = 0; b < a.num_blocks; b++) {
         Cursor c{data, dc, pk.u32_at(bo_d + b * 4)};
         if (!c.need(mask_size)) return fail("spline: block offset out of range");
@@ -519,6 +559,11 @@ bool hkx_read_animation(const HkxPack &pk, HkxSplineAnim &a, HkxBinding &bind, s
             tbs[t].pos_mask = data[c.p + t * 4 + 1];
             tbs[t].rot_mask = data[c.p + t * 4 + 2];
             tbs[t].scl_mask = data[c.p + t * 4 + 3];
+        }
+        if (a.num_float_tracks && floats) {
+            Cursor f{data, dc, c.p + pk.u32_at(fo_d + b * 4)};
+            a.floats[b].resize(a.num_float_tracks);
+            for (u32 t = 0; t < a.num_float_tracks && floats; t++) floats = read_float(f, data[c.p + a.num_tracks * 4 + t], a.floats[b][t]);
         }
         c.p += mask_size;
         for (u32 t = 0; t < a.num_tracks; t++) {
@@ -542,6 +587,7 @@ bool hkx_read_animation(const HkxPack &pk, HkxSplineAnim &a, HkxBinding &bind, s
             if (!read_vector(c, tb.scl_mask, sq, 1.0, tb.scl)) return fail("spline: scale track overrun");
         }
     }
+    if (!floats) a.floats.clear();
     // Binding (track -> bone)
     std::vector<u32> binds = pk.of_class("hkaAnimationBinding");
     if (!binds.empty()) {
@@ -550,6 +596,8 @@ bool hkx_read_animation(const HkxPack &pk, HkxSplineAnim &a, HkxBinding &bind, s
         u32 td, tc;
         if (!pk.array(bo + R + 2 * P, td, tc)) return fail("binding: array fixup");
         for (u32 i = 0; i < tc; i++) bind.track_to_bone.push_back((s16)pk.u16_at(td + i * 2));
+        if (pk.array(bo + R + 2 * P + A, td, tc))
+            for (u32 i = 0; i < tc; i++) bind.float_to_slot.push_back((s16)pk.u16_at(td + i * 2));
         bind.blend_hint = pk.u8_at(bo + R + 2 * P + 2 * A);
         if (!bind.track_to_bone.empty() && bind.track_to_bone.size() != a.num_tracks)
             return fail("binding: track count mismatch");

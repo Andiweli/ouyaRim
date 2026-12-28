@@ -97,9 +97,11 @@ void osk_gfx_rt_times(u32 *busy_us, u32 *wait_us); /* last kicked frame: render 
 
 /* Stats of the last completed osk_gfx_end_frame(). */
 const OskRenderStats *osk_gfx_stats(void);
-/* Mean luminance before the colour grade of the scene seen in `now`, from the last pictures (gfx/gfx_luma.h; call it once a frame);
+/* Mean luminance before the colour grade of the newest finished picture of the world (gfx/gfx_luma.h; call it once a frame);
  * *shown = the pictures' own (0..1). < 0: not known. */
-f32 osk_gfx_scene_luma(const OskFrameView *now, f32 *shown);
+f32 osk_gfx_scene_luma(f32 *shown);
+/* ... and the picture it was measured from, 32 x 18 points, top left first: the frame's number (0: none yet), its lumas as shown, 0..255. */
+u32 osk_gfx_luma_points(u8 luma[32 * 18]);
 /* Renderer counters OskRenderStats has no field for (last completed frame). */
 typedef struct OskGfxExtraStats {
     u32 skipped_submeshes;   /* submeshes disabled at mesh creation (refraction/emitter/editor heuristic, total live+dead) */
@@ -267,7 +269,11 @@ typedef struct OskGfxDecal {
     f32 life;            /* seconds until gone (fades out over the last quarter); <= 0 = until replaced */
     u32 id;              /* not 0: the only one of that id, and none of the others takes its place */
     u8 quarter;          /* 0 the whole texture, 1..4 one of its four pictures */
+    u16 bare;            /* a bit for each of those points without a surface: it ends there */
     f32 lift[9];         /* how far the surface lies above the plane at 3 x 3 points: v = -1, 0, 1, in each u = -1, 0, 1 */
+    const struct OskMarkVert *vert; /* not NULL: its own triangles in place of those (osk/placed_marks.h; they must outlive it) */
+    const u16 *index;
+    u16 verts, indices;
 } OskGfxDecal;
 static inline void osk_gfx_decal_frame(const f32 n[3], f32 angle, f32 u[3], f32 v[3]) { /* its axes on the surface (n: unit) */
     f32 ref[3] = {0.f, 0.f, 1.f};
@@ -318,6 +324,10 @@ void osk_gfx_blood(const OskScreenBlood *b); /* copied; persistent until changed
  * by ux0:data/opensk/gfx_gpu_timing (contents = period, empty = 30). OSK_GFX_F_GPU_SYNC_TIMING still times every
  * frame. */
 void osk_gfx_set_gpu_timing(u32 period);
+/* What is wrong with how a mesh's parts draw (a program that ignores bones, a map read that is not bound ...), in words;
+ * the number of faults. And the same for the programs that stand in for others: to the log (gfx_audit.inc.h). */
+int osk_gfx_mesh_check(OskGpuMesh mesh, char *buf, u32 cap);
+void osk_gfx_program_check(void);
 void osk_gfx_set_shine(int on); /* what metals mirror (osk_material_shines), on from the start; 0 to measure what it costs */
 /* Filled screen-space rectangle (pixels, 960x544, colour 0xAABBGGRR, alpha blended), queued with the debug text and
  * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
@@ -487,7 +497,8 @@ void osk_gfx_set_mesh_runs(int on);
 void osk_gfx_set_spec_dist(f32 dist);
 /* T-LIGHTSETS (gfx/gfx_lightset.h): 0 = ignore OskFrameView.light_sets and bind the frame-wide point lights (gpu_matrix). */
 void osk_gfx_set_light_sets(int on);
-/* T-SNOW (osk/snow.h): (ramp_scale, ramp_bias) per snow parameter; OskDrawItem.snow indexes it (+ 1). `ramp` must outlive
+void osk_gfx_set_snow_glow(OskGpuTexture t); /* OSK_SNOW_GLOW_TEX, each frame (0 = none) */
+/* T-SNOW (osk/snow.h): (ramp_scale, ramp_bias, colour, glows) per snow parameter; OskDrawItem.snow indexes it (+ 1). `ramp` must outlive
  * the renderer. count 0 (default) = every item draws as if its snow were 0. Call before the first submit. */
 /* GPU memory for what each vertex of placed models gets of the sun (osk/sunshade.h OSK_SUNVERTS, OskDrawItem.sun_verts):
  * world.h OskWorldSunVertsGpu. prewarm: makes the programs for it (after the others are made). */
@@ -495,7 +506,7 @@ u32 osk_gfx_sunverts_alloc(u32 bytes);
 void osk_gfx_sunverts_write(u32 block, u32 at, const void *data, u32 bytes);
 void osk_gfx_sunverts_free(u32 block);
 void osk_gfx_sunverts_prewarm(void);
-void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count);
+void osk_gfx_set_snow(const f32 (*ramp)[4], u32 count);
 void osk_gfx_set_snow_noise(OskGpuTexture t); /* the texture that breaks its edge up (each frame: it may be streamed) */
 /* T-EFFECT2 (osk/effpal.h): fitted effect palettes, sorted by key, copied. Used with effect_fast.txt 1 by every mesh created
  * afterwards. */

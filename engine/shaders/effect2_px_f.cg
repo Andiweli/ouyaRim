@@ -1,0 +1,3 @@
+/* effect2_px_f.cg - effect2_f with the effect lighting per pixel (osk_effect_light_px). */
+#define OSK_LIGHT_PX 1
+#include "inc_effect2_frag.cg"

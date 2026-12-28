@@ -5,6 +5,7 @@
 
 u32 gxc_hook_range_alloc(GfxRange *r, u32 size, u32 align, u32 *offset);
 void gxc_hook_range_free(GfxRange *r, u32 node);
+void gxc_hook_range_trim(GfxRange *r, u32 node, u32 size);
 void *gxc_hook_frame_alloc(u32 size, u32 align);
 
 int gxc_hook_begin_scene(SceGxmContext *context, unsigned int flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion,
@@ -34,6 +35,12 @@ void gxc_hook_range_free(GfxRange *r, u32 node) {
     u8 *base = node != GFX_NONE && node < r->node_cap && r->nodes[node].used == 1u ? range_base(r) : NULL;
     if (base) gxc_note_free(base + r->nodes[node].offset);
     gfx_range_free(r, node);
+}
+
+void gxc_hook_range_trim(GfxRange *r, u32 node, u32 size) {
+    u8 *base = node != GFX_NONE && node < r->node_cap && r->nodes[node].used == 1u ? range_base(r) : NULL;
+    gfx_range_trim(r, node, size);
+    if (base) gxc_note_trim(base + r->nodes[node].offset, r->nodes[node].size);
 }
 
 void *gxc_hook_frame_alloc(u32 size, u32 align) {

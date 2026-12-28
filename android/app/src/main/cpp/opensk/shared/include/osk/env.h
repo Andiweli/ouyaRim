@@ -204,6 +204,21 @@ typedef struct OskEnvHeader {
 /* "env/rooms.bin": the room markers (REFR with XRMR) that have a lighting template (LNAM) or an imagespace (INAM) of
  * their own, which replace the cell's while the camera is in the room. u32 magic, u32 count, then the table sorted by
  * ref; the template and imagespace are looked up in env/env.bin. */
+/* Weather clouds: the cloud banks placed around the mountains (STATs a WTHR names in its TNAM list). The game shows a
+ * placed one only while the current weather lists it, faded over by the weather's transition (TESV.exe 0x592c40), and
+ * gives it the sky's "sky statics" colour (NAM0 row 13) as external emittance (0x4d1f60). Entry of env.osk, optional:
+ * OskEnvCloudHeader, OskEnvCloudBase[base_count] and OskEnvCloudWeather[weather_count], both sorted by form id, then
+ * OskEnvCloudRef[ref_count] by worldspace: the placed ones (without those a script or an enable parent switches: they stay
+ * in their cells), which are there at any distance. */
+#define OSK_ENV_CLOUDS_KEY_PATH "env/clouds.bin"
+#define OSK_ENV_CLOUDS_MAGIC OSK_FOURCC('O', 'S', 'K', 'C')
+#define OSK_ENV_CLOUD_SETS 32u /* different TNAM lists (Skyrim.esm: 4, one of them empty) */
+typedef struct OskEnvCloudHeader { u32 magic, base_count, weather_count, ref_count; } OskEnvCloudHeader; /* 16 B */
+typedef struct OskEnvCloudBase { u32 form_id, sets; } OskEnvCloudBase;          /* STAT; bit k: list k names it */
+typedef struct OskEnvCloudWeather { u32 form_id, set; } OskEnvCloudWeather;     /* WTHR; its list */
+
+typedef struct OskEnvCloudRef { u64 mesh_key; u32 world_form_id, base; f32 world[12]; } OskEnvCloudRef; /* 64 B; base: index */
+
 #define OSK_ENV_ROOMS_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
 typedef struct OskEnvRoom {
     u32 ref;

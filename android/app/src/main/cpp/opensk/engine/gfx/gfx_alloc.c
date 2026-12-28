@@ -171,6 +171,27 @@ void gfx_range_free(GfxRange *r, u32 n) {
     free_link(r, n);
 }
 
+void gfx_range_trim(GfxRange *r, u32 n, u32 size) {
+    if (n == GFX_NONE || n >= r->node_cap || r->nodes[n].used != 1 || !size || size >= r->nodes[n].size) return;
+    GfxRangeNode *x = &r->nodes[n];
+    const u32 cut = x->size - size, nx = x->next;
+    if (nx != GFX_NONE && r->nodes[nx].used == 0) { /* the free block behind it begins earlier */
+        free_unlink(r, nx);
+        r->nodes[nx].offset -= cut;
+        r->nodes[nx].size += cut;
+        free_link(r, nx);
+    } else {
+        const u32 t = node_take(r);
+        if (t == GFX_NONE) return;
+        r->nodes[t] = (GfxRangeNode){.offset = x->offset + size, .size = cut, .prev = n, .next = nx};
+        if (nx != GFX_NONE) r->nodes[nx].prev = t;
+        x->next = t;
+        free_link(r, t);
+    }
+    x->size = size;
+    r->used_bytes -= cut;
+}
+
 u32 gfx_range_largest_free(const GfxRange *r) {
     if (!r->free_mask) return 0;
     const u32 b = 31u - (u32)__builtin_clz(r->free_mask);

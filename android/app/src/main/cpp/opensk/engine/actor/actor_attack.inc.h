@@ -98,7 +98,7 @@ static const OskAnimClip *atk_clip_of(const Actor *a, const AnimSet *S) { /* NUL
 }
 /* It strikes: `event` 0 is any attack its kind has. */
 static void atk_begin(Actor *a, AnimSet *S, u32 event, int held, f32 pace, f32 side) {
-    a->atk_clip = 0, a->atk_row = 0, a->warn_clip = 0, a->atk_pace = 1.f, a->atk_side = side;
+    a->atk_clip = 0, a->atk_row = 0, a->warn_clip = 0, a->arrives = 0, a->atk_pace = 1.f, a->atk_side = side;
     if (a->arm_kind && a->arm_out && !a->by_hand) {
         int k = ARM_CLIP(a->arm_kind, AC_ATK1);
         if (a->arm_kind != AK_BOW && a->atk_n & 1u && S->have[k + 1]) k++;

@@ -36,7 +36,8 @@
 
 #define OSK_PROP_ANIM_MAGIC OSK_FOURCC('O', 'S', 'P', 'A')
 #define OSK_PROP_ANIM_VERSION 1
-#define OSK_PROP_TRACKS 16 /* most tracks of one sequence */
+#define OSK_PROP_TRACKS 40 /* most tracks of one sequence */
+#define OSK_PROP_REST "@rest" /* a sequence of that name: how it stands before anything was played, where that is not how the model lies */
 
 static inline u64 osk_prop_anim_key(u64 mesh_key) {
     return osk_synth_key(OSK_ASSET_RECORDS, OSK_PROP_ANIM_MAGIC, (u32)mesh_key, (u32)(mesh_key >> 32));
@@ -78,7 +79,7 @@ typedef struct OskPropKey {
     f32 t;
     f32 pos[3];
     f32 rot[4];     /* quaternion xyzw */
-    f32 scale;      /* 1 = as it is */
+    f32 scale;      /* 1 = as it is; under 0.5 = not there (nothing is drawn, nothing in the way) */
 } OskPropKey; /* 36 B */
 
 typedef struct OskPropTextKey {

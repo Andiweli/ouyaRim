@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+struct OskMeshLevels; /* asset/mesh_brim.h */
+
 #define OSK_RUN_TRIS 128u
 #define OSK_RUN_MIN_TRIS (OSK_RUN_TRIS + OSK_RUN_TRIS / 2u) /* smaller lists stay whole: one run */
 
@@ -40,8 +42,8 @@ static inline const OskMeshRun *osk_mesh_runs_run(const OskMeshRuns *r) {
 }
 
 /* The table for a whole, valid OSKM payload in cached memory (free() it), or NULL when the mesh is not static or its lists are
- * cut up already. IO thread. */
-OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size);
+ * cut up already. levels: the detail levels' lists that are drawn in place of the payload's, NULL = none. IO thread. */
+OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size, const struct OskMeshLevels *levels);
 
 /* The four sides of the view, inside = x*X + y*Y + z*Z + w > 0 (what lies behind the eye is beyond one of them). */
 typedef struct OskRunView {

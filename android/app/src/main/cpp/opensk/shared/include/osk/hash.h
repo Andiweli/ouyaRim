@@ -44,6 +44,12 @@ static inline u64 osk_path_key(const char *path) {
     return h & 0x7fffffffffffffffULL;
 }
 
+/* The key of "PATH@part" from that of PATH: a part of a model that hangs on a bone of its own (tools/oskc/nif_parts.h). */
+static inline u64 osk_part_key(u64 path_key, u32 part) {
+    const u8 add[3] = {'@', (u8)('0' + (part < 10u ? part : part / 10u)), (u8)('0' + part % 10u)};
+    return osk_fnv1a64(add, part < 10u ? 2 : 3, path_key) & 0x7fffffffffffffffULL;
+}
+
 /* Synthetic key for generated assets. kind = OskAssetType. */
 static inline u64 osk_synth_key(u32 kind, u32 a, u32 b, u32 c) {
     u32 v[4] = {kind, a, b, c};

@@ -291,7 +291,9 @@ static int g_player(OskScriptCall *c, void *u) { (void)u; return ret_o(c, OSK_PL
 static int g_get_form(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = (u32)ai(c, 0, 0);
-    int known = f == OSK_PLAYER_REF || osk_q_fdir(qs, f) || osk_q_refl(qs, f) || osk_q_index(qs, f) >= 0 || !qs->t.fdir;
+    /* (the directory leaves statics, doors and activators out: the main file's own numbers are taken at their word. CWScript
+     * places its XMarkers so) */
+    int known = (f && f < 0x01000000u) || osk_q_fdir(qs, f) || osk_q_refl(qs, f) || osk_q_index(qs, f) >= 0 || !qs->t.fdir;
     return ret_o(c, known ? f : 0);
 }
 static int g_get_form_from_file(OskScriptCall *c, void *u) {
@@ -437,9 +439,12 @@ static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
         osk_q_ai_on_ref_enabled(qs, ref);
         return 1;
     }
-    if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && placed_ref && osk_q_ref_loaded(qs, ref))
-        osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
+    if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && placed_ref && osk_q_ref_loaded(qs, ref)) {
+        if (!(r->flags & RS_LOADED) || r->flags & RS_LOADED_SAVE) osk_q_ref_load(qs, ref);
+        else osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0), osk_q_ref_told(qs, ref, 1);
+    }
     if (!dis && was) osk_q_ai_on_ref_enabled(qs, ref);
+    if (dis && !was) osk_q_ref_off(qs, ref);
     return 1;
 }
 static int r_enable(OskScriptCall *c, void *u) { set_disabled(QS(u), sref(QS(u), c), 0); return done(c); }
@@ -760,7 +765,9 @@ static int inv_filter_clear(OskScriptCall *c, void *u) {
     return done(c);
 }
 void osk_quest_item_moves(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
-    if (qs && item && count > 0 && to) osk_q_item_move(qs, item, count, from, to);
+    if (!qs || !item || count <= 0) return;
+    if (to) osk_q_item_move(qs, item, count, from, to);
+    else if (from) osk_q_item_add(qs, from, item, -count);
 }
 static int r_add_item(OskScriptCall *c, void *u) {
     s32 n = ai(c, 1, 1);
@@ -789,24 +796,24 @@ static int r_remove_item(OskScriptCall *c, void *u) {
     return done(c);
 }
 /* T-INTROVIS: MQ101 strips the player (RemoveAllItems) and dresses them in the prisoner rags (EquipItem). */
+void osk_quest_equip(OskQuestSys *qs, u32 actor, u32 item, int on) {
+    if (!qs || !item) return;
+    const int taken = qs->itf.equip && qs->itf.equip(qs->itf.user, actor, item, on);
+    if (on && qs->itf.equip && !taken && osk_q_item_count(qs, actor, item) <= 0)
+        osk_q_item_add(qs, actor, item, 1); /* not handled (NPC): at least the quest-side inventory has it */
+    u32 *k = actor ? osk_q_kv(qs, KV_EQUIP, actor, item, on) : NULL;
+    if (k) *k = on != 0;
+    if (k && actor != OSK_PLAYER_REF && qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_BODY, actor, 0, 0, NULL, 0, NULL);
+}
 static int a_equip_item(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 self = sref(qs, c), item = aform(c, 0);
     if (getenv("OSK_QG_TRACE")) OSK_LOGI("native EquipItem %08x on %08x", (unsigned)item, (unsigned)self);
-    if (item && qs->itf.equip && !qs->itf.equip(qs->itf.user, self, item, 1) && osk_q_item_count(qs, self, item) <= 0)
-        osk_q_item_add(qs, self, item, 1); /* not handled (NPC): at least the quest-side inventory has it */
-    u32 *k = item && self ? osk_q_kv(qs, KV_EQUIP, self, item, 1) : NULL;
-    if (k) *k = 1u;
-    if (k && self != OSK_PLAYER_REF && qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_BODY, self, 0, 0, NULL, 0, NULL);
+    osk_quest_equip(qs, self, item, 1);
     return done(c);
 }
 static int a_unequip_item(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    u32 item = aform(c, 0);
-    if (item && qs->itf.equip) qs->itf.equip(qs->itf.user, sref(qs, c), item, 0);
-    u32 *k = item ? osk_q_kv(qs, KV_EQUIP, sref(qs, c), item, 0) : NULL;
-    if (k) *k = 0;
-    if (k && sref(qs, c) != OSK_PLAYER_REF && qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_BODY, sref(qs, c), 0, 0, NULL, 0, NULL);
+    osk_quest_equip(QS(u), sref(QS(u), c), aform(c, 0), 0);
     return done(c);
 }
 /* T-CHARS3: head tracking (the actor module turns the NPC's head / neck). */
@@ -865,8 +872,21 @@ static u32 av_hash(int av, const char *name) {
 }
 static const char *av_name_arg(OskScriptCall *c) { return c->argc ? osk_script_string_get(c->vm, c->args[0]) : ""; }
 
+/* what one is born with that no record says (asked of the original for a new character and for a bandit) */
+f32 osk_quest_av_born(int av) {
+    switch (av) {
+    case OSK_AV_SPEED_MULT: case OSK_AV_PERCEPTION_CONDITION: case OSK_AV_ENDURANCE_CONDITION: case OSK_AV_LEFT_ATTACK_CONDITION:
+    case OSK_AV_RIGHT_ATTACK_CONDITION: case OSK_AV_LEFT_MOBILITY_CONDITION: case OSK_AV_RIGHT_MOBILITY_CONDITION: case OSK_AV_BRAIN_CONDITION:
+    case OSK_AV_HEAL_RATE_MULT: case OSK_AV_MAGICKA_RATE_MULT: case OSK_AV_STAMINA_RATE_MULT: return 100.f;
+    case OSK_AV_CARRY_WEIGHT: return 300.f;
+    case OSK_AV_VOICE_RATE: return 5.f;
+    case OSK_AV_UNARMED_DAMAGE: return 4.f; /* (of men and mer) */
+    case OSK_AV_MASS: case OSK_AV_BOW_SPEED_BONUS: case OSK_AV_SHOUT_RECOVERY_MULT: case OSK_AV_MOVEMENT_NOISE_MULT: case OSK_AV_ATTACK_DAMAGE_MULT: return 1.f;
+    default: return 0.f;
+    }
+}
 int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out) {
-    *out = 0.f;
+    *out = osk_quest_av_born(av);
     switch (av) {
     case OSK_AV_IDX_HEALTH: *out = n ? (f32)n->health + 50.f : 100.f; return 1;
     case OSK_AV_IDX_MAGICKA: *out = n ? (f32)n->magicka + 50.f : 100.f; return 1;
@@ -874,7 +894,7 @@ int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out) {
     default: break;
     }
     if (!n) return 0;
-    if (av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD) { *out = (f32)n->ai[av]; return 1; }
+    if (av >= OSK_AV_AGGRESSION && av <= OSK_AV_ASSISTANCE) { *out = (f32)n->ai[av]; return 1; }
     if (osk_av_is_skill(av)) { *out = (f32)n->skill_values[av - OSK_AV_FIRST_SKILL]; return 1; }
     return 0;
 }
@@ -882,13 +902,13 @@ int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out) {
 void osk_q_av_of_record(OskQuestSys *qs, u32 actor, int av, f32 *out) {
     const OskQuestActorStats *s = actor == OSK_PLAYER_REF ? NULL : osk_q_stats(qs, actor);
     if (s && osk_q_stats_av(s, av, out)) return;
-    osk_q_av_record_default(osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS), av, out);
+    osk_q_av_record_default(osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_ASSISTANCE ? OSK_TPL_AI_DATA : OSK_TPL_STATS), av, out);
 }
 #define av_of_record osk_q_av_of_record
-static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base) {
+static f32 av_extra(OskQuestSys *qs, u32 actor, int av, int base) { return qs->avf.extra ? qs->avf.extra(qs->avf.user, actor, av, base) : 0.f; }
+/* What scripts and records make of it, without the game's part (av_extra). */
+static f32 av_kept(OskQuestSys *qs, u32 actor, int av, const char *name, int base) {
     f32 f;
-    if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, actor)) return 40.f; /* T-QUEST8: WardPower */
-    if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, &f)) return f;
     u32 *v = base ? osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 0) : NULL;
     if (v) { memcpy(&f, v, 4); return f; }
     v = base ? NULL : osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
@@ -900,6 +920,12 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
     /* T-QUEST5: AI values come from the "use AI data" template, stats and skills from "use stats" */
     av_of_record(qs, actor, av, &f);
     return f;
+}
+static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base) {
+    f32 f;
+    if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, actor)) return 40.f; /* T-QUEST8: WardPower */
+    if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, &f)) return f;
+    return av_kept(qs, actor, av, name, base) + av_extra(qs, actor, av, base);
 }
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av) { return av_get(qs, actor, av, NULL, 0); }
 static int av_has_bar(int av) { return av >= OSK_AV_IDX_HEALTH && av <= OSK_AV_IDX_STAMINA; }
@@ -918,11 +944,12 @@ static void av_set(OskQuestSys *qs, u32 actor, int av, const char *name, int op,
         op = OSK_QAV_SET;
     }
     if (op == OSK_QAV_SET) { /* SetActorValue sets the base: the current value moves with it (damage / buffs stay) */
-        f32 old_base = av_get(qs, actor, av, name, 1), cur = av_get(qs, actor, av, name, 0);
+        f32 old_base = av_kept(qs, actor, av, name, 1), cur = av_kept(qs, actor, av, name, 0);
+        f -= av_extra(qs, actor, av, 1);
         u32 *b = osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 1);
         if (b) memcpy(b, &f, 4);
         f = cur + (f - old_base);
-    } else if (op == OSK_QAV_MOD) f += av_get(qs, actor, av, name, 0);
+    } else if (op == OSK_QAV_MOD) f += av_kept(qs, actor, av, name, 0);
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 1);
     if (v) memcpy(v, &f, 4);
 }
@@ -940,6 +967,7 @@ static void av_force(OskQuestSys *qs, u32 actor, int av, const char *name, f32 v
     f32 cur = av_get(qs, actor, av, name, 0);
     if (av_has_bar(av)) { av_set(qs, actor, av, name, OSK_QAV_MOD_MAX, value - cur); return; }
     if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, OSK_QAV_MOD, value - cur)) return;
+    value -= av_extra(qs, actor, av, 0);
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 1);
     if (v) memcpy(v, &value, 4);
 }
@@ -967,11 +995,7 @@ int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out
     if (!qs || !actor) return 0;
     if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, out)) return 1;
     if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
-    u32 h = av_hash(av, NULL);
-    u32 *v = base ? osk_q_kv(qs, KV_AVBASE, actor, h, 0) : osk_q_kv(qs, KV_AV, actor, h, 0);
-    if (!v && !base) v = osk_q_kv(qs, KV_AVBASE, actor, h, 0);
-    if (v) { memcpy(out, v, 4); return 1; }
-    av_of_record(qs, actor, av, out);
+    *out = av_kept(qs, actor, av, NULL, base) + av_extra(qs, actor, av, base);
     return 1; /* named and not stored: the engine default (0 unless the record says otherwise) */
 }
 
@@ -1138,6 +1162,7 @@ int osk_quest_ref_resurrect(OskQuestSys *qs, u32 f) {
                 osk_q_av_mod(qs, f, avs[k], full - cur);
         }
         osk_q_kv_remove(qs, KV_BLEED, f, 0);
+        if (osk_quest_actor_state(qs, f) & OSK_QAS_ASH_PILE) osk_q_ashes_gone(qs, f);
         osk_q_combat_over(qs, f);
         osk_quest_ai_evaluate(qs, f);
         osk_q_bump_enable_gen(qs);
@@ -1433,13 +1458,9 @@ void osk_quest_sleep_event(OskQuestSys *qs, int start, f32 a0, f32 a1) {
     }
 }
 /* T-QUEST2: IsInCombat / GetCombatState from the combat target above (0 none, 1 in combat) */
-static int a_in_combat(OskScriptCall *c, void *u) {
-    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
-    return ret_b(c, t && *t);
-}
+static int a_in_combat(OskScriptCall *c, void *u) { return ret_b(c, osk_q_cond_value(QS(u), 323u, sref(QS(u), c), 0, 0) != 0.f); }
 static int a_combat_state(OskScriptCall *c, void *u) {
-    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
-    return ret_i(c, t && *t ? 1 : 0);
+    return ret_i(c, (s32)osk_q_cond_value(QS(u), 323u /* GetCombatState: 0 of the dead */, sref(QS(u), c), 0, 0));
 }
 /* Actor.HasLOS: use live FOV + collision raycast via wf.has_los when available (fixes MQ101 Stage 190
  * Hadvar failsafe teleport when the player zooms past Hadvar behind walls/corners!). */
@@ -1800,6 +1821,7 @@ u32 osk_quest_word_state(OskQuestSys *qs, u32 word) {
 }
 void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits) {
     u32 *v = qs && word ? osk_q_kv(qs, KV_WORD, word, 0, 1) : NULL;
+    if (v && (*v & bits) != bits) OSK_LOGI("quest: word %08x %s", (unsigned)word, bits & OSK_QWORD_UNLOCKED ? "unlocked" : "learned");
     if (v) *v |= bits;
 }
 static int g_inc_stat(OskScriptCall *c, void *u) {
@@ -1816,7 +1838,13 @@ static int g_inc_stat(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int g_query_stat(OskScriptCall *c, void *u) { (void)u; return ret_i(c, osk_stat_get(av_name_arg(c))); }
-static int g_teach_word(OskScriptCall *c, void *u) { osk_quest_set_word_state(QS(u), aform(c, 0), OSK_QWORD_LEARNED); return done(c); }
+static int g_teach_word(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 word = aform(c, 0);
+    osk_quest_set_word_state(qs, word, OSK_QWORD_LEARNED);
+    if (word) osk_q_service(qs, OSK_QSVC_WORD_TAUGHT, word, 0); /* it is told, known before or not (0x8f4140) */
+    return done(c);
+}
 static int g_unlock_word(OskScriptCall *c, void *u) {
     osk_quest_set_word_state(QS(u), aform(c, 0), OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED);
     return done(c);
@@ -1908,6 +1936,7 @@ static int a_av_percentage(OskScriptCall *c, void *u) {
 static int a_flying_state(OskScriptCall *c, void *u) { /* the quest AI's flight (dragons): 0 not flying .. 5 perched */
     int fly = 0;
     osk_q_ai_cond_state(QS(u), sref(QS(u), c), NULL, NULL, &fly);
+    if (!fly) fly = (int)osk_q_cond_value(QS(u), OSK_CF_GET_FLYING_STATE, sref(QS(u), c), 0, 0); /* (no quest leads it: its own rounds, its fight) */
     return ret_i(c, fly);
 }
 /* An interior cell: placed references name it (exterior placements keep cell 0), or the player is in it. */

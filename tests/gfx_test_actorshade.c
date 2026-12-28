@@ -77,6 +77,12 @@ int main(void) {
     it.actor_tint[0] = 0x46; it.actor_tint[1] = 0x4b; it.actor_tint[2] = 0x55; it.actor_tint[3] = 2;
     osk_actorshade_tint_uniform(u, it.actor_tint);
     CHECK(NEAR(u[0], 0.549f, 1e-3f) && NEAR(u[1], 0.588f, 1e-3f) && NEAR(u[2], 0.667f, 1e-3f));
+    /* what mirrors fades by how much of it is there and is never brighter than itself (Half Moon Mill's white wheel) */
+    for (u32 full = 0; full <= 255u; full += 51u) {
+        osk_actorshade_fade(it.actor_tint, full);
+        osk_actorshade_tint_uniform(u, it.actor_tint);
+        for (int k = 0; k < 3; k++) CHECK(full == 255u ? it.actor_tint[3] == 0 : NEAR(u[k], (f32)full / 255.f, 1e-4f));
+    }
     /* fragment maths: neutral tint 0.5 leaves the colour unchanged; tint 1 -> 2c - c^2; 0 -> c^2 */
     for (f32 c = 0.0f; c <= 1.0f; c += 0.125f) {
         CHECK(NEAR(osk_actorshade_ref_rgb_tint(c, 0.5f), c, 1e-6f));

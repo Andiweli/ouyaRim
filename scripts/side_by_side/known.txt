@@ -1,0 +1,177 @@
+# Differences between the original game and ours that are understood: scene/step/who/what, with * as a wildcard; the reason above.
+# A new difference is either a fault of ours (fix it) or belongs here with its reason. Keep the patterns narrow.
+
+# how our start save differs from a game begun at the original's console: a disease (25 stamina), words of power, the last fight
+*/*/player/ask getactorvalue:stamina
+*/*/player/ask getactorvalue:voicepoints
+*/*/player/ask getactorvalue:variable01
+*/*/player/drawn
+
+# levelled people roll their weapon and armour anew each time, and two rolls are seldom the same
+*/*/*/right
+*/*/*/left
+numbers/all/bandit/ask getactorvalue:damageresist
+
+# who sees whom first, and which blow lands: chance, in the original as well
+*/calm/*/combat
+*/calm/*/drawn
+*/calm/*/runs
+*/calm/*/moved
+*/calm/*/isattacking
+*/calm/*/isstaggering
+*/calm/*/hp
+*/calm/*/event *
+*/*/*/isattacking
+*/*/*/isstaggering
+*/*/*/isrecoiling
+*/*/*/event hitframe
+*/*/*/event weaponswing
+*/*/*/event staggerstop
+# in a fight among many: who is struck by whom, how hard, and where it takes them
+*/fight/*/hp
+*/fight/*/dead
+fighters/fight/*/moved
+*/calm/*/dead
+*/staggered/*/hp
+*/staggered/*/dead
+*/staggered/*/moved
+*/killed/*/hp
+*/fight/*/event arrowrelease
+*/staggered/*/event arrowrelease
+regen/comes/*/combat
+regen/comes/*/drawn
+regen/hurt/*/combat
+regen/hurt/*/drawn
+regen/after*/*/combat
+regen/after*/*/moved
+regen/after*/*/dead
+# bowDrawn comes of the player's bow only in ours; no script of the game waits for an NPC's
+*/*/*/event bowdrawn
+# how often somebody is seen running depends on the moment it is asked
+*/*/*/runs
+
+# our simulator does not move whom nobody sees, and where a body comes to lie is chance
+seats/*/*/moved
+*/killed/*/moved
+*/over/*/moved
+raised/dies again/*/moved
+# (it walks to the player in both; the original's log looks at it only every 0.4 s and may miss the first steps)
+raised/raised/zombie/moved
+
+# what is left of these two is gone when it has fallen to pieces (an effect of their death script), ours stays a while
+monsters/killed/icewraith/there
+casters/killed/wispmother/there
+
+# who runs, where to and for how long: ours lets it go sooner when the player's weapon is away
+timid/*/*/moved
+timid/hurt/hare/dead
+timid/after/*/combat
+timid/after/*/drawn
+timid/after/*/sneak
+timid/after/ysolda/hp
+timid/hurt/horse/drawn
+
+# the wide shouts (Unrelenting Force, Dismaying Shout, Ice Form) and Chain Lightning reach the neighbours: whom is chance. Those
+# of them who are frightened hide (sneak, drawn, Confidence 0), those who are not strike whom the fury drives at them.
+spells*/*/*/hp
+spells*/*/*/moved
+spells*/*/voice*/drawn
+spells*/*/voice*/sneak
+spells*/*/voice*/dead
+spells*/*/voice*/ask getactorvalue:confidence
+spells*/*/voice*/event getupend
+spells*/*/courage/combat
+spells*/*/courage/drawn
+spells*/*/courage/ask ishostiletoactor:@player
+spells1/much later/calm/combat
+spells1/much later/calm/drawn
+spells1/much later/fury/dead
+spells*/*/fear/sneak
+spells2/*/vampiredrain01/sneak
+spells2/later/vampiredrain01/ask getactorvalue:confidence
+spells1/*/paralyze/drawn
+spells1/*/paralyze/event getupend
+spells1/much later/paralyze/dead
+spells*/*/*/dead
+spells2/*/voicekynespeace3/combat
+spells2/later/voicekynespeace3/ask ishostiletoactor:@player
+# LEFT: Soul Trap and Disarm alone make nobody an enemy in the original (one run of it; both effects are marked hostile), in ours they do
+spells1/*/soultrap/combat
+spells1/*/soultrap/drawn
+spells1/later/soultrap/ask ishostiletoactor:@player
+spells2/*/voicedisarm3/combat
+spells2/later/voicedisarm3/ask ishostiletoactor:@player
+
+# people move about before it bursts: the test of who is reached is in tests/magic_test.c (test_splash)
+blast/*/*/hp
+blast/*/*/moved
+blast/*/*/combat
+blast/*/*/ask getactorvalue:health
+
+# a chest's GetOpenState is 3 (closed) in the original and 0 (none) in ours, a trap's changes as it shuts; no script of the game asks
+things/*/chest/open
+things/*/trap/open
+
+# the original takes the remains of a raised one out of the world, ours leaves the pile where it lies
+expiry/over/zombie/there
+raised/dies again/zombie/there
+expiry/over/zombie/dead
+
+# DamageActorValue still hurts in the original's god mode
+regen/*/player/hp
+regen/*/player/ask getactorvalue:*
+powers/altararkayspell/player/hp
+
+# asked in the middle of what the spell does
+powers/*/player/ghost
+# a disease that a script gives takes nothing from Lockpicking in the original (its effect is never applied); ours does what it says
+powers/diseaseataxia/player/ask getactorvalue:lockpickingmod
+powers/diseasebrainrot/player/ask getactorvalue:magicka
+# a vampire's cold comes with the stage of the vampire, not with the bare ability
+powers/abvampire01/player/ask getactorvalue:frostresist
+
+# she walks to the player in the original, ours stands there at once; the weapon of the start save is out
+follower/comes/lydia/moved
+# sent away she sets out for home, in the original a little later
+follower/left alone/lydia/moved
+follower/comes/lydia/drawn
+# where the first cover is: she reaches it within these eight seconds in the original, a little later in ours
+timid/hurt/ysolda/sneak
+timid/hurt/ysolda/drawn
+# healed a little on the way, or struck once more by the others: the rate itself is asked in the scene
+regen/hurt/bandit/hp
+regen/after*/ysolda/ask getactorvalue:health
+
+# LEFT: ours ends a fight sooner when the player does not fight back (a guard beside them settles it)
+crime/*/player/combat
+crime/*/nazeem/combat
+crime/*/nazeem/drawn
+murder/*/nazeem/drawn
+murder/shouted at/carlotta/drawn
+# who goes home meanwhile, and how far they have come
+crime/*/*/moved
+crime/*/hulda/there
+crime/*/ysolda/hp
+murder/*/*/moved
+murder/shouted at/witness/there
+# she walks out of the bolt's way in one run of two, and lives: 1040 less then
+murder/one blow/hulda/dead
+murder/one blow/hold/ask getcrimegold*
+murder/shouted at/hold/ask getcrimegold*
+
+# the target steps back from who comes for it, in ours a little more
+summons/*/target/moved
+# LEFT: who is essential goes down at 0 health in the original and gets up after some 5 s with 1 %; ours after 10 s with a third
+essential/*/essential/hp
+essential/*/essential/down
+essential/*/*/moved
+# a dragon has nothing to draw
+dragon/*/dragon/drawn
+# when it lands and takes off again: chance
+dragon/*/dragon/fly
+
+# who stands about takes a step or two, or none
+gifts/*/*/moved
+# LEFT: somebody alive who was stripped of everything gets the clothes of his own back in the original as soon as he is given anything
+gifts/given again/*/ask wornhaskeyword*
+gifts/left alone/*/ask wornhaskeyword*

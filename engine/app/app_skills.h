@@ -37,6 +37,7 @@ void app_skills_load(const OskSaveImage *img);
 typedef struct AppLiveAvFns {
     int (*get)(u32 actor, int av, int base, f32 *out);
     int (*set)(u32 actor, int av, int op, f32 amount);
+    f32 (*extra)(u32 actor, int av, int base); /* OskQuestAvFns.extra */
     void (*soul)(void); /* the player has a dragon soul more, wherever it came from */
 } AppLiveAvFns;
 void app_skills_live_av(AppLiveAvFns f);

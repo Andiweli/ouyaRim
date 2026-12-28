@@ -7,6 +7,7 @@
 #include "nif.h"
 #include "pak_read.h"
 
+#include <osk/anim_casts.h>
 #include <osk/anim_attacks.h>
 #include <osk/anim_sets.h>
 #include "../../engine/world/world_prop_ambush.h" // the creatures' waits: their clips are converted with the sets
@@ -146,6 +147,13 @@ std::vector<u8> anim_build_osks(const HkxSkeleton &sk, const AnimBuildOptions &o
         B.put_vec(offs);
         for (u32 i = 0; i < n; i++) B.put(sk.bones[i].c_str(), sk.bones[i].size() + 1);
         h.names_size = B.size() - h.names_offset;
+    }
+    std::vector<OskSkelLag> lag;
+    for (u32 i = h.clip_bones; h.clip_bones && i < n; i++)
+        if (const auto l = opt.lags.find(sk.bones[i]); l != opt.lags.end()) lag.push_back({(u16)i, 0, l->second[0], l->second[1], l->second[2]});
+    if (!lag.empty()) {
+        B.align(16);
+        h.lag_offset = B.put_vec(lag), h.lag_count = (u32)lag.size();
     }
     B.align(16);
     h.total_size = B.size();
@@ -786,6 +794,14 @@ static bool iprefix(const std::string &s, const std::string &p) {
 int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array<f32, 12>> &world,
                          const std::map<std::string, std::string> &parent, const std::string &prefix,
                          double *shared_rot_deg, double *shared_trans, std::string *err) {
+    std::vector<std::string> todo;
+    for (auto &w : world)
+        if (iprefix(w.first, prefix) && std::find(sk.bones.begin(), sk.bones.end(), w.first) == sk.bones.end()) todo.push_back(w.first);
+    return anim_extend_skeleton(sk, world, parent, todo, shared_rot_deg, shared_trans, err);
+}
+int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array<f32, 12>> &world,
+                         const std::map<std::string, std::string> &parent, std::vector<std::string> todo,
+                         double *shared_rot_deg, double *shared_trans, std::string *err) {
     std::map<std::string, int> idx;
     for (size_t i = 0; i < sk.bones.size(); i++) idx[sk.bones[i]] = (int)i;
     double mr = 0, mt = 0;
@@ -804,9 +820,6 @@ int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array
     }
     if (shared_rot_deg) *shared_rot_deg = mr;
     if (shared_trans) *shared_trans = mt;
-    std::vector<std::string> todo;
-    for (auto &w : world)
-        if (iprefix(w.first, prefix) && !idx.count(w.first)) todo.push_back(w.first);
     int added = 0;
     for (bool progress = true; progress && !todo.empty();) {
         progress = false;
@@ -889,6 +902,9 @@ std::vector<std::string> anim_builtin_lines(const std::string &which) {
             break;
         }
     }
+    for (const OskCastClips &c : kMagFam) // what a creature casts with
+        for (const auto &hands : c.clip)
+            for (const char *clip : hands) wait(c.actor, clip);
     for (unsigned i = 0; i < OSK_PROP_AMBUSH_ROWS; i++) wait(kOskPropAmbush[i].actor, kOskPropAmbush[i].in), wait(kOskPropAmbush[i].actor, kOskPropAmbush[i].out);
     for (unsigned i = 0; i < OSK_PROP_AMBUSH_MORE; i++) wait(kOskPropAmbushMore[i].actor, kOskPropAmbushMore[i].clip);
     for (auto *v : {&sk, &pr, &an}) out.insert(out.end(), v->begin(), v->end());
@@ -1129,11 +1145,44 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             const HkxSkeleton *s = anim_pick_skeleton(sks);
             SkelEntry e{*s, osk_path_key(path.c_str()), path};
             if (skels.count(path)) continue;  // listed twice
-            std::vector<u8> pl = anim_build_osks(e.sk, opt);
+            // the bones that trail (BSLagBoneController) are in the .nif beside it alone; clips are made against the .hkx's own
+            AnimBuildOptions so = opt;
+            HkxSkeleton whole = e.sk;
+            std::string trail;
+            if (extra && !extra->meshes_bsa.empty() && !meshes) {
+                meshes.reset(new oska::BsaArchive);
+                if (!meshes->open(extra->meshes_bsa)) meshes.reset();
+            }
+            const std::string beside = path.substr(0, path.rfind('.')) + ".nif";
+            std::vector<u8> nd;
+            oska::NifFile nfile;
+            oska::NifParseOptions po;
+            po.ref_root = false, po.node_worlds = true;
+            if (const oska::BsaFile *nf = meshes ? meshes->find(beside) : nullptr; nf && meshes->extract(*nf, nd, &err) && oska::nif_parse(nd.data(), nd.size(), po, nfile, err)) {
+                std::vector<std::string> more;
+                for (const auto &l : nfile.lags) {
+                    std::vector<std::string> way; // up to a bone the .hkx has
+                    std::string at = l.node;
+                    while (!at.empty() && std::find(e.sk.bones.begin(), e.sk.bones.end(), at) == e.sk.bones.end() && way.size() < 64) {
+                        way.push_back(at);
+                        const auto up = nfile.node_parent_by_name.find(at);
+                        at = up == nfile.node_parent_by_name.end() ? "" : up->second;
+                    }
+                    if (at.empty() || way.empty()) continue;
+                    so.lags[l.node] = {l.move, l.turn, l.most};
+                    for (const auto &x : way) if (std::find(more.begin(), more.end(), x) == more.end()) more.push_back(x);
+                }
+                const u32 own = (u32)e.sk.bones.size();
+                if (!more.empty() && own + more.size() <= OSK_ANIM_MAX_BONES && anim_extend_skeleton(whole, nfile.node_world_by_name, nfile.node_parent_by_name, more, nullptr, nullptr, &err) > 0) {
+                    so.extends_clip_bones = own;
+                    trail = ", " + std::to_string(so.lags.size()) + " more trail (" + beside + ")";
+                } else if (!more.empty()) fails << "skeleton " << path << ": what trails: " << err << "\n";
+            }
+            std::vector<u8> pl = anim_build_osks(whole, so);
             if (!skip.count(e.key)) pak.add(e.key, OSK_ASSET_SKELETON, pl.data(), pl.size(), path);
             char buf[512];
-            std::snprintf(buf, sizeof buf, "- %s: skeleton '%s', %zu bones (file has %zu skeletons), OSKS %zu bytes\n",
-                          path.c_str(), s->name.c_str(), s->bones.size(), sks.size(), pl.size());
+            std::snprintf(buf, sizeof buf, "- %s: skeleton '%s', %zu bones%s (file has %zu skeletons), OSKS %zu bytes\n",
+                          path.c_str(), s->name.c_str(), s->bones.size(), trail.c_str(), sks.size(), pl.size());
             rep << buf;
             skels[path] = std::move(e);
             continue;

@@ -24,7 +24,7 @@ enum { GATE, DOOR, LEVER, PILLAR, WALL, TGATE, BUSH, OFF, FAR_GATE, CART, NREF }
 static u32 form(int i) { return 0x2000u + (u32)i; }
 static u64 mkey(const char *n) { return osk_path_key((std::string("meshes/t/") + n + ".nif").c_str()); }
 static const u64 M_BOX = mkey("box"), M_PART = mkey("part"), M_FRAME = mkey("frame"), M_TRACK = mkey("track"), M_BUSH = mkey("bush"),
-                 M_BATCH = mkey("batch"), M_BROKEN = mkey("broken"), M_GLOW1 = mkey("glow1"), M_GLOW2 = mkey("glow2"); // M_BROKEN: what a destruction stage's DMDL leaves
+                 M_BATCH = mkey("batch"), M_BROKEN = mkey("broken"), M_GLOW1 = mkey("glow1"), M_GLOW2 = mkey("glow2"), M_CLAW = mkey("claw"); // M_BROKEN: what a destruction stage's DMDL leaves
 static const f32 H = 50.f; // every mesh and shape: a cube of 100 about its origin
 
 struct Ev { u32 ref; std::string anim, ev; };
@@ -119,8 +119,10 @@ static std::vector<u8> make_clip(const std::vector<Seq> &seqs) {
 }
 static OskPropTrack track(u64 m, u32 flags = 0) { return {{(u32)m, (u32)(m >> 32)}, {0, 0, 0, 87.f}, 0, 0, flags}; }
 static OskPropKey key(f32 t, f32 x, f32 z) { return {t, {x, 0, z}, {0, 0, 0, 1}, 1}; }
-static std::vector<u8> g_clip;
-static const void *clip_fn(void *, u64 mesh, u32, u32 *size) {
+static std::vector<u8> g_clip, g_hole;
+static u32 g_hole_ref; // the one that stands as a puzzle door's keyhole does
+static const void *clip_fn(void *, u64 mesh, u32 base, u32 *size) {
+    if (g_hole_ref && base == g_hole_ref) return *size = (u32)g_hole.size(), g_hole.data();
     if (mesh != M_TRACK) return nullptr;
     *size = (u32)g_clip.size();
     return g_clip.data();
@@ -320,6 +322,13 @@ static void lever_parts() {
     CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, out, n - 1), 0u); // no room
     t[0].key_count = 9;
     CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, nullptr, 0), 0u); // keys past the end
+    // data without its parts: the lever stands, and still says what it did
+    osk_prop_havok_whole(graph, "meshes/clutter/levers/ruinslever01.hkx");
+    const OskPropAnimHeader *w = osk_prop_anim_bind(graph, gn);
+    const OskPropSeq *ws = w ? osk_prop_anim_find(w, "PullDown") : nullptr;
+    f32 still[12];
+    CHECK(ws && ws->duration > 0.f && ws->text_count > 0u);
+    CHECK_EQ(osk_prop_anim_sample(w, osk_prop_anim_tracks(w, ws), ws->duration, still), 0);
 }
 
 // The rising floors of Nordic ruins (Angarvunde's opens the way down): each step and the way back from it, in the scripts' time.
@@ -385,8 +394,58 @@ static void clip_graph() {
     for (u32 n = 0; n < g.size(); n++) CHECK(!prop_graph_bind(&q, g.data(), n, pool, sizeof pool));
 }
 
+// What Skyrim hides at first (the claw of a puzzle door, the mask of a bust) waits so, and stays hidden or seen as its clip ends.
+static void hidden_waits() {
+    alignas(4) static u8 graph[65536];
+    for (const char *p : {"nordic/doors/animated/puzzledoor/puzzledoorkeyhole01.hkx", "clutter/dragonpriestmaskaltar/bust/x.hkx", "clutter/blackpool/blackpoolchamber/x.hkx",
+                          "clutter/daedric/daedricreliquary/x.hkx", "sarcophagusboltlock/sarcophagusskulllock/x.hkx", "exterior/animated/norlabyrinthiandoor/x.hkx",
+                          "animated/astrolabe/lexiconstand/x.hkx", "animated/blackreachlock/x.hkx", "animated/observatory/armillary/x.hkx",
+                          "dwemer/levers/ruinslever02/x.hkx"}) {
+        const std::string project = std::string("meshes/") + p;
+        const u32 n = osk_prop_havok_build(project.c_str(), 0, graph, sizeof graph);
+        const OskPropAnimHeader *h = n ? osk_prop_anim_bind(graph, n) : nullptr;
+        const OskPropSeq *q = h ? osk_prop_anim_find(h, OSK_PROP_REST) : nullptr;
+        if (!q || strcasecmp(osk_prop_anim_name(h, q->name), OSK_PROP_REST)) std::fprintf(stderr, "%s has nothing for how it waits\n", p), g_failures++;
+    }
+    for (const char *p : {"exterior/animated/norlabyrinthiandoor/", "astrolabe/lexiconstand/", "animated/blackreachlock/", "animated/rmsmdoor02/"}) CHECK(osk_prop_havok_over(p));
+
+    // a key that hides holds until the next one, and nothing shrinks towards it
+    const auto at = [](f32 t, f32 x, f32 scale) { OskPropKey k = key(t, x, 0); k.scale = scale; return k; };
+    const std::vector<u8> b = make_clip({{"Use", 4.f, 0, {track(M_PART)}, {{at(0, 0, 0), at(1.f, 0, 1.f), at(3.f, 40.f, 0), at(4.f, 80.f, 0)}}, {}}});
+    const OskPropAnimHeader *h = osk_prop_anim_bind(b.data(), (u32)b.size());
+    CHECK(h != nullptr);
+    if (!h) return;
+    const OskPropTrack *t = osk_prop_anim_tracks(h, osk_prop_anim_find(h, "Use"));
+    f32 m[12];
+    CHECK(osk_prop_anim_sample(h, t, 0.f, m) == -1 && osk_prop_anim_sample(h, t, .99f, m) == -1 && m[0] == 0.f && m[10] == 0.f);
+    CHECK(osk_prop_anim_sample(h, t, 1.f, m) == 0 && osk_prop_anim_sample(h, t, 2.f, m) == 1 && near_(m[3], 20.f) && near_(m[0], 1.f, 1e-4f));
+    CHECK(osk_prop_anim_sample(h, t, 3.f, m) == -1 && osk_prop_anim_sample(h, t, 9.f, m) == -1);
+
+    // a clip of a NIF that takes something for good says when: there until then, though its node also moves or stands
+    static const char pool[] = "\0Take\0Razor";
+    std::vector<u32> lists;
+    auto put = [&](const void *p, size_t n) { const u32 o = (u32)lists.size(); lists.resize(o + n / 4); std::memcpy(&lists[o], p, n); return o; };
+    OskRecPropNode node{};
+    node.name = 6, node.flags = OSK_PROPN_STILL | OSK_PROPN_VISIBILITY | OSK_PROPN_SHOWN_FIRST | 16384u << OSK_PROPN_WHEN;
+    for (auto &k : node.key) k[6] = 1.f;
+    OskRecPropClip clip{1, 4.f, 1.f, OSK_PROPC_CLAMP, 0, 1, 0, 0};
+    clip.nodes = put(&node, sizeof node);
+    const OskRecPropModel model = {OSK_PROPM_BEHAVIOR, put(&clip, sizeof clip), 1, 0};
+    const OskRecPropPart part = {{1, 0}, {0, 0, 0, 5}, 6, 0};
+    PropClipSrc src{};
+    src.model = &model, src.lists = lists.data(), src.list_count = (u32)lists.size(), src.pool = pool, src.pool_size = sizeof pool, src.part = &part, src.parts = 1;
+    std::vector<u8> c(prop_clip_build(&src, nullptr, 0));
+    CHECK(!c.empty() && prop_clip_build(&src, c.data(), (u32)c.size()) == c.size());
+    h = osk_prop_anim_bind(c.data(), (u32)c.size());
+    const OskPropSeq *q = h ? osk_prop_anim_find(h, "Take") : nullptr;
+    CHECK(q && q->track_count == 1);
+    if (!q) return;
+    CHECK(osk_prop_anim_sample(h, osk_prop_anim_tracks(h, q), .9f, m) >= 0 && osk_prop_anim_sample(h, osk_prop_anim_tracks(h, q), 1.1f, m) == -1 && osk_prop_anim_sample(h, osk_prop_anim_tracks(h, q), 4.f, m) == -1);
+}
+
 int main() {
     lever_parts();
+    hidden_waits();
     nordic_floor();
     clip_graph();
     g_clip = make_clip({{"Open", 1.f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 0), key(1.f, 0, 120.f)}, {}}, {{0.f, "start"}, {0.25f, "Sound: Creak"}, {0.5f, "Opened"}, {1.f, "end"}}},
@@ -401,7 +460,7 @@ int main() {
         osk::PakWriter w;
         w.open(path);
         const std::vector<TestMaterial> mat(1);
-        for (u64 k : {M_BOX, M_PART, M_FRAME, M_TRACK, M_BUSH, M_BATCH, M_BROKEN, M_GLOW1, M_GLOW2}) { auto m = make_mesh(mat, 0, H); w.add(k, OSK_ASSET_MESH, m.data(), m.size()); }
+        for (u64 k : {M_BOX, M_PART, M_FRAME, M_TRACK, M_BUSH, M_BATCH, M_BROKEN, M_GLOW1, M_GLOW2, M_CLAW}) { auto m = make_mesh(mat, 0, H); w.add(k, OSK_ASSET_MESH, m.data(), m.size()); }
         std::vector<TestRef> r(NREF);
         for (int i = 0; i < NREF; i++) r[i] = {M_BOX, X(i), 0.f, 0.f, 87.f, OSK_REFF_ACTIVATOR};
         r[DOOR].flags = OSK_REFF_DOOR, r[WALL].flags = 0, r[TGATE].mesh_key = M_TRACK, r[BUSH].mesh_key = M_BUSH, r[BUSH].flags = OSK_REFF_FLORA;
@@ -618,6 +677,40 @@ int main() {
         frame();
         CHECK(drawn_mesh_x(X(TGATE), gb) == 1 && osk_world_prop_clocks(ck, 4) == 0);
         osk_res_release(hb);
+    }
+    { // 5c. a keyhole without its claw: never seen, bumped into or picked before the claw goes in, not even while its parts load
+        const auto hid = [](f32 t, f32 z, f32 scale) { OskPropKey k = key(t, 0, z); k.scale = scale; return k; };
+        g_hole = make_clip({{OSK_PROP_REST, 0.f, 0, {track(M_FRAME), track(M_CLAW)}, {{}, {hid(0, 120.f, 0)}}, {}},
+                            {"Use", 1.f, 0, {track(M_FRAME), track(M_CLAW)}, {{}, {hid(0, 120.f, 0), hid(.25f, 120.f, 1.f), hid(.75f, 120.f, 0)}}, {}}});
+        g_hole_ref = cell()->refs[WALL].base_form_id;
+        for (u32 i = 0; i < cell()->ref_count; i++) if (i != (u32)WALL && cell()->refs[i].base_form_id == g_hole_ref) g_hole_ref = 0;
+        if (!g_hole_ref) const_cast<OskCellRef *>(cell()->refs)[WALL].base_form_id = g_hole_ref = 0x7E57u;
+        osk_world_prop_clear(form(WALL));
+        const OskResMesh hb = osk_res_mesh_acquire(M_BOX, 1.f);
+        settle();
+        const OskGpuMesh whole = osk_res_mesh_gpu(hb);
+        const u32 before = instances();
+        CHECK(whole && drawn_mesh_x(X(WALL), whole) == 1);
+        CHECK_EQ(osk_world_prop_play(form(WALL), OSK_PROP_REST, nullptr, 1, OSK_PROP_PLAYF_INSTANT), OSK_PROP_PLAY_TRACK);
+        int late = 0;
+        for (int i = 0; i < 500 && drawn_x(X(WALL)) != 1 + (i == 0) * 9; i++) { // its parts load
+            frame(0.f);
+            CHECK(drawn_mesh_x(X(WALL), whole) == 0 && drawn_x(X(WALL)) <= 1);
+            late += !drawn_x(X(WALL));
+        }
+        CHECK(late > 0);
+        run(.25f);
+        CHECK(drawn_x(X(WALL)) == 1 && instances() == before && blocked(X(WALL)) && !blocked(X(WALL), 80.f));
+        osk_world_prop_play(form(WALL), "use", nullptr, 1, 0);
+        run(.5f);
+        CHECK(drawn_x(X(WALL)) == 2 && blocked(X(WALL), 80.f) && instances() == before + 1); // it is in
+        run(1.f);
+        CHECK(drawn_x(X(WALL)) == 1 && !blocked(X(WALL), 80.f) && instances() == before); // and out again, for good
+        osk_world_prop_clear(form(WALL));
+        frame();
+        CHECK(drawn_mesh_x(X(WALL), whole) == 1 && instances() == before);
+        osk_res_release(hb);
+        g_hole_ref = 0;
     }
     { // 6. TranslateTo: a straight line at its speed, turned on the way, collision with it, once there one event
         g_ev.clear();

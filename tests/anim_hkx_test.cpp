@@ -1,6 +1,6 @@
 // HKX packfile reader tests on a synthetic 32-bit Havok 2010 packfile: header, sections, local/global/virtual
 // fixups, class names, hkaSkeleton, hkaSplineCompressedAnimation (static + B-spline tracks, THREECOMP40/48
-// quaternions, 16-bit positions), annotation tracks, hkaAnimationBinding; then OSKA build + runtime sampling.
+// quaternions, 16-bit positions, float tracks: "hkVis:<node>", whether a node is seen), annotation tracks, hkaAnimationBinding; then OSKA build + runtime sampling.
 #include "anim_build.h"
 #include "anim/anim.h"
 #include "anim_test.h"
@@ -108,16 +108,23 @@ Synthetic make_synthetic() {
     }
     P.wf(pose + 48 + 8, 10.0f);  // child t.z = 10
     P.array(skel + 36, pose, 2);
+    u32 rf = P.alloc(12, 4), fs = P.alloc(12, 4); // three nodes that come and go, the first one there at rest
+    P.wf(rf, 1.0f);
+    P.array(skel + 48, rf, 3);
+    P.str_field(fs + 0, "hkVis:Door");
+    P.str_field(fs + 4, "hkVis:Claw");
+    P.str_field(fs + 8, "hkVis:Gem");
+    P.array(skel + 60, fs, 3);
 
     // spline animation: 2 tracks, 5 frames @30 Hz, one block
     P.w32(anim + 8, 3);                   // type (spline compressed)
     P.wf(anim + 12, 4.0f / 30.0f);        // duration
     P.w32(anim + 16, 2);                  // transform tracks
-    P.w32(anim + 20, 0);                  // float tracks
+    P.w32(anim + 20, 3);                  // float tracks
     P.w32(anim + 40, 5);                  // numFrames
     P.w32(anim + 44, 1);                  // numBlocks
     P.w32(anim + 48, 256);                // maxFramesPerBlock
-    P.w32(anim + 52, 8);                  // maskAndQuantizationSize
+    P.w32(anim + 52, 12);                 // maskAndQuantizationSize
     P.wf(anim + 56, 255.0f / 30.0f);
     P.wf(anim + 60, 30.0f / 255.0f);
     P.wf(anim + 64, 1.0f / 30.0f);
@@ -141,6 +148,8 @@ Synthetic make_synthetic() {
     auto align = [&](size_t a) { while (blk.size() % a) blk.push_back(0); };
     u8 masks[8] = {0x08, 0x07, 0x0F, 0x00, 0x05, 0x10, 0xF0, 0x07};
     put(masks, 8);
+    u8 fmasks[4] = {0x01, 0x10, 0x00, 0}; // static, spline (8 bits), nothing = 0
+    put(fmasks, 4);
     // track 0: static pos xyz, static rot (tc48), no scale
     float sp[3] = {1, 2, 3};
     put(sp, 12);
@@ -170,6 +179,17 @@ Synthetic make_synthetic() {
     align(4);
     float ss[3] = {1.5f, 1.5f, 1.5f};
     put(ss, 12);
+    u32 foff = P.alloc(4, 4);
+    P.w32(foff, (u32)blk.size());
+    P.array(anim + 80, foff, 1);
+    float one = 1;
+    put(&one, 4);
+    put(&ni, 2); put(&deg, 1); put(knots, 7);
+    align(4);
+    float f0 = 0, f1 = 1;
+    put(&f0, 4); put(&f1, 4);
+    u8 seen[5] = {0, 0, 255, 255, 0}; // from the third frame to the fourth
+    put(seen, 5);
     align(16);
     u32 dat = P.alloc((u32)blk.size(), 16);
     std::memcpy(&P.data[dat], blk.data(), blk.size());
@@ -181,6 +201,9 @@ Synthetic make_synthetic() {
     P.w16(tb, 1);
     P.w16(tb + 2, 0);
     P.array(bind + 16, tb, 2);
+    u32 fb = P.alloc(8, 4);
+    P.w16(fb, 0), P.w16(fb + 2, 2), P.w16(fb + 4, 1);
+    P.array(bind + 28, fb, 3);
     S.file = P.finish(root);
     return S;
 }
@@ -208,6 +231,8 @@ void test_packfile() {
     ACHECK(sk.name == "TestSkel" && sk.bones.size() == 2 && sk.bones[1] == "Child");
     ACHECK(sk.parents[0] == -1 && sk.parents[1] == 0);
     ANEAR(sk.ref_pose[1].t[2], 10.0, 1e-6);
+    ACHECK(sk.float_slots.size() == 3 && sk.float_slots[1] == "hkVis:Claw" && sk.float_slots[2] == "hkVis:Gem");
+    ACHECK(sk.ref_floats.size() == 3 && sk.ref_floats[0] == 1.0f && sk.ref_floats[1] == 0.0f);
 
     HkxSplineAnim a;
     HkxBinding b;
@@ -232,6 +257,13 @@ void test_packfile() {
     }
     a.eval(1, 1.5 / 30.0, t, q, s);
     ANEAR(t[0], 0.5 * (S.pos_cps[1] + S.pos_cps[2]), 1e-6);  // degree-1 spline = linear between knots
+
+    ACHECK(a.num_float_tracks == 3 && a.floats.size() == 1 && b.float_to_slot.size() == 3 && b.float_to_slot[1] == 2);
+    for (int f = 0; f < 5; f++) {
+        ANEAR(a.eval_float(0, f / 30.0), 1, 1e-6);
+        ANEAR(a.eval_float(1, f / 30.0), f == 2 || f == 3 ? 1 : 0, 1e-6);
+        ANEAR(a.eval_float(2, f / 30.0), 0, 1e-6);
+    }
 
     // OSKA build + runtime sampling
     AnimBuildOptions opt;

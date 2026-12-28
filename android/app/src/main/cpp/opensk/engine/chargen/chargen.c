@@ -921,6 +921,19 @@ static int skin_entry(u32 str, SkinEnt *e) {
     return s[0] != 0;
 }
 
+int osk_cg_race_skin(u32 race, int female, u32 slot, u64 tex[3]) {
+    const int r = osk_cg_race_find(race);
+    if (r < 0) return 0;
+    const OskCgRaceSex *rs = &G.races[r].sex[female != 0];
+    for (u32 k = 0; k < rs->skin_count; k++) {
+        SkinEnt e;
+        if (!skin_entry(lst(rs->skin_first + k), &e) || !(e.slots & slot) || !e.tex[0] || !e.tex[1]) continue;
+        memcpy(tex, e.tex, sizeof e.tex);
+        return 1;
+    }
+    return 0;
+}
+
 static int skin_dress(OskMaterial *m, const SkinEnt *e) {
     if (!e->tex[0] || !e->tex[1]) return 0;
     m->diffuse_key = e->tex[0];

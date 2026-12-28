@@ -437,14 +437,19 @@ def run(a):
         except LinkError as e:
             log(f"WARNING: test settings left on the Vita ({e}): {', '.join(triggers)}")
 
+    return collect(v, bid, a.tag, a.out, status, dumps)
+
+
+def collect(v, bid, tag, out_dir, status, dumps):
+    """Brings a finished run's results over and takes them off the Vita. `collect` alone: those of a run whose Mac side was cut short."""
     files = [n for n in v.ls(DATA) if RESULTS.match(n)]
     new = [n for n in v.ls("ux0:data") if n.startswith("psp2core-") and n not in dumps]
     if new:
         status = "crash"
     elif status == "done":
         status = "done" if "run_done.txt" in files else "ended_early"
-    name = f"engine_{datetime.now():%Y%m%d_%H%M}_{bid}" + (f"_{a.tag}" if a.tag else "") + ("" if status == "done" else f"_{status}")
-    out = os.path.join(a.out or f"{ROOT}/bench/hardware", name)
+    name = f"engine_{datetime.now():%Y%m%d_%H%M}_{bid}" + (f"_{tag}" if tag else "") + ("" if status == "done" else f"_{status}")
+    out = os.path.join(out_dir or f"{ROOT}/bench/hardware", name)
     shots = os.path.expanduser(f"~/OpenSK-Vita-shots/{name}")
     os.makedirs(out, exist_ok=True)
     for n in files:
@@ -502,6 +507,9 @@ def main():
         p = sp.add_parser(c)
         for x in args:
             p.add_argument(x)
+    c = sp.add_parser("collect")  # a run whose Mac side was cut short: its results, and its settings off the Vita
+    c.add_argument("--tag")
+    c.add_argument("--out")
     r = sp.add_parser("run")
     r.add_argument("--eboot", action="store_true")
     r.add_argument("--allow-dirty", action="store_true")
@@ -523,6 +531,13 @@ def main():
     v = connect()
     if a.cmd == "status":
         print(f"Vita on {v.p.name}: the game is {'open' if v.running() else 'closed'}")
+    elif a.cmd == "collect":
+        if v.running():
+            raise SystemExit("the game is still open: wait until it has closed")
+        for n in v.ls(DATA):
+            if n in ("autoexit.txt", "autostart.txt", "mute.txt", "script.txt", "route.txt", "gpu_matrix.txt"):
+                v.rm(f"{DATA}/{n}")
+        return collect(v, build_id(), a.tag, a.out, "done", set(n for n in v.ls("ux0:data") if n.startswith("psp2core-")))
     elif a.cmd == "launch":
         v.launch()
     elif a.cmd == "quit":

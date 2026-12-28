@@ -380,10 +380,12 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
     int h_match = 1, l_match = 1;
     for (u32 i = 0; i < count; i++) {
         const OskArmorPiece *p = &pieces[i];
-        f32 ar = p->base_ar > 0.f ? p->base_ar : 0.f;
+        const f32 ar = p->base_ar > 0.f ? p->base_ar : 0.f;
+        f32 worn = osk_combat_armor_piece(ar, p->is_heavy ? h_factor : l_factor);
+        if (in->perk) worn = in->perk(in->perk_user, p->form, worn);
         out->total_pieces++;
         if (p->is_heavy) {
-            h_ar += ar * h_factor * h_perk;
+            h_ar += worn * h_perk;
             if (!p->is_shield) {
                 out->heavy_pieces++;
                 if (p->set_tag == 0) h_match = 0;
@@ -392,7 +394,7 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
             }
             if (p->is_gauntlet && ar > out->heavy_gauntlet_base_ar) out->heavy_gauntlet_base_ar = ar;
         } else {
-            l_ar += ar * l_factor * l_perk;
+            l_ar += worn * l_perk;
             if (!p->is_shield) {
                 out->light_pieces++;
                 if (p->set_tag == 0) l_match = 0;

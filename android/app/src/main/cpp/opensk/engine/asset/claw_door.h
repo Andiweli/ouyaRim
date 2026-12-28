@@ -2,7 +2,8 @@
  * while it is put in and turned; the converter keeps both in one mesh, so it stuck in the lock for good and went into the
  * ground with the door. Here the placed mesh loses the claw's submeshes, and the claw is a mesh of its own under a key of its
  * own, read from the same entry of the pak: world/world_prop_claw.h moves it. No new data. Anything unexpected in the file
- * leaves the mesh as it was. */
+ * leaves the mesh as it was.
+ * A doors.osk of format 13 on has the lock and the claw as parts, with their ways ('PHVC'): then none of this happens. */
 #ifndef OSK_ASSET_CLAW_DOOR_H
 #define OSK_ASSET_CLAW_DOOR_H
 
@@ -13,6 +14,7 @@
 #include <osk/mesh.h>
 #include <osk/pak.h>
 
+#include "asset/pak.h"
 #include "gfx/gfx_meshlod.h"
 
 #define OSK_CLAW_DOORS 10u
@@ -20,17 +22,19 @@
 
 static inline u64 osk_claw_key(u64 mesh) { return osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('C', 'L', 'A', 'W'), (u32)mesh, (u32)(mesh >> 32)); }
 
-/* The placed mesh of the keyhole `key` belongs to, 0 = it is none. *claw: 1 = `key` is that of its claw. */
+/* The placed mesh of the keyhole `key` belongs to, 0 = it is none, or doors.osk has its parts. *claw: 1 = `key` is that of its claw. */
 static inline u64 osk_claw_door(u64 key, int *claw) {
     static const char *const names[OSK_CLAW_DOORS] = {"01", "coral", "diamond", "ebony", "emerald", "glass", "iron", "ivory", "ruby", "sapphire"};
-    static u64 door[OSK_CLAW_DOORS], own[OSK_CLAW_DOORS]; /* (the same values, whoever writes them) */
+    static u64 door[OSK_CLAW_DOORS], own[OSK_CLAW_DOORS], part[OSK_CLAW_DOORS]; /* (the same values, whoever writes them) */
     for (u32 i = 0; i < OSK_CLAW_DOORS; i++) {
         if (!own[i]) {
             char path[128];
             snprintf(path, sizeof path, "meshes/dungeons/nordic/doors/animated/puzzledoor/puzzledoorkeyhole%s.nif", names[i]);
-            door[i] = osk_path_key(path), own[i] = osk_claw_key(door[i]);
+            door[i] = osk_path_key(path);
+            snprintf(path, sizeof path, "meshes/dungeons/nordic/doors/animated/puzzledoor/puzzledoorkeyhole%s.nif#h1", names[i]);
+            part[i] = osk_path_key(path), own[i] = osk_claw_key(door[i]);
         }
-        if (key == door[i] || key == own[i]) return *claw = key == own[i], door[i];
+        if (key == door[i] || key == own[i]) return *claw = key == own[i], osk_assets_find(part[i], NULL) ? 0 : door[i];
     }
     return 0;
 }

@@ -35,6 +35,10 @@ typedef struct Art {
     f32 force, from[3]; /* osk_art_burst, until its balls are thrown */
     u8 flags;
     u8 cast; /* 1 + its Cast, 0 = a model without states */
+    u8 copy;
+    u8 events; /* what it calls out: so many from `event` on; `said`: up to there in the sequence `saying` */
+    u32 event, saying;
+    f32 said;
 } Art;
 typedef struct Cast {
     OskCastPlay play;
@@ -54,6 +58,7 @@ static struct {
     Cast cast[CASTS]; /* play.m NULL = free */
     OskCastTable table;
     void *payload;
+    OskArtEventFn on_event;
 } S;
 
 /* What explosions throw out of their models (OSK_PSYS_BALL, OSK_BILLBOARD_BALL), on spheres of the physics. */
@@ -156,6 +161,10 @@ static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime
     a->stopped = -1.f;
     if (ptc) a->fx = osk_particles_fx_start(model, world, life);
     if (mesh) a->mesh = osk_res_mesh_acquire(model, 1e5f);
+    u32 ne = 0;
+    const OskCastEvent *ev = osk_cast_events(&S.table, model, &ne);
+    if (ev) a->event = (u32)(ev - S.table.event), a->events = (u8)(ne < 255u ? ne : 255u);
+    a->copy = states && states->graph != OSK_CAST_GRAPH_LOOP && states->graph != OSK_CAST_GRAPH_ONCE ? (u8)copy : 2u;
     if (states) {
         Cast *c = &S.cast[cast];
         a->cast = (u8)(cast + 1);
@@ -313,6 +322,29 @@ int osk_art_alive(OskArtId id) {
     return a && a->stopped < 0.f;
 }
 
+void osk_art_on_event(OskArtEventFn fn) { S.on_event = fn; }
+f32 osk_art_event_time(u64 model, const char *name) {
+    u32 n = 0;
+    const OskCastEvent *e = osk_cast_events(&S.table, model, &n);
+    for (u32 i = 0; i < n; i++) if (!strcmp(e[i].name, name)) return e[i].t;
+    return -1.f;
+}
+f32 osk_art_length(u64 model) {
+    const OskCastModel *m = osk_cast_model(&S.table, model);
+    const OskCastClip *c = m && m->graph == OSK_CAST_GRAPH_ONCE ? &S.table.clip[m->clip_first] : NULL;
+    return c ? (c->stop - c->start) / c->frequency : 0.f;
+}
+static void call_out(Art *a, u32 clip, f32 t) { /* it is at t of that sequence (0 = the only one it has) */
+    if (clip != a->saying) a->saying = clip, a->said = -1.f;
+    if (!a->said && !clip) a->said = -1.f;
+    for (u32 i = 0; i < a->events; i++) {
+        const OskCastEvent *e = &S.table.event[a->event + i];
+        if ((clip && e->clip != clip) || e->t <= a->said || e->t > t) continue;
+        if (S.on_event && strcmp(e->name, OSK_CAST_PLACE_ACTOR)) S.on_event(e->name, e->form, (const f32[3]){a->m[3], a->m[7], a->m[11]}, a->copy < 2);
+    }
+    a->said = t;
+}
+
 void osk_art_frame(f32 dt) {
     balls_frame();
     for (u32 k = 0; k < ART_MAX; k++) {
@@ -325,7 +357,8 @@ void osk_art_frame(f32 dt) {
             osk_cast_step(&S.table, &c->play, c->what, c->fired, dt);
             c->fired = 0;
             if (a->fx) osk_particles_fx_clip(a->fx, c->play.clip->name, c->play.t);
-        }
+            if (a->events) call_out(a, c->play.clip->name, c->play.t);
+        } else if (a->events && !a->cast && a->stopped < 0.f) call_out(a, 0, a->age);
         if (a->sequence && a->fx) osk_particles_fx_clip(a->fx, a->sequence, a->age);
         if (a->stopped >= 0.f) {
             a->stopped += dt;

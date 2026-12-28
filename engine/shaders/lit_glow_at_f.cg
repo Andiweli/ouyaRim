@@ -1,0 +1,4 @@
+/* Glow-mapped, alpha-tested per-vertex-lit fragment (sconces, rubble with holes). */
+#define OSK_ALPHA_TEST 1
+#define OSK_GLOW 1
+#include "inc_lit_frag.cg"

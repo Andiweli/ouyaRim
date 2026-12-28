@@ -9,7 +9,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 static const f32 kRiverwood[2] = {21941.0f, -44792.0f}; // map marker 0x000162A4
@@ -142,7 +144,10 @@ static void sample(OskEnv &e, OskEnvState *s) {
 }
 
 int main(int argc, char **argv) {
-    const char *in = argc > 1 ? argv[1] : "/Users/jwalr/OpenSK-Vita-data/env.osk";
+    std::string fallback = std::string(std::getenv("OSK_DATA") ? std::getenv("OSK_DATA")
+                                       : (std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") +
+                                          "/OpenSK-Vita-data").c_str()) + "/env.osk";
+    const char *in = argc > 1 ? argv[1] : fallback.c_str();
     std::vector<u64> mem;
     u32 size = 0;
     OskEnv e;

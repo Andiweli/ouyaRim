@@ -11,6 +11,7 @@
 #include "app/app.h"
 #include "app/app_magic.h"
 #include "app/app_skills.h"
+#include "actor/actor.h"
 #include "asset/pak.h"
 #include "asset/stream.h"
 #include "core/log.h"
@@ -53,11 +54,58 @@ static void mount_opt(const char *root, const char *name) {
     if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s", path);
 }
 
+/* The skin look (asset/resource.h) of a race's men or women: scales and fur on the bodies, sleeves and gloves made for people.
+ * A look is told to the loader when somebody first has it. */
+static u32 race_skin_look(void *user, u32 race, int female) {
+    static struct { u32 race; u8 female, look; } known[96];
+    static u32 n, looks;
+    (void)user;
+    female = female != 0;
+    for (u32 i = 0; i < n; i++) if (known[i].race == race && known[i].female == female) return known[i].look;
+    if (!race || n == OSK_ARRAY_COUNT(known)) return 0;
+    static const char *const from[12] = {"male/malebody_1", "female/femalebody_1", "argonianmale/argonianmalebody", "argonianfemale/argonianfemalebody", "khajiitmale/bodymale", "khajiitfemale/femalebody",
+                                         "male/malehands_1", "female/femalehands_1", "argonianmale/argonianmalehands", "argonianfemale/argonianfemalehands", "khajiitmale/handsmale", "khajiitfemale/femalehands"};
+    OskRecRaceSkin s;
+    memset(&s, 0, sizeof s);
+    if (!osk_actors_race_skin(race, &s)) { /* (data from before 1.2.1: the playable races, and their vampires) */
+        for (u32 i = 0; i < 10u && i < 32u; i++) {
+            const OskCgRace *r = osk_cg_race(i);
+            if (!r || (r->form != race && osk_cg_vampire_race_form(r->form) != race)) continue;
+            for (int h = 0; h < 2; h++) osk_cg_race_skin(r->form, female, h ? 0x8u : 0x4u, s.tex[female][h]);
+        }
+    }
+    OskResSkinSwap w[12];
+    u32 nw = 0;
+    for (u32 k = 0; k < 12; k++) {
+        char p[96];
+        snprintf(p, sizeof p, "textures/actors/character/%s.dds", from[k]);
+        const u64 *t = s.tex[female][k >= 6], f = osk_path_key(p);
+        /* (a race whose set is the models' own, or a texture the data has not: as they are) */
+        if (!t[0] || t[0] == f || !osk_assets_find(t[0], NULL) || (t[1] && !osk_assets_find(t[1], NULL))) continue;
+        w[nw++] = (OskResSkinSwap){f, t[0], t[1], t[2] && osk_assets_find(t[2], NULL) ? t[2] : 0};
+    }
+    int own = 0; /* human races' sets name the very textures of the other sex too: only a set that changes its own sex's counts */
+    for (u32 i = 0; i < nw; i++) for (u32 h = 0; h < 2; h++) {
+        char p[96];
+        snprintf(p, sizeof p, "textures/actors/character/%s.dds", from[h * 6 + (u32)female]);
+        own |= w[i].from == osk_path_key(p);
+    }
+    u32 look = 0;
+    if (own && looks + 1 < OSK_RES_SKIN_LOOKS) {
+        look = ++looks;
+        osk_res_set_skin_look(look, w, nw);
+        OSK_LOGI("actors: race %08x (%s) has a skin of its own", (unsigned)race, female ? "women" : "men");
+    }
+    known[n].race = race, known[n].female = (u8)female, known[n++].look = (u8)look;
+    return look;
+}
+
 void app_chargen_init(const char *data_root) {
     memset(&C, 0, sizeof C);
     mount_opt(data_root, "chargen.osk");
     mount_opt(data_root, "chargen_tex.osk");
     C.ready = osk_cg_init() == 0;
+    osk_actors_set_skin_fn(race_skin_look, NULL);
 }
 
 static void unalias(void) {

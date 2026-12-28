@@ -19,7 +19,8 @@ ROUTES = ['riverwood_walk', 'riverwood_whiterun_flythrough', 'riverwood_interior
 
 def main():
     sim, routes_dir, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    data = sys.argv[4] if len(sys.argv) > 4 else os.path.expanduser('~/OpenSK-Vita-data/')
+    data = (sys.argv[4] if len(sys.argv) > 4 else
+            os.environ.get('OSK_DATA') or os.path.expanduser('~/OpenSK-Vita-data/'))
     if not data.endswith('/'): data += '/'
     for pak in ('world_tamriel.osk', 'meshes.osk', 'scripts.osk', 'records.osk'):
         if not os.path.exists(data + pak):

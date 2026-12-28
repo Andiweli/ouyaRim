@@ -1,0 +1,24 @@
+/* lichen_v - the lichen that glows on the rocks of Falmer caves (osk/snow.h OSK_SNOWF_GLOW; gfx_submit.c draw_lichen): the rock's
+ * own triangles once more by its own texture coordinates, where a vertex faces the way the material is thrown. Pairs with lichen_f. */
+#define OSK_NO_SHADOW 1
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          uniform float4 uSnow,
+          uniform float4 uTint, /* x how solid it is while it fades with distance (w = 1) */
+          out float4 oPos : POSITION,
+          out float4 vUV : TEXCOORD0,
+          out half vBlue : TEXCOORD1)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    float3 wp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+    float3 wn = osk_world_dir(aNormal, uModel);
+    float3 n = wn * rsqrt(dot(wn, wn));
+    float4 cpos = osk_clip(wp);
+    oPos = osk_clip(wp * 0.998); /* a little nearer, on the same pixel */
+    float w = saturate(n.z * uSnow.x + uSnow.y);
+    vUV = float4(aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw, saturate(aColor.a * 4.0) * lerp(1.0, uTint.x, uTint.w) * osk_fog(cpos).a, w);
+    /* where its weight is above the noise Skyrim's shader (p10001) puts the material's numbers in the place of its colour: pure blue */
+    vBlue = (half)frac(sin(dot(aPos.xyz, float3(12.9898, 78.233, 37.719))) * 437.5);
+}

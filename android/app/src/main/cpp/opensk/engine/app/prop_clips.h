@@ -220,8 +220,10 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
                 if (!moves) continue;
                 for (u32 k = 0; k < OSK_PROP_KEYS; k++, keys++) {
                     if (!write) continue;
-                    const u32 shown = k + 1u < OSK_PROP_KEYS ? OSK_PROPN_SHOWN_FIRST : OSK_PROPN_SHOWN_LAST;
+                    const f32 when = len * (f32)(n->flags >> OSK_PROPN_WHEN) / 65535.f; /* it comes or goes: a key there, or the next one of its way */
                     kk[keys].t = len * (f32)k / (f32)(OSK_PROP_KEYS - 1);
+                    if (k && n->flags & OSK_PROPN_STILL && kk[keys].t < when) kk[keys].t = when;
+                    const u32 shown = k + 1u < OSK_PROP_KEYS && (!k || kk[keys].t < when || !(n->flags >> OSK_PROPN_WHEN)) ? OSK_PROPN_SHOWN_FIRST : OSK_PROPN_SHOWN_LAST;
                     memcpy(kk[keys].pos, n->key[k], sizeof kk[keys].pos);
                     memcpy(kk[keys].rot, n->key[k] + 3, sizeof kk[keys].rot);
                     kk[keys].scale = n->flags & OSK_PROPN_VISIBILITY && !(n->flags & shown) ? 0.f : 1.f;

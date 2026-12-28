@@ -2,4 +2,5 @@
 if(TARGET osk_gxmcheck)
   osk_add_test(test_gxmcheck_scene ${CMAKE_CURRENT_SOURCE_DIR}/gxmcheck_scene_test.c LIBS osk_gxmcheck)
   osk_add_test(test_gxmcheck ${CMAKE_CURRENT_SOURCE_DIR}/gxmcheck_test.c LIBS osk_gxmcheck)
+  osk_add_test(test_gxmcheck_levels ${CMAKE_CURRENT_SOURCE_DIR}/gxmcheck_levels_test.cpp LIBS osk_gxmcheck)
 endif()

@@ -10,6 +10,13 @@
 #define SHIELD_SLOT 0x200u
 #define BODY_SLOT 0x4u
 
+/* Is it still on somebody who was robbed? */
+static int left(const OskDressWho *w, u32 form, OskDress *o) {
+    if (!w->left || (osk_loot_has(w->ref, form) && !osk_loot_laid(w->ref, form))) return 1; /* (what was put with a body lies there, its own kind as well) */
+    o->missing++;
+    return 0;
+}
+
 static int gear_in(u32 form, int depth) {
     if (!inv_is_lvli(form)) {
         const u8 k = osk_items_kind(form);
@@ -136,8 +143,32 @@ static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
     return got;
 }
 
+/* What it was given goes on where it is better than what it has in those places (a robe over nothing, no rag over a cuirass), as
+ * long as it follows the player: seen in the original, Nazeem, a bandit and a housecarl at home keep their own clothes on. */
+static u32 better(const OskDressWho *w, u32 *piece, u32 n) {
+    for (u32 g = 0; w->follows && g < w->given_n; g++) {
+        OskRecArmo p, q;
+        if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), w->given[g], &p, sizeof p)) continue;
+        const f32 is = osk_armo_rating(&p);
+        f32 has = -1.f;
+        u32 k = 0;
+        for (u32 i = 0; i < n; i++)
+            if (osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), piece[i], &q, sizeof q) && q.biped_flags & p.biped_flags && osk_armo_rating(&q) > has) has = osk_armo_rating(&q);
+        if (is <= has) continue;
+        for (u32 i = 0; i < n; i++)
+            if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), piece[i], &q, sizeof q) || !(q.biped_flags & p.biped_flags)) piece[k++] = piece[i];
+        n = k;
+        if (n < OSK_DRESS_WORN && !shield_key(w->given[g])) piece[n++] = w->given[g]; /* (a shield: arm_weapon takes it up) */
+    }
+    return n;
+}
+static int is_given(const OskDressWho *w, u32 form) {
+    for (u32 g = 0; form && g < w->given_n; g++) if (w->given[g] == form) return 1;
+    return 0;
+}
+
 int osk_loot_dress(const OskDressWho *w, OskDress *o) {
-    u32 form[ROLLED], outfit = 0, taken = 0;
+    u32 form[ROLLED], outfit = 0, taken = 0, own = 0;
     u8 prio[OSK_DRESS_WORN];
     memset(o, 0, sizeof *o);
     u32 n = inv_roll_person(w->inventory, w->ref, w->level, form, ROLLED, &outfit);
@@ -145,12 +176,25 @@ int osk_loot_dress(const OskDressWho *w, OskDress *o) {
         OskRecArmo p;
         if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), form[i], &p, sizeof p) || p.biped_flags & taken) continue;
         taken |= p.biped_flags;
-        put_on(w, &p, o, prio);
+        if (left(w, form[i], o) && own < OSK_DRESS_WORN) o->wears[own++] = form[i];
     }
+    o->wears_n = better(w, o->wears, own);
+    for (u32 i = 0; i < o->wears_n; i++) {
+        OskRecArmo p;
+        if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), o->wears[i], &p, sizeof p)) continue;
+        put_on(w, &p, o, prio);
+        o->gained += is_given(w, o->wears[i]);
+    }
+    for (u32 i = 0; i < n; i++) if (osk_items_kind(form[i]) == OSK_ITEM_WEAPON && !left(w, form[i], o)) form[i] = 0;
+    for (u32 i = 0; i < n; i++) if (form[i] && shield_key(form[i]) && !left(w, form[i], o)) form[i] = 0;
+    for (u32 g = 0; g < w->given_n && n < ROLLED; g++)
+        if (w->follows || osk_items_kind(w->given[g]) != OSK_ITEM_ARMOR) form[n++] = w->given[g];
     if (!arm(w, form, n, o) && w->own_level > w->level) {
         n = inv_roll_person(w->inventory, w->ref, w->own_level, form, ROLLED, &outfit);
+        for (u32 i = 0; w->left && i < n; i++) if (osk_items_kind(form[i]) == OSK_ITEM_WEAPON && (!osk_loot_has(w->ref, form[i]) || osk_loot_laid(w->ref, form[i]))) form[i] = 0;
         arm(w, form, n, o);
     }
+    o->gained += is_given(w, o->weapon) + is_given(w, o->shield) + is_given(w, o->ammo);
     return 1;
 }
 

@@ -112,9 +112,10 @@ static inline f32 osk_horiz_elev_top(f32 dz, f32 d_near, f32 d_far) {
 }
 
 /* ---------------------------------------------------------------- per-object fade range (T-FADERANGE, world.c)
- * Skyrim (clean-room 00472d50 + 00c6b620 + 00c6ba40): far = 2048 (N - 1) - r, capped at fLODBoundRadiusMult 10 * r unless
- * the caller bypasses the cap (a Visible-When-Distant / Is-Full-LOD ref: param_3 != 0); near = fLODFadeOutPercent 0.6 *
- * far; the range setter floors near at 500 and, when it does, raises far below 1000 to 1000. The fade score is 1 before
+ * Skyrim (clean-room 00472d50 + 00c6b620 + 00c6ba40): far = 2048 (N - 1) - r, N = uGridsToLoad 5 (OSK_FADE_GRID; not the
+ * smaller square drawn here, which made mountains go out in front of the camera, their distant ones hidden), capped at
+ * fLODBoundRadiusMult 10 * r; near = fLODFadeOutPercent 0.6 * far; the range setter floors near at 500 and, when it does,
+ * raises far below 1000 to 1000. The fade score is 1 before
  * near and falls linearly to 0 at far, on the distance d / M (M = fLODFadeOutMult*, here folded into k = fade_range *
  * mult): a visible ref leaves below score 0.3 (near + 0.7 (far - near)) and an invisible one enters above 0.7
  * (near + 0.3 (far - near)). hyst in (0, 1] keeps the older single-threshold band: enter = hyst * exit. */
@@ -123,9 +124,19 @@ typedef struct OskFadeRange {
     f32 enter; /* refs out of range come back inside this distance */
 } OskFadeRange;
 
-static inline OskFadeRange osk_fade_range(f32 radius, f32 grid, int no_radius_cap, f32 k, f32 hyst) {
+/* What has a distant version (flag 0x8000 of the STAT: every mountain, cliff, iceberg and big building; or of the REFR,
+ * distant != 0) never goes out of range in Skyrim: it only fades in (00c6c980, fade type 6). Everything larger than half
+ * the grid does have one, but a few. */
+#define OSK_FADE_GRID 8192.0f
+#define OSK_FADE_NEVER 1e9f
+
+static inline OskFadeRange osk_fade_range(f32 radius, f32 grid, int distant, f32 k, f32 hyst) {
+    if (distant || radius > 0.5f * OSK_FADE_GRID) {
+        const OskFadeRange always = {OSK_FADE_NEVER, OSK_FADE_NEVER};
+        return always;
+    }
     f32 far = grid - radius;
-    if (!no_radius_cap && radius > 0.0f && far > 10.0f * radius) far = 10.0f * radius;
+    if (radius > 0.0f && far > 10.0f * radius) far = 10.0f * radius;
     f32 near = 0.6f * far;
     if (near < 500.0f) {
         near = 500.0f;

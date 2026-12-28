@@ -11,6 +11,9 @@
  * Only palettes whose fit is good enough (osk-effpal --rms / --max) are listed; every other one keeps its texture.
  * The table also lists the plants' diffuse textures (textures/landscape/{trees,plants,grass}, textures/plants): all four
  * corners = the texture's mean colour weighted by alpha and brightness, the subsurface colour of the foliage soft light.
+ * And per material of a body with soft, rim or back light (BSLightingShader 0x800, 0x1000, 0x2000: furs, a dragon's wings, ice):
+ * key = osk_edge_key(diffuse) and osk_edge_key(normal map), corner 0 = the mean colour of its subsurface map (texture slot 2),
+ * corner 1 = of its back light map (slot 7), 0 without; corners 2, 3 = 0.
  *
  * Built offline by `osk-effpal` (tools/oskc/main_effpal.cpp), which opens the BSAs read-only. */
 #ifndef OSK_EFFPAL_H
@@ -37,5 +40,7 @@ typedef struct OskEffPal {
     u16 rms, max_err;   /* of the fit, 1/65535, for tools */
 } OskEffPal;            /* 24 B */
 OSK_STATIC_ASSERT(sizeof(OskEffPal) == 24, "OskEffPal size");
+
+static inline u64 osk_edge_key(u64 texture_key) { return texture_key ? texture_key ^ 0x65646765206c6967ull : 0; }
 
 #endif

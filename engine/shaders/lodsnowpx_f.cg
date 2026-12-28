@@ -16,5 +16,5 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
 #endif
     half w = saturate(dot(n.gb, vSnowDir.yz) + vSnowDir.w); /* vSnowDir.x = 0 */
     half3 c = osk_grade(osk_add_fog(lerp(d * vLight.rgb, vSnow, w), vFog));
-    return half4(c, 1.0);
+    return half4(c, OSK_LIGHT);
 }

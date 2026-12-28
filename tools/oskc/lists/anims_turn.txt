@@ -327,6 +327,9 @@ anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/wer
 anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_getupfromfront.hkx
 anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupl.hkx
 anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupr.hkx
+anim meshes/actors/atronachflame/character assets/skeleton.hkx meshes/actors/atronachflame/animations/summon.hkx
+anim meshes/actors/atronachfrost/character assets/skeleton.hkx meshes/actors/atronachfrost/animations/summon.hkx
+anim meshes/actors/atronachstorm/character assets/skeleton.hkx meshes/actors/atronachstorm/animations/summon.hkx
 anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/aggrowarning1.hkx
 anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/aggrowarning2.hkx
 anim meshes/actors/canine/character assets wolf/skeleton.hkx meshes/actors/canine/animations/aggrowarning1.hkx

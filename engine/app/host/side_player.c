@@ -1352,6 +1352,8 @@ static u32 sp_progress(OskQuestSys *qs, u32 q) {
 }
 /* The Pale Lady is laid to rest with the sword back in its place, when the quest that comes of taking it again is wanted too */
 static int sp_spares(u32 ref) {
+    const OskQuestSys *qs = osk_quest_app_sys(); /* the Jarl has surrendered (CWAttackCity 35): one blow more and he fights on as one who was wronged */
+    if (qs && osk_quest_is_running(qs, 0x4F8BFu) && osk_quest_get_stage(qs, 0x4F8BFu) >= 35 && osk_quest_get_stage(qs, 0x4F8BFu) < 200) return 1;
     for (u32 i = 0; ref == 0xD37D5u && i < SP.nline; i++) if (SP.line[i] == 0x2AA57u) return 1;
     return 0;
 }

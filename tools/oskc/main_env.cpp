@@ -7,14 +7,17 @@
 #include "plugin_list.h"
 #include "env_convert.h"
 #include "world_bsa_list.h"
+#include "world_math.h"
+#include "util.h"
 
 #include "common/pak_writer.h"
 
 #include <osk/hash.h>
 
+#include <algorithm>
+#include <map>
 #include <cstdio>
 #include <cstring>
-#include <dirent.h>
 #include <string>
 #include <strings.h>
 #include <unordered_set>
@@ -27,6 +30,75 @@ static bool write_text(const std::string &path, const std::string &s) {
     if (!f) return false;
     std::fwrite(s.data(), 1, s.size(), f);
     return std::fclose(f) == 0;
+}
+
+// osk/env.h "Weather clouds": which weather shows which of the placed cloud banks (WTHR TNAM).
+static std::vector<u8> cloud_table(const esm::LoadOrder &lo) {
+    std::map<std::vector<u32>, u32> sets;
+    std::map<u32, u32> bases, weathers;
+    for (const auto &r : lo.records()) {
+        if (r.type != esm::tag("WTHR") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+        esm::RecordData d;
+        if (!lo.read(r, d)) continue;
+        std::vector<u32> list;
+        for (const auto &s : d.subs())
+            if (s.type == esm::tag("TNAM") && s.size >= 4) {
+                u32 raw;
+                std::memcpy(&raw, s.data, 4);
+                if (u32 b = lo.resolve(r.plugin, raw)) list.push_back(b);
+            }
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
+        auto it = sets.find(list);
+        if (it == sets.end()) {
+            if (sets.size() >= OSK_ENV_CLOUD_SETS) {
+                std::fprintf(stderr, "warning: more than %u cloud lists, WTHR %08X keeps every cloud\n", OSK_ENV_CLOUD_SETS, r.form_id);
+                continue;
+            }
+            it = sets.emplace(list, (u32)sets.size()).first;
+        }
+        weathers[r.form_id] = it->second;
+        for (u32 b : list) bases[b] |= 1u << it->second;
+    }
+    std::vector<OskEnvCloudRef> refs;
+    std::map<u32, u64> model_of;
+    for (const auto &r : lo.records()) {
+        if (r.type != esm::tag("REFR") || !r.parent_world || r.deleted() || lo.winner(r.form_id) != &r) continue;
+        esm::RecordData d;
+        if ((r.flags & esm::REC_INITIALLY_DISABLED) || !lo.read(r, d)) continue;
+        const auto *n = d.find(esm::tag("NAME")), *p = d.find(esm::tag("DATA"));
+        if (!n || n->size < 4 || !p || p->size < 24 || d.find(esm::tag("XESP"))) continue;
+        u32 raw;
+        std::memcpy(&raw, n->data, 4);
+        const u32 base = lo.resolve(r.plugin, raw);
+        const auto b = bases.find(base);
+        if (b == bases.end()) continue;
+        if (!model_of.count(base)) {
+            const esm::Record *br = lo.winner(base);
+            esm::RecordData bd;
+            std::string m = br && lo.read(*br, bd) ? bd.zstring(esm::tag("MODL")) : std::string();
+            model_of[base] = m.empty() ? 0 : osk_path_key(esm::normalize_asset_path(m, "meshes/").c_str());
+        }
+        if (!model_of[base]) continue;
+        f32 v[6], scale = 1.f;
+        std::memcpy(v, p->data, 24);
+        d.get(esm::tag("XSCL"), scale);
+        OskEnvCloudRef o{};
+        o.mesh_key = model_of[base], o.world_form_id = r.parent_world, o.base = (u32)std::distance(bases.begin(), b);
+        world::skyrim_ref_matrix(v, v + 3, scale, o.world);
+        refs.push_back(o);
+    }
+    std::stable_sort(refs.begin(), refs.end(), [](const OskEnvCloudRef &a, const OskEnvCloudRef &b) { return a.world_form_id < b.world_form_id; });
+    const OskEnvCloudHeader h = {OSK_ENV_CLOUDS_MAGIC, (u32)bases.size(), (u32)weathers.size(), (u32)refs.size()};
+    std::vector<u32> w(4);
+    std::memcpy(w.data(), &h, sizeof h);
+    for (const auto *m : {&bases, &weathers})
+        for (const auto &kv : *m) w.push_back(kv.first), w.push_back(kv.second);
+    std::vector<u8> out(w.size() * 4 + refs.size() * sizeof(OskEnvCloudRef));
+    std::memcpy(out.data(), w.data(), w.size() * 4);
+    if (!refs.empty()) std::memcpy(out.data() + w.size() * 4, refs.data(), refs.size() * sizeof(OskEnvCloudRef));
+    std::printf("clouds: %zu cloud banks in %zu lists of %zu weathers, %zu placed\n", bases.size(), sets.size(), weathers.size(), refs.size());
+    return out;
 }
 
 int main(int argc, char **argv) {
@@ -85,12 +157,14 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "error: %s\n", err.c_str());
         return 1;
     }
+    const std::vector<u8> clouds = cloud_table(lo);
     for (const auto &w : db.warnings) std::printf("warning: %s\n", w.c_str());
 
     const std::vector<u8> payload = env::serialize(db);
     PakWriter pw;
     if (!pw.open(out) ||
         !pw.add(osk_path_key(OSK_ENV_KEY_PATH), OSK_ASSET_RAW, payload.data(), payload.size(), OSK_ENV_KEY_PATH) ||
+        !pw.add(osk_path_key(OSK_ENV_CLOUDS_KEY_PATH), OSK_ASSET_RAW, clouds.data(), clouds.size(), OSK_ENV_CLOUDS_KEY_PATH) ||
         !pw.finish()) {
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
@@ -98,14 +172,10 @@ int main(int argc, char **argv) {
 
     // Which referenced textures exist in the archives (for the texture converter and as a path check).
     std::vector<std::string> listed;
-    if (DIR *dir = opendir(data_dir.c_str())) {
-        while (dirent *e = readdir(dir)) {
-            const std::string n = e->d_name;
-            if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0)
-                if (!world::bsa_list_files(data_dir + "/" + n, listed, &err))
-                    std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
-        }
-        closedir(dir);
+    for (const std::string &n : oska::list_dir(data_dir)) {
+        if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0)
+            if (!world::bsa_list_files(data_dir + "/" + n, listed, &err))
+                std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
     }
     std::unordered_set<u64> have;
     for (const auto &f : listed) have.insert(osk_path_key(f.c_str()));

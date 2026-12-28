@@ -19,7 +19,7 @@ static f32 g_res[3][OSK_MAGIC_RES_COUNT];
 static u32 g_hits[3], g_kills[3], g_first[3];
 static u32 g_sounds, g_loops, g_stops;
 static f32 g_wall = 1e9f; /* static raycast: wall distance along +Y */
-static u32 g_perks[16], g_perk_n, g_staggers[3];
+static u32 g_perks[16], g_perk_n, g_staggers[3], g_by;
 
 static int t_has_perk(void *u, u32 perk) {
     (void)u;
@@ -47,6 +47,7 @@ static void t_hit(void *u, u32 id, const OskMagicHitEvent *e) {
     (void)u;
     int i = idx_of(id);
     if (i < 0) return;
+    g_by = e->caster;
     g_hits[i]++;
     g_kills[i] += e->killed;
     g_first[i] += e->first;
@@ -87,7 +88,7 @@ static OskMagicEffect fx_value(u32 mgef, s16 av, f32 mag, f32 dur, int detriment
     e.magnitude = mag, e.duration = dur;
     return e;
 }
-static void make_flames(OskMagicSpell *s) { /* SPEL 00012FCD: FireDamageConcAimed 8/s, taper 0.3 over 0.1 s, FlamesProjectile */
+static void make_flames(OskMagicSpell *s) { /* SPEL 00012FCD: FireDamageConcAimed 8/s, taper 0.3 ^ 2 over 0.1 s, FlamesProjectile */
     memset(s, 0, sizeof *s);
     s->form_id = 0x12FCD;
     strcpy(s->name, "Flames");
@@ -96,7 +97,7 @@ static void make_flames(OskMagicSpell *s) { /* SPEL 00012FCD: FireDamageConcAime
     s->base_cost = 14.f;
     s->skill = 20;
     s->effects[0] = fx_value(0x13CA9, OSK_AVI_HEALTH, 8.f, 1.f, 1, 41);
-    s->effects[0].taper_weight = 0.3f, s->effects[0].taper_duration = 0.1f;
+    s->effects[0].taper_weight = 0.3f, s->effects[0].taper_curve = 2.f, s->effects[0].taper_duration = 0.1f;
     s->effects[1] = fx_value(0xF392F, 1, 99.f, 15.f, 0, -1);
     s->effects[1].archetype = OSK_MGEF_ARCH_DEMORALIZE, s->effects[1].skipped = 1; /* perk-gated (MGEF conditions 7) */
     s->effect_count = 2;
@@ -121,7 +122,7 @@ static void make_firebolt(OskMagicSpell *s) { /* SPEL 00012FD0: 25 fire, taper 0
     s->cast_type = OSK_CAST_FIRE_AND_FORGET, s->delivery = OSK_DELIVERY_AIMED, s->fx = OSK_MAGIC_FX_FIRE;
     s->base_cost = 41.f, s->skill = 20, s->charge_time = 0.5f;
     s->effects[0] = fx_value(0x12F03, OSK_AVI_HEALTH, 25.f, 0.f, 1, 41);
-    s->effects[0].taper_weight = 0.3f, s->effects[0].taper_duration = 1.f;
+    s->effects[0].taper_weight = 0.3f, s->effects[0].taper_curve = 2.f, s->effects[0].taper_duration = 1.f;
     s->effect_count = 1;
     s->proj.form = 0x12E84, s->proj.type = OSK_PROJ_MISSILE, s->proj.speed = 2500.f, s->proj.range = 10000.f, s->proj.radius = 10.f;
     s->proj.light.radius = 300.f;
@@ -322,9 +323,9 @@ static void test_firebolt(void) {
     CHECK(osk_magic_lights(&g_m, lights, 4) >= 1);
     run(0.3f); /* 300 u at 2500 u/s: hit within 0.12 s */
     CHECK(g_m.st.projectile_hits == 1 && g_m.st.live_projectiles == 0);
-    NEAR(g_av[1].cur[0], 75.f, 0.01f + 7.5f); /* 25 instant, then the 7.5 burn over 1 s */
+    NEAR(g_av[1].cur[0], 75.f, 0.01f + 2.5f); /* 25 instant, then the burn: 7.5 a second that falls off with its square */
     run(1.2f);
-    NEAR(g_av[1].cur[0], 100.f - 25.f - 7.5f, 0.05f);
+    NEAR(g_av[1].cur[0], 100.f - 25.f - 2.5f, 0.05f); /* (the original: 27.3) */
     CHECK(g_hits[1] >= 2 && g_first[1] == 1);
     /* not enough magicka: fizzles, nothing fired */
     setup();
@@ -1174,6 +1175,54 @@ static void test_burst(void) {
         if (own) NEAR(g_burst_at[0], 40.f, 0.5f);
     }
 }
+/* A burst reaches those beside the one it strikes, not whom that one, or another, stands before; so does each one an ice storm strikes. */
+static void test_splash(void) {
+    for (int kind = 0; kind < 4; kind++) { /* a ball, a wave, the player's bolt, somebody else's (Chain Lightning) */
+        const int cone = kind == 1;
+        OskMagicSpell s;
+        make_firebolt(&s);
+        s.effects[0].area = 15, s.effects[0].taper_weight = 0.f, s.base_cost = 5.f;
+        if (cone) s.proj.type = OSK_PROJ_CONE, s.proj.speed = 900.f, s.proj.cone_spread = 1.f, s.proj.range = 1500.f;
+        if (kind >= 2) s.proj.type = OSK_PROJ_BEAM, s.proj.range = 1500.f;
+        setup();
+        OskCombatCapsule c[2] = {{{0.f, 300.f, 0.f}, 48.f, 136.f, 1}, {{0.f, 0.f, 0.f}, 48.f, 136.f, 2}};
+        const u32 ids[2] = {0x1000, 0x2000};
+        const f32 at[4][2] = {{150.f, 300.f}, {0.f, 420.f}, {-250.f, 320.f}, {345.f, 300.f}};
+        for (int k = 0; k < 4; k++) {
+            if (cone && k == 1) continue; /* (the wave itself goes on to who stands behind) */
+            setup();
+            c[1].feet[0] = at[k][0], c[1].feet[1] = at[k][1];
+            osk_magic_set_targets(&g_m, c, ids, 2);
+            osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+            if (kind == 3) {
+                static const f32 from[3] = {0.f, 0.f, 100.f}, dir[3] = {0.f, 1.f, 0.f};
+                CHECK(osk_magic_thing_cast(&g_m, &s, 0x3000, from, dir, 0.f));
+            } else cast_right();
+            CHECK(g_hits[1] == 1);
+            CHECK(g_hits[2] == (k == 0 || k == 2));
+        }
+    }
+}
+/* A stream from a thing is the doing of whom the script blames (RemoteCast), and burns him as well. */
+static void test_blame(void) {
+    OskMagicSpell s;
+    make_firebolt(&s);
+    s.cast_type = OSK_CAST_CONCENTRATION, s.proj.type = OSK_PROJ_FLAME, s.proj.range = 500.f;
+    for (u32 who = 0; who < 2; who++) {
+        setup();
+        const OskCombatCapsule c = {{0.f, 200.f, 0.f}, 48.f, 136.f, 1};
+        const u32 id = 0x1000;
+        static const f32 from[3] = {0.f, 0.f, 100.f}, dir[3] = {0.f, 1.f, 0.f};
+        osk_magic_set_targets(&g_m, &c, &id, who);
+        osk_magic_set_player_capsule(&g_m, who ? NULL : &c);
+        run(0.05f);
+        CHECK(osk_magic_thing_cast(&g_m, &s, 0x3000, from, dir, 1.f));
+        osk_magic_thing_blame(&g_m, 0x3000, 0);
+        g_by = 77;
+        run(0.3f);
+        CHECK(g_by == (who ? 0u : 0x3000u));
+    }
+}
 /* Who is protected dies of the player's spells only, who is essential of nobody's (Vokun's fireballs killed Anska). */
 static void test_protected(void) {
     for (int kind = 0; kind < 3; kind++)
@@ -1316,6 +1365,8 @@ int main(void) {
     test_protected();
     test_runes();
     test_burst();
+    test_splash();
+    test_blame();
     test_staff_and_npc_casts();
     test_teaching();
     bench();

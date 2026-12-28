@@ -1,0 +1,3 @@
+/* effect2_fit_v on a skinned mesh (a flame atronach, a wisp): through the bones. */
+#define OSK_SKIN 1
+#include "effect2_fit_v.cg"

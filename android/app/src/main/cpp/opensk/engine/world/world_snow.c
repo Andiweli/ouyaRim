@@ -10,7 +10,7 @@
 static struct {
     const OskSnowStat *stats;
     u32 stat_count, param_count;
-    f32 ramp[OSK_SNOW_MAX_PARAMS][2]; /* ramp_scale, ramp_bias */
+    f32 ramp[OSK_SNOW_MAX_PARAMS][4]; /* ramp_scale, ramp_bias, its colour to that of snow (shader_abi.h OSK_D_SNOW_TINT), 1 = it glows */
 } N;
 
 int osk_world_snow_set(const void *payload, u32 size) {
@@ -29,6 +29,14 @@ int osk_world_snow_set(const void *payload, u32 size) {
     for (u32 i = 0; i < h->param_count; i++) {
         N.ramp[i][0] = p[i].ramp_scale;
         N.ramp[i][1] = p[i].ramp_bias;
+        static const f32 k_snow[3] = {0.445f, 0.483f, 0.525f}; /* shader_abi.h OSK_SNOW_RGB */
+        u32 c = 0;
+        for (u32 k = 0; k < 3; k++) {
+            const f32 v = p[i].color[k] / k_snow[k] * 0.5f + 0.5f; /* half of the ratio, 0..255 */
+            c = c << 8 | (u32)(v > 255.0f ? 255.0f : v);
+        }
+        N.ramp[i][2] = (f32)c;
+        N.ramp[i][3] = p[i].flags & OSK_SNOWF_GLOW ? 1.0f : 0.0f;
     }
     N.stats = st;
     N.stat_count = h->stat_count;
@@ -38,9 +46,9 @@ int osk_world_snow_set(const void *payload, u32 size) {
 
 u32 osk_world_snow_count(void) { return N.stat_count; }
 
-const f32 (*osk_world_snow_ramps(u32 *count))[2] {
+const f32 (*osk_world_snow_ramps(u32 *count))[4] {
     *count = N.param_count;
-    return (const f32 (*)[2])N.ramp;
+    return (const f32 (*)[4])N.ramp;
 }
 
 u8 osk_world_snow_lookup(u32 base_form_id) {

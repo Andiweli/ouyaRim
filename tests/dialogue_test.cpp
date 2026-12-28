@@ -505,6 +505,17 @@ int main() {
         }
         osk_dialogue_stats(&ds);
         CHECK(ds.scene_unheard == 1 && ds.scene_heard == 1);
+        // A speaker the actor pool still answers for, simulated off-screen in another cell, stays unheard: every
+        // interior starts its coordinates afresh, so it sits inside the hearing radius by arithmetic alone
+        // (C00JorrvaskrFightCrowdScene goes on once begun, and was heard in every house after one visit to Jorrvaskr).
+        loaded = true;
+        osk_dialogue_set_listener(near_pos, 0, 0x1234u); // the player is indoors now; the speaker is not
+        CHECK(osk_quest_scene_start(qs, SC) == 1);
+        for (int i = 0; i < 60 * 6; i++) { osk_quest_sys_update(qs, 1.f / 60.f, 0); osk_dialogue_update(1.f / 60.f, nullptr); }
+        CHECK(!osk_quest_scene_playing(qs, SC));
+        osk_dialogue_stats(&ds);
+        CHECK(ds.scene_unheard == 2 && ds.scene_heard == 1);
+        osk_dialogue_set_listener(near_pos, 0x3C, 0); // back out where the rest of the block expects the player
         // T-QUEST8: a scene flagged "stop quest on end" ends its quest
         CHECK(osk_quest_is_running(qs, Q_MAIN) && osk_quest_scene_start(qs, SC) == 1);
         const_cast<OskRecScen *>((const OskRecScen *)osk_rec_find(scent, SC))->flags |= 0x2;

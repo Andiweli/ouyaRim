@@ -36,6 +36,10 @@ static void test_range(void) {
                 CHECK(off + sz <= live[i].off || live[i].off + live[i].size <= off);
             live[n].node = node; live[n].off = off; live[n].size = sz;
             n++;
+        } else if (rnd() % 4 == 0) {
+            const u32 k = rnd() % n;
+            if (live[k].size > 1) live[k].size = 1 + rnd() % (live[k].size - 1);
+            gfx_range_trim(&r, live[k].node, live[k].size);
         } else {
             u32 k = rnd() % n;
             gfx_range_free(&r, live[k].node);
@@ -56,6 +60,23 @@ static void test_range(void) {
     gfx_range_free(&r, a);
     gfx_range_free(&r, a); /* double free is ignored */
     CHECK(gfx_range_validate(&r) == 0);
+
+    /* a block gives back its end: to the free block behind it, or as one of its own */
+    u32 oa, ob;
+    a = gfx_range_alloc(&r, 1000, 16, &oa);
+    const u32 b = gfx_range_alloc(&r, 5000, 16, &ob);
+    const u32 used = r.used_bytes;
+    gfx_range_trim(&r, b, 6000); /* not longer, not to nothing */
+    gfx_range_trim(&r, b, 0);
+    CHECK(r.used_bytes == used);
+    gfx_range_trim(&r, b, 4000);
+    CHECK(gfx_range_validate(&r) == 0 && r.used_bytes == used - 1000 && gfx_range_largest_free(&r) == size - ob - 4000);
+    gfx_range_trim(&r, a, 100);
+    CHECK(gfx_range_validate(&r) == 0 && r.used_bytes == used - 1900);
+    const u32 c = gfx_range_alloc(&r, 800, 16, &off);
+    CHECK(c != GFX_NONE && off > oa && off < ob); /* it fits in between */
+    gfx_range_free(&r, a), gfx_range_free(&r, b), gfx_range_free(&r, c);
+    CHECK(gfx_range_validate(&r) == 0 && r.used_bytes == 0 && gfx_range_largest_free(&r) == size);
 
     /* node-table exhaustion fails cleanly */
     static GfxRangeNode few[4];

@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
         p = c + 1;
         if (name.empty()) continue;
         if (!lo.add_file(data_dir + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-        st.load_for_plugin(data_dir + "/Strings", name, lang);
+        st.load_for_plugin(data_dir, name, lang);
     }
     lo.set_strings(&st);
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }

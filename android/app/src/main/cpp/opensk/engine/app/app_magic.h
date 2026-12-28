@@ -189,6 +189,7 @@ f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
 #define APP_MAGIC_REGEN_AVS 10
 void app_magic_npc_added(u32 ref); /* a script gave him a spell: what it does to his resistances */
 int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]);
+f32 app_magic_npc_resists(u32 ref, int av); /* what its race and its own abilities have it resist, percent (AV 40..45); 0 until they are known */
 /* The player's own abilities and magic effects on one of those AVs (stones and blessings come through OskBlessings). */
 f32 app_magic_player_regen_av(s32 skyrim_av);
 /* Player only: app_magic_av_bonus without what stones, shrines, the base diseases and vampire / werewolf abilities give:
@@ -259,6 +260,7 @@ u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
 u32 app_magic_item_strike(u32 item, const OskItemEffect *fx, u32 n, u32 target, AppMagicHitFn hit); /* the player's enchanted or poisoned weapon */
+u64 app_magic_effect_art(u32 mgef); /* what an effect shows where it strikes (hit art), 0 = nothing */
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
 u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over it, 0 = none */
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */

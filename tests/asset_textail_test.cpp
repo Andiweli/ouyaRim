@@ -176,7 +176,7 @@ int main() {
         osk_res_update();
         oskshim_sleep_us(100);
     }
-    CHECK(osk_res_stats()->tex_downgrades >= 1);
+    CHECK(osk_res_stats()->tex_downgrades + osk_res_stats()->tex_trims >= 1);
     CHECK_EQ(osk_res_draw_state(b), (u32)OSK_RES_DRAW_FULL);
     CHECK(osk_res_mesh_gpu(a) != 0); // still drawable (at its tails)
     CHECK(osk_res_stats()->type[OSK_RES_TEXTURE].resident_bytes <= c.budget[OSK_RES_TEXTURE]);

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "combat/combat.h"
 #include "game/combat_perks.h"
 #include "game/crime.h"
 #include "game/favorites.h"
@@ -72,7 +73,7 @@ static f32 shown_damage(const OskItemInfo *it) {
 static f32 shown_armor(const OskItemInfo *it) {
     if (it->armor_type > 1) return 0.f;
     const int av = it->armor_type ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR;
-    const f32 ar = it->armor_rating * (1.f + 0.004f * skill(av));
+    const f32 ar = osk_combat_armor_piece(it->armor_rating, 1.f + 0.004f * skill(av));
     return W.ctx && W.ctx->perks ? osk_cperk_armor_rating(W.ctx->perks, osk_item_base(it->form), ar) : ar * osk_perk_armor_mult(ui_has_perk_cb, NULL, av);
 }
 static double tenth(f32 v) { return floor((double)v * 10.0 + 0.5) / 10.0; }

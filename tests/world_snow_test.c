@@ -27,7 +27,7 @@ static void build(Payload *p) {
     p->h.stat_count = 3;
     p->h.stat_offset = (u32)offsetof(Payload, s);
     p->p[0] = (OskSnowParam){2.0f, -0.5f, {113, 123, 134}, 0, 0x1234u};
-    p->p[1] = (OskSnowParam){4.0f, 1.5f, {113, 123, 134}, OSK_SNOWF_TWO_PASS, 0x5678u};
+    p->p[1] = (OskSnowParam){4.0f, 1.5f, {175, 211, 0}, OSK_SNOWF_GLOW, 0x5678u};
     p->s[0] = (OskSnowStat){0x0001A000u, 0}; /* sorted by form id */
     p->s[1] = (OskSnowStat){0x0001A001u, 1};
     p->s[2] = (OskSnowStat){0x01000800u, 0};
@@ -43,8 +43,10 @@ static void table(void) {
           osk_world_snow_lookup(0x01000800u) == 1);
     CHECK(!osk_world_snow_lookup(0) && !osk_world_snow_lookup(0x00019FFFu) && !osk_world_snow_lookup(0x0001A002u) &&
           !osk_world_snow_lookup(0xFFFFFFFFu));
-    const f32 (*r)[2] = osk_world_snow_ramps(&n);
+    const f32 (*r)[4] = osk_world_snow_ramps(&n);
     CHECK(n == 2 && r[0][0] == 2.0f && r[0][1] == -0.5f && r[1][0] == 4.0f && r[1][1] == 1.5f);
+    CHECK(r[0][2] == (f32)(127u << 16 | 127u << 8 | 128u) && r[0][3] == 0.0f); /* the colour of snow itself: half of 1 */
+    CHECK(r[1][2] == (f32)(197u << 16 | 218u << 8) && r[1][3] == 1.0f);
     /* invalid tables are refused and leave no snow */
     Payload bad = p;
     bad.s[1].base_form_id = 0x0001A000u; /* not strictly ascending */

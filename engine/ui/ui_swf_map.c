@@ -158,8 +158,8 @@ static void pins(void) {
     for (u32 i = 0; i < nm; i++) {
         const OskMapMarker *at = &m[i].at;
         if (local && (W.ctx->interior_cell || at->world != W.ctx->world_form || !in_area(at->pos))) continue;
-        /* flag bit 0: on the map from the start, as a place only heard of */
-        if (!m[i].discovered && !(at->flags & 1u) && !ui_map_all()) continue;
+        if (!m[i].discovered && !m[i].heard && !ui_map_all()) continue;
+        if (osk_ui_map_off(&m[i])) continue;
         if ((p = add_pin(data, at->pos, at->type, m[i].discovered))) p->place = (s32)i;
     }
     const OskUiLocalMap *l = W.ctx->local;

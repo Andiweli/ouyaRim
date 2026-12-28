@@ -72,9 +72,15 @@ static struct {
     char root[200];
     OskUiSwfHost host;
     int ready;
-    u8 missing[OSK_ARRAY_COUNT(k_menus)];
+    u8 missing[OSK_ARRAY_COUNT(k_menus)]; /* no such file */
+    /* It is there and would not come in: the card is away for a moment after a sleep, memory is short. Tried again for a while,
+     * then the built-in menu until it is closed; the next time from the beginning. (One such moment used to leave plain text for
+     * the rest of the session: "after an hour or two map and inventory are just a bunch of text".) */
+    u8 failed[OSK_ARRAY_COUNT(k_menus)], plain[OSK_ARRAY_COUNT(k_menus)];
+    f32 wait[OSK_ARRAY_COUNT(k_menus)];
     int overlay; /* OSK_UI_TALK while a conversation's movie is wanted */
 } L;
+#define TRIES 12u /* a quarter of a second apart */
 /* Two movies can be up: a message box over a menu. M and ui_swf are the one being run. */
 static Movie s_movie[2] = {{.cur = -1}, {.cur = -1}};
 static SwfUi s_other;
@@ -91,7 +97,7 @@ static void turn_to(int i) {
 static int menu_of(OskUiScreen s) {
     if (!L.ready) return -1;
     for (int i = 0; i < (int)OSK_ARRAY_COUNT(k_menus); i++)
-        if (k_menus[i].screen == s && !L.missing[i]) return i;
+        if (k_menus[i].screen == s && !L.missing[i] && !L.plain[i]) return i;
     return -1;
 }
 
@@ -102,15 +108,18 @@ void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
     osk_ui_titles_prewarm();
 }
 
-/* A movie packed (osk/oswz.h) or as it is. NULL = no good. */
+/* A movie packed (osk/oswz.h) or as it is. 1 = open, 0 = there is none, -1 = there may be one, it cannot be opened just now. */
 static int movie_open(OskFile *f, const char *dir, const char *name) {
     static const char *const k_ext[] = {"oswz", "oswf"};
     char path[300];
+    int none = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_ext); i++) {
         snprintf(path, sizeof path, "%s%s.%s", dir, name, k_ext[i]);
-        if (osk_file_open(f, path) == OSK_OK) return 1;
+        const OskResult r = osk_file_open(f, path);
+        if (r == OSK_OK) return 1;
+        if (r != OSK_ERR_NOT_FOUND) none = -1;
     }
-    return 0;
+    return none;
 }
 static u8 *movie_read(OskFile *f, u32 max, u32 *size, u32 *fetched) {
     const s64 len = osk_file_size(f);
@@ -177,12 +186,32 @@ static SwfVal request(void *user, SwfPlayer *p, const char *name, int argc, cons
     return swf_undef();
 }
 
+/* 1 = it is tried again in a moment, 0 = the built-in menu this time. */
+static int came_not(int m, const char *why) {
+    if (L.host.room) L.host.room();
+    if (L.failed[m]++ < TRIES) {
+        if (L.failed[m] == 1) OSK_LOGW("menu: %s: %s, trying again", k_menus[m].file, why);
+        L.wait[m] = 0.25f;
+        return 1;
+    }
+    OSK_LOGW("menu: %s: %s, built-in menu until it is closed", k_menus[m].file, why);
+    L.failed[m] = 0, L.wait[m] = 0.f, L.plain[m] = 1;
+    return 0;
+}
+
+/* 0 = it comes in, 1 = not yet, -1 = the built-in menu */
 static int start(int m) {
-    if (!movie_open(&M.f, L.root, k_menus[m].file) && !movie_open(&M.f, "ux0:data/opensk/", k_menus[m].file)) {
+    int r = movie_open(&M.f, L.root, k_menus[m].file);
+    if (r <= 0) {
+        const int there = movie_open(&M.f, "ux0:data/opensk/", k_menus[m].file);
+        r = there ? there : r;
+    }
+    if (!r) {
         OSK_LOGI("menu: no %s.oswf, built-in menu", k_menus[m].file);
         L.missing[m] = 1;
         return -1;
     }
+    if (r < 0) return came_not(m, "the file cannot be opened") ? 1 : -1;
     M.cur = m;
     M.reading = 1;
     M.t0 = osk_time_us();
@@ -239,7 +268,7 @@ int ui_swf_side_open(SwfSide *s, const char *name, SwfExt ext) {
     OskFile f;
     u32 size, fetched;
     memset(s, 0, sizeof *s);
-    if (!L.host.image || !movie_open(&f, L.root, name)) return 0;
+    if (!L.host.image || movie_open(&f, L.root, name) <= 0) return 0;
     s->pak = movie_read(&f, 4u << 20, &size, &fetched);
     osk_file_close(&f);
     if (s->pak && pictures(&s->pak, size, s->img, &s->nimg)) s->p = swf_open(s->pak, size, ext, NULL);
@@ -284,16 +313,21 @@ int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiCon
     memset(out, 0, sizeof *out);
     int m = menu_of(s);
     if (m != M.cur && M.cur >= 0) close_movie();
-    if (m < 0 || (M.cur < 0 && start(m) != 0)) return 0;
-    W.ctx = c;
-    W.in = in;
-    int r = load();
-    if (r < 0) {
-        OSK_LOGW("menu: %s.oswf cannot be used, built-in menu", k_menus[m].file);
-        L.missing[m] = 1;
-        close_movie();
-        return 0;
-    }
+    if (m < 0) return 0;
+    int r = 0;
+    if (L.wait[m] > 0.f) L.wait[m] -= dt;
+    else if (M.cur < 0) r = start(m);
+    if (r < 0) return 0;
+    if (M.cur >= 0) {
+        W.ctx = c;
+        W.in = in;
+        r = load();
+        if (r < 0) {
+            close_movie();
+            if (!came_not(m, "no memory for it, or the file cannot be read")) return 0;
+            r = 0;
+        } else if (r) L.failed[m] = 0;
+    } else r = 0;
     if (r == 0) {
         if (pressed & OSK_BTN_CIRCLE) out->done = 1, out->to = OSK_UI_NONE;
         return 1;
@@ -322,6 +356,8 @@ static OskUiScreen on_screen(void) {
     return s == OSK_UI_NONE ? (OskUiScreen)L.overlay : s;
 }
 void osk_ui_swf_tick(void) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menus); i++) /* closed: the next time from the beginning */
+        if ((L.plain[i] || L.failed[i]) && k_menus[i].screen != on_screen() && (s_box_gone || s_movie[1].cur < 0)) L.plain[i] = L.failed[i] = 0, L.wait[i] = 0.f;
     if (M.cur >= 0 && on_screen() != k_menus[M.cur].screen) close_movie();
     if (s_movie[1].cur < 0 || !s_box_gone) return;
     turn_to(1);

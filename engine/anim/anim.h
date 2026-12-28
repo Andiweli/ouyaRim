@@ -34,6 +34,8 @@ typedef struct OskAnimSkeleton {
     u64 key;        /* pak key of the OSKS */
     u32 bone_count;
     u32 bone_stride;
+    const OskSkelLag *lag; /* what trails behind (osk_anim_lag) */
+    u32 lag_count;
 } OskAnimSkeleton;
 
 typedef struct OskAnimClip {
@@ -54,6 +56,9 @@ typedef struct OskAnimPose {
     f32 tx[OSK_ANIM_POSE_CAP], ty[OSK_ANIM_POSE_CAP], tz[OSK_ANIM_POSE_CAP];
     f32 s[OSK_ANIM_POSE_CAP];
 } OskAnimPose;
+
+#define OSK_ANIM_LAGS 32
+typedef struct OskAnimLagState { f32 pos[3], q[4]; } OskAnimLagState; /* where a trailing bone is, in the world */
 
 /* 3x4 row-major affine acting on column vectors: [r00 r01 r02 tx | r10 r11 r12 ty | r20 r21 r22 tz]. */
 typedef f32 OskAnimMat34[12];
@@ -98,6 +103,9 @@ void osk_anim_blend(OskAnimPose *out, const OskAnimPose *a, const OskAnimPose *b
 
 /* Model-space bone matrices (parents before children, as stored). out[bone_count]. */
 void osk_anim_model_matrices(const OskAnimSkeleton *s, const OskAnimPose *pose, OskAnimMat34 *out);
+/* The bones that trail (skeleton->lag), after everything else has moved the others: `world` places the model (one scale), st
+ * [lag_count] keeps where they are from call to call, dt seconds since the last one (<= 0: they start where they rest). */
+void osk_anim_lag(const OskAnimSkeleton *s, OskAnimLagState *st, const f32 world[12], f32 dt, OskAnimMat34 *model);
 
 /* Skinning palette: out[i] = model[palette_bone[i]] * inv_bind[i] (inv_bind from the mesh's skin data). */
 void osk_anim_skin_matrices(const OskAnimMat34 *model, const u16 *palette_bone, const OskAnimMat34 *inv_bind,

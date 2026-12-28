@@ -28,7 +28,8 @@ const OskPropSeq *osk_prop_anim_find(const OskPropAnimHeader *h, const char *nam
 const char *osk_prop_anim_name(const OskPropAnimHeader *h, u32 name);
 const OskPropTrack *osk_prop_anim_tracks(const OskPropAnimHeader *h, const OskPropSeq *s);
 const OskPropTextKey *osk_prop_anim_text(const OskPropAnimHeader *h, const OskPropSeq *s);
-/* A track's transform at time t (clamped), in the model's space. Returns 1 when it is not the identity. */
+/* A track's transform at time t (clamped), in the model's space. Returns 1 when it is not the identity, -1 (m is
+ * nothing) when it is not to be seen then. */
 int osk_prop_anim_sample(const OskPropAnimHeader *h, const OskPropTrack *t, f32 time, f32 m[12]);
 /* The doors.osk row of a base ('DRAN': keys every model with an "Open" sequence has today) as an OSPA payload with the
  * sequences "open" and "close". key: OSK_DOOR_KEYS x 7 f32 per part. Returns the size; 0 = no parts (set pieces). With

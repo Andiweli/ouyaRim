@@ -83,11 +83,12 @@ int osk_q_is_equipped(OskQuestSys *qs, u32 actor, u32 item) {
     if (!actor || !item) return 0;
     if (osk_quest_equipped_shout(qs, actor) == item) return 1;
     if (osk_q_is_objref(qs, item)) item = osk_q_ref_base(qs, item);
+    const u32 *k = osk_q_kv(qs, KV_EQUIP, actor, item, 0);
+    if (k && actor != OSK_PLAYER_REF) return *k != 0; /* (scripts have the last word on anybody else) */
     if (qs->itf.equipped) {
         int e = qs->itf.equipped(qs->itf.user, actor, item);
         if (e >= 0) return e;
     }
-    const u32 *k = osk_q_kv(qs, KV_EQUIP, actor, item, 0);
     return k && *k;
 }
 

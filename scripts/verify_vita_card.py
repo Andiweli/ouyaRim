@@ -3,8 +3,8 @@
 
     scripts/verify_vita_card.py /Volumes/<vita>/data/opensk_full ~/OpenSK-Vita-data-full5 [NAME.osk ...]
 
-The card side is read past the Mac's file cache (F_NOCACHE): right after a copy a plain `cmp` would be answered from memory
-and say nothing about the card. Prints every file that differs, is missing or cannot be read (with the first bad offset).
+The card side is read past the computer's file cache (macOS F_NOCACHE, elsewhere the cached pages dropped first): right
+after a copy a plain `cmp` would be answered from memory and say nothing about the card. Prints every file that differs, is missing or cannot be read (with the first bad offset).
 Exit status: 0 all good, 1 otherwise. Needed because 2026-12-10 a pak copied over USB had the right size and an index the
 Vita could not read ("TOC read failed").
 """
@@ -13,8 +13,32 @@ import os
 import sys
 import time
 
-F_NOCACHE = getattr(fcntl, "F_NOCACHE", 48)
+F_NOCACHE = getattr(fcntl, "F_NOCACHE", 48) if sys.platform == "darwin" else None
 CHUNK = 4 << 20
+
+
+def uncached(fd):
+    """Ask for this file to be read from the device, not from memory. F_NOCACHE is a Mac command: on Linux the cached
+    pages are dropped instead, which empties them once they are clean, and _copy writes each file with fsync."""
+    try:
+        if F_NOCACHE is not None:
+            fcntl.fcntl(fd, F_NOCACHE, 1)
+        elif hasattr(os, "posix_fadvise"):
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    except OSError:
+        pass
+
+
+def pread_exact(fd, n, off):
+    """The n bytes at off, or what is left of the file. A read of a card can come back short without the file ending, and
+    comparing a short read against a full one reports a difference that is not there."""
+    out = b""
+    while len(out) < n:
+        part = os.pread(fd, n - len(out), off + len(out))
+        if not part:
+            break
+        out += part
+    return out
 
 
 def compare(card, src):
@@ -25,18 +49,18 @@ def compare(card, src):
         return f"cannot open: {e.strerror}"
     b = os.open(src, os.O_RDONLY)
     try:
-        fcntl.fcntl(a, F_NOCACHE, 1)
-        fcntl.fcntl(b, F_NOCACHE, 1)
+        uncached(a)
+        uncached(b)
         size, want = os.fstat(a).st_size, os.fstat(b).st_size
         if size != want:
             return f"size {size}, should be {want}"
         off = 0
         while off < size:
             try:
-                x = os.pread(a, CHUNK, off)
+                x = pread_exact(a, CHUNK, off)
             except OSError as e:
                 return f"READ ERROR near byte {off}: {e.strerror}"
-            y = os.pread(b, CHUNK, off)
+            y = pread_exact(b, CHUNK, off)
             if x != y:
                 n = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), min(len(x), len(y)))
                 return f"differs at byte {off + n}"

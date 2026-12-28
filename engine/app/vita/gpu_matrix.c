@@ -425,7 +425,7 @@ static void apply_variant_gfx(const Variant *v) {
     }
     { /* T-SNOW: the run's switch (snow.txt) is the default; snow_off draws every ref as without snow.osk */
         u32 nr = 0;
-        const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
+        const f32 (*ramps)[4] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(strcmp(v->name, "snow_off") != 0 ? ramps : NULL, nr);
     }
     { /* T-PARTICLES: the run's switch (particles.txt) is the default; particles_off turns the systems off */
@@ -506,7 +506,7 @@ static void finish(void) {
     osk_app_set_sun_scale(0.f);
     {
         u32 nr = 0;
-        const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
+        const f32 (*ramps)[4] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(ramps, nr); /* T-SNOW */
     }
     osk_gfx_talpha_defaults();

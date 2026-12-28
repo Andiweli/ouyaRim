@@ -42,7 +42,9 @@ enum { /* RefState.flags */
     RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */,
     RS_LOCK_BROKEN = 1u << 16 /* its lock was forced (IsLockBroken) */,
     RS_LOADED = 1u << 17 /* its scripts were told that it loaded, and not yet that it is gone (unload_step) */,
-    RS_UNLOADED = 1u << 18 /* they were told that it is gone: they hear it when it loads again */
+    RS_UNLOADED = 1u << 18 /* they were told that it is gone, or began while it was away: they hear it when it loads */,
+    RS_LOADED_SAVE = 1u << 19 /* RS_LOADED comes from the saved game: they hear it once more here */,
+    RS_LOADED_OFF = 1u << 20 /* RS_LOADED, but it was disabled: OnLoad is still to come, when it is enabled */
 };
 
 #define OSK_Q_NEAR_USE 384
@@ -107,7 +109,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_SHADERAT /* (ref, EFSH) = f32 fx_clock second it began: a loaded one goes on where it was */,
        KV_VISUAL /* (ref, RFCT) = f32 fx_clock second it ends, < 0 until stopped (VisualEffect.Play) */,
        KV_VISUALTO /* (ref, RFCT) = whom it is turned to */,
-       KV_ABILITY /* (MGEF, n) = the actor an ability or disease keeps the effect's scripts n running on (osk_q_fx_object) */ };
+       KV_ABILITY /* (MGEF, n) = the actor an ability or disease keeps the effect's scripts n running on (osk_q_fx_object) */,
+       KV_ASHES /* (pile, 0) = whom it is what is left of (Actor.AttachAshPile) */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
@@ -167,6 +170,7 @@ typedef struct SceneRun {
 #define OSK_Q_XACT 256 /* T-QUEST7: pending activate-parent activations */
 #define OSK_Q_FX_OVER 16
 typedef struct OskQFxOver { OskScriptValue obj; u32 target, caster; } OskQFxOver;
+#define OSK_Q_ABILITIES 160 /* effects of abilities whose scripts run at once (one or two on a creature, the player's) */
 #define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
 #define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
@@ -219,6 +223,8 @@ typedef struct AiActor {
     u32 fly_perch;
     u32 fly_world;             /* on its way to another worldspace (fly_away_step): the one it still flies in; 0 none */
     f32 fly_to[3];             /* where it comes down on the ground (Actor.SetAllowFlying(false)) */
+    f32 fly_way[3];            /* where its package had it fly before (fly_led) */
+    u8 fly_led;
     u8 fly, fly_stepped;       /* fly_stepped: fly_step moved it this update */
     u8 with;                   /* a Shout leaf + 1 it does while it flies the current one (Simultaneous); 0 none, or done */
     /* Swept trigger-volume tracking: last checked position and space so fast movement never tunnels thin triggers. */
@@ -479,6 +485,9 @@ struct OskQuestSys {
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
     struct { u32 target, mgef, caster; f32 until; u8 scripted; f32 duration, magnitude; } fx_recent[OSK_Q_FX_RECENT]; /* T-QUEST7: caster, scripted */
+    struct { u32 mgef, actor; u16 n; } abil[OSK_Q_ABILITIES]; /* the KV_ABILITY entries, as ability_list found them */
+    u32 nabil;
+    u8 abil_known;           /* 0: look again (one came or went, a save was loaded) */
     u32 nfx_scripted;        /* T-QUEST7: fx_recent slots whose effect's ActiveMagicEffect scripts started */
     OskQFxOver fx_over[OSK_Q_FX_OVER]; /* the last that ended (their OnEffectFinish may still ask whom they were on) */
     u32 nfx_over;
@@ -587,6 +596,7 @@ struct OskQuestSys {
     u32 player_seat; f32 player_seat_pos[3]; /* furniture the player uses, where they were then (T-QUEST8) */
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
+    u32 player_foe;         /* osk_quest_player_fights */
     u8 player_ai_driven, race_menu_open, camera, game_fights; /* (osk_quest_game_fights) */
     u32 fights_real;         /* saved: who has KV_COMBAT = the player noticed him or was sent by a script (osk_q_ai_after_load) */
     u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_ontrigger, n_onanimationevent;
@@ -664,6 +674,8 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 u32 osk_q_unique_ref(const OskQuestSys *qs, u32 npc); /* placed reference of a unique actor base (LCTN LCUN/ACUN), 0 none */
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
+int osk_q_ref_off(OskQuestSys *qs, u32 ref); /* a loaded one was disabled: OnUnload */
+int osk_q_ref_load(OskQuestSys *qs, u32 ref); /* its scripts begin, or hear that it loaded, unless they have been told; 1: something was sent */
 void osk_q_ref_told(OskQuestSys *qs, u32 ref, int loaded); /* its scripts have the load events (1) or those of its going (0) */
 int osk_q_ref_has_3d(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
@@ -671,6 +683,7 @@ void osk_q_scripts_anew(OskQuestSys *qs, u32 ref);
 void osk_q_visual(OskQuestSys *qs, u32 rfct, u32 ref, u32 target, f32 seconds); /* VisualEffect.Play (< 0 until stopped), 0 Stop */
 void osk_q_faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank); /* -1: out of it */
 void osk_q_player_enemy(OskQuestSys *qs, u32 faction, int on);         /* Faction.SetPlayerEnemy */
+void osk_q_ashes_gone(OskQuestSys *qs, u32 actor); /* he lives again */
 void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b); /* frees the slot (and a version 1 slot of the key) */
 /* T-QUEST3 form lists ('FLST' table + FormList.AddForm): `form` (or a reference's base) is in `list`, nested lists
  * followed (4 levels). osk_q_flst_entries: the static entries (NULL when `list` is no FLST). */
@@ -707,7 +720,7 @@ int osk_q_speech_state(const OskQuestSys *qs, u32 actor, u32 bit); /* 1 bribed, 
 f32 osk_q_graph_variable(OskQuestSys *qs, u32 ref, const char *name, int kind); /* behaviour graph variable: 0 float, 1 int, 2 bool */
 u32 osk_q_scripts_base(const OskQuestSys *qs, u32 ref);                    /* whose scripts run on it: its base's, or the template's */
 void osk_q_actor_ability(OskQuestSys *qs, u32 actor, u32 spell, int on);   /* AddSpell / RemoveSpell of an ability or disease: its effects' scripts */
-void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef);              /* OnEffectStart of an effect it always has */
+void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef);              /* an effect it always has: its scripts, unless they run already */
 int osk_q_same_side(OskQuestSys *qs, u32 a, u32 b);                        /* one fights for the other, or both for a third */
 int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b);                        /* Actor.IsHostileToActor */
 int osk_q_effect_on(OskQuestSys *qs, u32 ref, u32 mgef, u32 keyword);       /* the game's active effects, else the module's log */
@@ -870,6 +883,7 @@ int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);
+u32 osk_q_fights(OskQuestSys *qs, u32 ref); /* whom, 0 nobody (nor when either is dead) */
 void osk_q_ai_player_left(OskQuestSys *qs, u32 world, u32 cell); /* the player has gone from there: those who go with him as well */
 void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis); /* ObjectReference.Disable / Enable */
 void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on); /* Actor.SetRestrained / EnableAI(false) */

@@ -96,7 +96,7 @@ int main() {
     const OskMeshHeader *h = (const OskMeshHeader *)m.data();
     const OskSubmesh *sm = (const OskSubmesh *)(m.data() + h->submesh_offset);
     const OskMeshLodRange *lr = osk_meshlod_ranges(osk_meshlod_table(h, (u32)m.size()));
-    OskMeshRuns *r = osk_mesh_runs_build(m.data(), (u32)m.size());
+    OskMeshRuns *r = osk_mesh_runs_build(m.data(), (u32)m.size(), nullptr);
     CHECK(r != nullptr);
     if (!r) return 1;
     CHECK(r->levels == 3 && r->submeshes == 3);
@@ -160,7 +160,7 @@ int main() {
         OskMeshHeader *th = (OskMeshHeader *)t.data();
         ((OskMaterial *)(t.data() + th->material_offset))[0].flags = OSK_MAT_TREE_ANIM;
         th->pos_scale[1] = 0.f;
-        OskMeshRuns *w = osk_mesh_runs_build(t.data(), (u32)t.size());
+        OskMeshRuns *w = osk_mesh_runs_build(t.data(), (u32)t.size(), nullptr);
         CHECK(w && w->bytes == r->bytes);
         const OskMeshRun *a0 = run, *b0 = w ? osk_mesh_runs_run(w) : run;
         for (u32 i = first[0]; w && i < first[1]; i++)
@@ -242,8 +242,8 @@ int main() {
     std::printf("mesh_runs_test: %.0f%% of the triangles left out, %d failures\n", 100. * skipped / asked, g_failures);
     std::vector<u8> bad = before; // an index outside its vertices: no runs
     ((u16 *)(bad.data() + h->index_offset))[5] = 0xFFFF;
-    CHECK(!osk_mesh_runs_build(bad.data(), (u32)bad.size()));
-    CHECK(!osk_mesh_runs_build(bad.data(), 64));
+    CHECK(!osk_mesh_runs_build(bad.data(), (u32)bad.size(), nullptr));
+    CHECK(!osk_mesh_runs_build(bad.data(), 64, nullptr));
     std::free(r);
     return g_failures != 0;
 }

@@ -155,6 +155,38 @@ static void gap() { /* two pieces of a mesh, one cell of 100 units between them:
     osk_nav_shutdown();
 }
 
+/* a wall with a gap at its end and a locked door in the gap: only who may pass gets a way, and no way kept from him is given
+ * to somebody else */
+static int may_pass(void *, u32 who, u32 door) { return who == 7 && door == 0xD00; }
+static void locked_doors() {
+    OskNavConfig cfg;
+    osk_nav_default_config(&cfg);
+    CHECK(osk_nav_init(&cfg) == OSK_OK);
+    std::vector<u8> pl = build_grid(10, 10, wall_x5);
+    CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+    static f32 pts[OSK_NAV_MAX_PATH][3];
+    const f32 a[3] = {150, 450, 0}, b[3] = {850, 450, 0};
+    const auto way = [&](u32 who, int firm) {
+        const u32 tk = osk_nav_request(a, b);
+        u32 n = 0;
+        int r = 0;
+        osk_nav_ticket_who(tk, who, firm);
+        for (int f = 0; f < 1000 && (r = osk_nav_poll(tk, pts, OSK_NAV_MAX_PATH, &n)) == 0; f++) osk_nav_update(nullptr);
+        return r;
+    };
+    OskNavBar bar = {{550, 780}, {550, 1020}, 0, 0xD00};
+    osk_nav_set_bars(&bar, 1, may_pass, nullptr);
+    CHECK(way(7, 1) == 1);
+    CHECK(way(8, 1) == -2);
+    CHECK(way(8, 0) == 1); /* (somebody a quest sends gets there all the same) */
+    bar.z = 600.f; /* a door two storeys up */
+    osk_nav_set_bars(&bar, 1, may_pass, nullptr);
+    CHECK(way(8, 1) == 1);
+    osk_nav_set_bars(nullptr, 0, nullptr, nullptr);
+    CHECK(way(8, 1) == 1);
+    osk_nav_shutdown();
+}
+
 static void synthetic() {
     OskNavConfig cfg;
     osk_nav_default_config(&cfg);
@@ -543,6 +575,7 @@ static void real_data() {
 }
 
 int main() {
+    locked_doors();
     synthetic();
     gap();
     const char *env = std::getenv("OSK_DATA");

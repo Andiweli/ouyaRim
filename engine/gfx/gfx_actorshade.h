@@ -76,6 +76,12 @@ static inline void osk_actorshade_tint_uniform(f32 out[4], const u8 actor_tint[4
     }
 }
 
+/* The same bytes for a piece that fades (gfx_submit.c, what metals mirror): uTint = as much of it as is there, 0 to 1. */
+static inline void osk_actorshade_fade(u8 actor_tint[4], u32 full) {
+    actor_tint[0] = actor_tint[1] = actor_tint[2] = (u8)full;
+    actor_tint[3] = full < 255u ? 1u : 0u; /* (a scale, not a strength: with 255 here the wheel of Half Moon Mill was white from 2700 to 3000 units) */
+}
+
 /* Does a HAIR material carry v1.6 tint bytes? (older paks: 0,0,0 -> keep the vertex-colour multiply program) */
 static inline int osk_actorshade_hair_tinted(const OskMaterial *m) {
     return m->shader_class == OSK_SHADER_HAIR && (m->effect_lighting | m->sky_object | m->sky_layer) != 0;

@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
         std::string name = plugins.substr(p, c - p);
         p = c + 1;
         if (!lo.add_file(data + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-        st.load_for_plugin(data + "/Strings", name, lang);
+        st.load_for_plugin(data, name, lang);
     }
     lo.set_strings(&st);
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }

@@ -363,6 +363,16 @@ static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f3
 }
 
 /* An Effect_Lighting effect's set: the lights that do not cast shadows (OskFrameView.light_set_shadow). */
+/* The smallest reach of a set's lamps. */
+static inline f32 osk_lset_reach(const OskLightSets *s, OskLsetKey key) {
+    f32 r = 1e9f;
+    for (u32 i = 0; i < OSK_LSET_SLOTS; i++) {
+        const u32 b = (u32)(key >> (i * 8u)) & 0xFFu;
+        if (b & OSK_LSET_WMAX && s->r[b >> OSK_LSET_WSHIFT] < r) r = s->r[b >> OSK_LSET_WSHIFT];
+    }
+    return r;
+}
+
 static inline OskLsetKey osk_lset_pick_fx(const OskLightSets *s, const f32 c[3], f32 r) {
     return osk_lset_lights(osk_lset_pick_masked(s, osk_lset_hits(s, c, r) & ~s->shadow, c, r, 0, NULL));
 }

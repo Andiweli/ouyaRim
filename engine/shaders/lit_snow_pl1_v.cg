@@ -1,3 +1,4 @@
 /* T-SNOW: lit_pl1_v with projected snow. */
 #define OSK_SNOW 1
+#define OSK_NO_SLOPE_BIAS 1 /* psp2cgc breaks down over it (D0409), as over lit_pl4_v */
 #include "lit_pl1_v.cg"

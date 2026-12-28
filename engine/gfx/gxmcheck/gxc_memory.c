@@ -60,7 +60,7 @@ static GxcAlloc *rec_get(u8 *p, u32 size, u32 block) {
     GxcAlloc *a = &s_rec[i];
     memset(a, 0, sizeof *a);
     a->ptr = p;
-    a->size = size;
+    a->size = a->made = size;
     a->gen = ++s_gen;
     a->live = 1;
     a->block = (u8)block;
@@ -398,6 +398,15 @@ void gxc_note_free(void *p) {
     bit_clear(b, u);
 }
 
+void gxc_note_trim(void *p, u32 size) {
+    GxcBlock *b = gxc_block_of(p);
+    GxcAlloc *a = b && b->pieces ? gxc_find_alloc(p) : NULL;
+    if (!a || a->ptr != p) return;
+    if (!gxc_scene_reached(gxc_scene_done(), a->last_scene)) in_use(a, "gives back", "the end of a piece of memory");
+    b->used -= a->size - size;
+    a->size = size;
+}
+
 GxcAlloc *gxc_find_alloc(const void *p) {
     GxcBlock *b = gxc_block_of(p);
     if (!b || !b->mapped || b->usse) return NULL;
@@ -418,7 +427,7 @@ void gxc_payload_parse(GxcAlloc *a) {
     if (magic == OSK_MESH_MAGIC) a->payload = GXC_PAYLOAD_MESH, head = sizeof(OskMeshHeader);
     else if (magic == OSK_TERRAIN_MAGIC) a->payload = GXC_PAYLOAD_TERRAIN, head = sizeof(OskTerrainHeader);
     else if (magic == OSK_TEXTURE_MAGIC) a->payload = GXC_PAYLOAD_TEXTURE, head = sizeof(OskTextureHeader);
-    if (head) a->id = gxc_hash(a->ptr, head) ^ a->size;
+    if (head) a->id = gxc_hash(a->ptr, head) ^ a->made;
 }
 
 /* ---- memory for one frame ------------------------------------------------------------------------------------------------ */

@@ -54,7 +54,7 @@ typedef struct Node {
     u8 closed;
 } Node;
 
-enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED };
+enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED, TK_BARRED };
 
 #define SHUT_DOORS 8
 #define OSK_NAV_MAX_GATES 64
@@ -62,6 +62,8 @@ enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED };
 typedef struct Ticket {
     u8 state;
     u8 snapped, hunt, uncut; /* uncut: no way was found round the cuts */
+    u8 firm;                 /* (osk_nav_ticket_who) */
+    u32 who;                 /* 0: every door lets him through */
     u16 gen;
     f32 from[3], to[3];
     u32 n;
@@ -108,6 +110,11 @@ static struct {
     OskNavGate gate[OSK_NAV_MAX_GATES];
     u32 gate_n;
     int gated;
+    OskNavBar bar[OSK_NAV_MAX_BARS];
+    u32 bar_n;
+    u64 search_bars;            /* a bit for each the running search keeps out of */
+    OskNavPassFn passes;
+    void *passes_user;
     OskNavCut cut[OSK_NAV_MAX_CUTS];
     u32 cut_n, search_cuts;     /* search_cuts: a bit for each the running search keeps out of */
     /* multi-cell door-link teleport graph stitching table */
@@ -531,6 +538,18 @@ static int shut_crossed(const f32 p[3], const f32 q[3]) {
     }
     return 0;
 }
+/* ... or through a locked one that is not for him? */
+static int bar_crossed(const f32 p[3], const f32 q[3]) {
+    for (u32 i = 0; i < N.bar_n; i++)
+        if (N.search_bars >> i & 1u && fabsf(0.5f * (p[2] + q[2]) - N.bar[i].z) < 130.f && line_crossed(N.bar[i].a, N.bar[i].b, p, q)) return 1;
+    return 0;
+}
+static u64 bars_for(u32 who) {
+    u64 m = 0;
+    for (u32 i = 0; who && N.passes && i < N.bar_n; i++)
+        if (!N.passes(N.passes_user, who, N.bar[i].door)) m |= 1ull << i;
+    return m;
+}
 static f32 dist3(const f32 *a, const f32 *b) {
     f32 dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
     return sqrtf(dx * dx + dy * dy + dz * dz);
@@ -588,6 +607,7 @@ static int search_step(u32 budget, u32 *used) {
             f32 by[3];
             if (N.search_cuts && ((cut_crossed(cpos, mid) && !cut_corner(cpos, mid, by)) ||
                                   (nb == N.goal_id && cut_crossed(mid, N.goal_pos) && !cut_corner(mid, N.goal_pos, by)))) continue;
+            if (N.search_bars && (bar_crossed(cpos, mid) || (nb == N.goal_id && bar_crossed(mid, N.goal_pos)))) continue;
             if (N.search_hunt && (shut_crossed(cpos, mid) || (nb == N.goal_id && shut_crossed(mid, N.goal_pos)))) continue;
             f32 g = cg + dist3(cpos, mid) * cost_factor(cid);
             s32 ni = node_find(nb, 1);
@@ -795,7 +815,7 @@ static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n, int a
     while (i < n) {
         u32 far = i;
         for (u32 j = n - 1; j > i; j--)
-            if (seg_on_mesh(cur_tri, cur, pts[j], allow_water) && !(N.obst_n && seg_obst(cur, pts[j])) && !(N.search_hunt && shut_crossed(cur, pts[j])) && !(N.search_cuts && cut_crossed(cur, pts[j]))) { far = j; break; }
+            if (seg_on_mesh(cur_tri, cur, pts[j], allow_water) && !(N.obst_n && seg_obst(cur, pts[j])) && !(N.search_hunt && shut_crossed(cur, pts[j])) && !(N.search_bars && bar_crossed(cur, pts[j])) && !(N.search_cuts && cut_crossed(cur, pts[j]))) { far = j; break; }
         memcpy(pts[out], pts[far], 12);
         memcpy(cur, pts[far], 12);
         out++;
@@ -1017,6 +1037,7 @@ void osk_nav_set_location(u32 world, u32 cell) {
         if (N.tickets[i].state == TK_QUEUED || N.tickets[i].state == TK_RUNNING) N.tickets[i].state = TK_FAILED;
     N.search_active = 0;
     N.cut_n = N.search_cuts = 0;
+    N.bar_n = 0, N.search_bars = 0;
     if (N.world != world) route_load(world);
     N.world = world;
     N.cell = world ? 0u : cell;
@@ -1112,9 +1133,11 @@ void osk_nav_update(const f32 focus[3]) {
             t->from[2] = zs;
             t->to[2] = zg;
             N.search_hunt = t->hunt;
+            N.search_bars = bars_for(t->who);
             N.search_cuts = t->uncut ? 0u : cuts_between(t->from, t->to);
-            const CacheEntry *ce = t->hunt ? NULL : cache_get(s, g);
+            const CacheEntry *ce = t->hunt || N.search_bars ? NULL : cache_get(s, g);
             if (ce) { N.stats.cache_hits++; ticket_finish(t, ce->tris, ce->len); continue; }
+            if (s == g && t->firm && N.search_bars && bar_crossed(t->from, t->to)) { t->state = TK_BARRED; continue; }
             if (s == g) { u32 c1[1] = {s}; ticket_finish(t, c1, 1); continue; }
             t->state = TK_RUNNING;
             N.search_ticket = ti;
@@ -1126,7 +1149,7 @@ void osk_nav_update(const f32 focus[3]) {
         if (t->state != TK_RUNNING) continue; /* cancelled meanwhile */
         if (r > 0) {
             u32 s = N.corridor[0], g = N.corridor[N.corridor_len - 1];
-            if (!t->hunt) cache_put(s, g, N.corridor, N.corridor_len);
+            if (!t->hunt && !N.search_bars) cache_put(s, g, N.corridor, N.corridor_len);
             ticket_finish(t, N.corridor, N.corridor_len);
         } else if (N.search_cuts) {
             t->uncut = 1, t->state = TK_QUEUED;
@@ -1136,6 +1159,9 @@ void osk_nav_update(const f32 focus[3]) {
                 OSK_LOGI("nav: no way round the %u cuts from (%.0f %.0f %.0f) to (%.0f %.0f %.0f): %u places, as far as (%.0f %.0f)", N.cut_n, (double)t->from[0], (double)t->from[1], (double)t->from[2],
                          (double)t->to[0], (double)t->to[1], (double)t->to[2], N.search_expansions, (double)N.nodes[best].pos[0], (double)N.nodes[best].pos[1]);
             }
+        } else if (N.search_bars) {
+            if (t->firm) t->state = TK_BARRED;
+            else t->who = 0, t->uncut = 0, t->state = TK_QUEUED;
         } else {
             t->state = TK_FAILED;
             N.stats.queries_failed++;
@@ -1201,7 +1227,8 @@ u32 osk_nav_request(const f32 from[3], const f32 to[3]) {
         Ticket *t = &N.tickets[i];
         if (t->state != TK_FREE) continue;
         t->state = TK_QUEUED;
-        t->snapped = t->hunt = t->uncut = 0;
+        t->snapped = t->hunt = t->uncut = t->firm = 0;
+        t->who = 0;
         t->gen++;
         if (!t->gen) t->gen = 1;
         memcpy(t->from, from, 12);
@@ -1224,6 +1251,21 @@ u32 osk_nav_request_hunt(const f32 from[3], const f32 to[3], int opens) {
     for (u32 i = 0; i < SHUT_DOORS; i++) any |= N.shut[i].until > N.updates;
     if (tk) N.tickets[(tk & 0xFFu) - 1u].hunt = (u8)(!any ? 0 : opens ? 1 : 2);
     return tk;
+}
+void osk_nav_set_bars(const OskNavBar *b, u32 n, OskNavPassFn passes, void *user) {
+    N.passes = passes, N.passes_user = user;
+    n = n < OSK_NAV_MAX_BARS ? n : OSK_NAV_MAX_BARS;
+    if (n == N.bar_n && (!n || !memcmp(N.bar, b, n * sizeof *b))) return;
+    if (n) memcpy(N.bar, b, n * sizeof *b);
+    N.bar_n = n;
+    if (N.search_active && N.search_bars) { /* (its bits are of the old ones: once more) */
+        N.search_active = 0;
+        if (N.tickets[N.search_ticket].state == TK_RUNNING) N.tickets[N.search_ticket].state = TK_QUEUED;
+    }
+}
+void osk_nav_ticket_who(u32 tk, u32 who, int firm) {
+    const u32 i = (tk & 0xFFu) - 1u;
+    if (tk && i < MAX_TICKETS) N.tickets[i].who = who, N.tickets[i].firm = (u8)(firm != 0);
 }
 void osk_nav_shut_door(const f32 p[3], const f32 n[2], int locked) {
     const f32 l = sqrtf(n[0] * n[0] + n[1] * n[1]);
@@ -1258,6 +1300,7 @@ int osk_nav_poll(u32 tk, f32 pts[][3], u32 max, u32 *n) {
     if (!t || t->state == TK_FREE) return -1;
     if (t->state == TK_QUEUED || t->state == TK_RUNNING) return 0;
     if (t->state == TK_FAILED) { t->state = TK_FREE; return -1; }
+    if (t->state == TK_BARRED) { t->state = TK_FREE; return -2; }
     u32 k = t->n < max ? t->n : max;
     memcpy(pts, t->pts, (size_t)k * 12);
     *n = k;
@@ -1324,6 +1367,7 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
         int r;
         const u32 cuts = cuts_between(a, b);
         N.gated = 0;
+        N.search_bars = 0;
         N.search_hunt = N.gate_n ? 4 : 0;
         for (N.search_cuts = cuts;;) { /* round everything, through the cuts, through what is shut */
             search_begin(s, a, g, b);

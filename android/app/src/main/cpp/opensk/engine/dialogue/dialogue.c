@@ -111,19 +111,26 @@ void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell) {
     D.listener_cell = cell;
 }
 
-/* Q3: can the player hear `speaker`? Loaded actors (actor_position) are in the player's space by construction (the
- * actor pool follows the player's location); without that callback the quest system's ref position decides. */
+/* Q3: can the player hear `speaker`? A loaded actor's own position is where it sounds from (the actor pool follows the
+ * player's location), but actor_position answers for one that is merely simulated off-screen as well
+ * (osk_actors_position: loaded or scheduled), so the place decides in that case too. It has to: every interior starts
+ * its coordinates afresh, so a speaker left behind in another cell stands a few feet from the listener by arithmetic
+ * alone and is well inside the hearing radius. C00JorrvaskrFightCrowdScene goes on once it has begun (its FightOngoing
+ * stays set while the fight scene itself never runs), and its sparring was heard in every house and barrow after one
+ * visit to Jorrvaskr. The quest system reports the player's own place for an actor that really is loaded, so this
+ * turns nobody away who is standing there. */
 static int scene_audible(u32 speaker) {
     if (!D.have_listener) return 1;
     if (!speaker || speaker == PLAYER_REF) return speaker == PLAYER_REF;
-    f32 p[3];
+    f32 p[3], at[3];
+    u32 w = 0, c = 0;
     if (D.cfg.actor_position) {
-        if (!D.cfg.actor_position(D.cfg.user, speaker, p)) return 0; /* not loaded */
-    } else {
-        u32 w = 0, c = 0;
-        if (!osk_quest_ref_position(D.qs, speaker, p, &w, &c)) return 0;
-        if (D.listener_cell ? c != D.listener_cell : (c || w != D.listener_world)) return 0;
+        if (!D.cfg.actor_position(D.cfg.user, speaker, p)) return 0; /* neither loaded nor scheduled */
+        if (!osk_quest_ref_position(D.qs, speaker, at, &w, &c)) return 0;
+    } else if (!osk_quest_ref_position(D.qs, speaker, p, &w, &c)) {
+        return 0;
     }
+    if (D.listener_cell ? c != D.listener_cell : (c || w != D.listener_world)) return 0;
     f32 r = D.cfg.scene_hearing_radius > 0 ? D.cfg.scene_hearing_radius : 2800.f;
     f32 dx = p[0] - D.listener[0], dy = p[1] - D.listener[1], dz = p[2] - D.listener[2];
     return dx * dx + dy * dy + dz * dz <= r * r;

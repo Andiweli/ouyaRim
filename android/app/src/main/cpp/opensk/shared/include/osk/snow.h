@@ -32,7 +32,10 @@
 
 /* TWO_PASS: the MATO is not a single-pass one (its colour is drawn from a model's textures in a second pass); the
  * converter only includes those whose texture is plain snow and stores that texture's mean colour. */
-enum { OSK_SNOWF_TWO_PASS = 1u << 0 };
+/* GLOW: the lichen on the rocks of Falmer caves: no colour of the surface but OSK_SNOW_GLOW_TEX by the rock's own texture
+ * coordinates, on the triangles with a vertex that faces the way it is thrown within the angle (TESV.exe 0xb262b0). */
+enum { OSK_SNOWF_TWO_PASS = 1u << 0, OSK_SNOWF_GLOW = 1u << 1 };
+#define OSK_SNOW_GLOW_TEX "textures/clutter/falmerglow01.dds|glows|2.5 200" /* (its 10, a quarter of it: lichen_f; [ESTIMATED] 200: the original shows 3 to 5 % of the rock lit, only the cores) */
 
 typedef struct OskSnowHeader {
     u32 magic;          /* OSK_SNOW_MAGIC */

@@ -559,10 +559,7 @@ static int spell_row(const OskQuestSys *qs, u32 form, OskRecSpel *out) {
     return form && qs->cb.form_row && qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), form, out, sizeof *out);
 }
 static u32 motion_of(OskQuestSys *qs, u32 ref) { const QLive *l = osk_q_live(qs, ref, OSK_QLIVE_MOTION); return l ? l->b : 0; }
-static u32 fights(OskQuestSys *qs, u32 ref) { /* whom, 0 nobody */
-    const u32 *k = ref ? osk_q_kv(qs, KV_COMBAT, ref, 0, 0) : NULL;
-    return k && *k && !ref_dead(qs, ref) && !ref_dead(qs, *k) ? *k : 0;
-}
+#define fights osk_q_fights
 /* Those who fight `subj`'s enemy with it, itself included. */
 static u32 combat_group(OskQuestSys *qs, u32 subj) {
     const u32 enemy = fights(qs, subj);
@@ -750,10 +747,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_IS_RUNNING: { const AiActor *a = ai_of(qs, subj); RET(a && a->moving && a->speed >= 2); }
     case CF_GET_PC_MISC_STAT: { const char *n; s32 s = 0; osk_stat_at(p1, &n, &s); RET(s); }
-    case CF_GET_COMBAT_STATE: { /* 0 no combat, 1 fighting, 2 searching */
-        const u32 *k = subj ? osk_q_kv(qs, KV_COMBAT, subj, 0, 0) : NULL;
-        RET(k && *k && !ref_dead(qs, subj) && !ref_dead(qs, *k));
-    }
+    case CF_GET_COMBAT_STATE: RET(fights(qs, subj) != 0); /* 0 no combat, 1 fighting, 2 searching */
     /* quest_ai.osk has the inputs the package's procedures use; one that only conditions use is not in it: not known */
     case CF_GET_WITHIN_PACKAGE_LOCATION: {
         const OskRecPkaiInput *in = pkg_input(qs, actor, p1, NULL);
@@ -1431,14 +1425,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         if (!subj) return 0;
         int av = (int)p1, base = c->func == OSK_CF_GET_BASE_ACTOR_VALUE;
         if (av == OSK_Q_AV_WARD && !base && osk_quest_ward_up(qs, subj)) { *v = 40.f; return 1; } /* T-QUEST8 */
-        if (qs->avf.get && qs->avf.get(qs->avf.user, subj, av, base, v)) return 1;
-        if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
-        u32 h = osk_rec_edid_hash(osk_av_names[av]);
-        u32 *k = base ? osk_q_kv(qs, KV_AVBASE, subj, h, 0) : osk_q_kv(qs, KV_AV, subj, h, 0);
-        if (!k && !base) k = osk_q_kv(qs, KV_AVBASE, subj, h, 0);
-        if (k) { memcpy(v, k, 4); return 1; }
-        osk_q_av_of_record(qs, subj, av, v);
-        return 1;
+        return osk_quest_actor_value(qs, subj, av, base, v);
     }
     case OSK_CF_IS_IN_DIALOGUE_WITH_PLAYER: *v = (f32)(ctx && subj && subj == ctx->dialogue_actor); return 1;
     case OSK_CF_IS_SCENE_PLAYING: *v = (f32)osk_quest_scene_playing(qs, p1); return 1;
@@ -1515,11 +1502,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         for (u32 i = 0, f; subj && list && (f = osk_q_flst_at(qs, p1, (s32)i)) != 0; i++) if (osk_q_is_equipped(qs, subj, f)) *v = 1.f;
         return 1;
     }
-    case OSK_CF_IS_IN_COMBAT: { /* T-QUEST8 */
-        const u32 *k = subj ? osk_q_kv(qs, KV_COMBAT, subj, 0, 0) : NULL;
-        *v = (f32)(k && *k && !osk_q_ref_dead(qs, subj) && !osk_q_ref_dead(qs, *k));
-        return 1;
-    }
+    case OSK_CF_IS_IN_COMBAT: *v = (f32)(fights(qs, subj) != 0); return 1; /* T-QUEST8 */
     case OSK_CF_GET_LOCKED: *v = (f32)(subj && osk_q_ref_is_locked(qs, subj)); return 1; /* T-QUEST8 */
     case OSK_CF_IS_CHILD: *v = (f32)(subj && is_child(qs, subj)); return 1;
     default: return more_value(qs, c, subj, ctx, v);

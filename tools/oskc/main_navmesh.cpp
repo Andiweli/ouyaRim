@@ -57,9 +57,18 @@ static std::vector<std::string> pak_interiors(const std::string &path) {
     return out;
 }
 
+// The converted data, as every host test names it: $OSK_DATA, else the folder the build was configured with
+// (OSK_DEFAULT_DATA, which a release build keeps relative so no folder of the build machine goes out with it).
+static std::string data_dir() {
+    if (const char *d = std::getenv("OSK_DATA")) {
+        if (*d) return std::string(d) + "/";
+    }
+    return std::string(OSK_DEFAULT_DATA) + "/";
+}
+
 int main(int argc, char **argv) {
-    std::string data, out = OSK_DEFAULT_DATA "/navmesh.osk", plugins = "Skyrim.esm,Update.esm";
-    std::string ipak = OSK_DEFAULT_DATA "/interiors.osk";
+    std::string data, out = data_dir() + "navmesh.osk", plugins = "Skyrim.esm,Update.esm";
+    std::string ipak = data_dir() + "interiors.osk";
     std::vector<std::string> cells;
     nav::Options opt;
     bool worlds_set = false;

@@ -8,11 +8,17 @@
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half4 vAdd : TEXCOORD2,
+#ifdef OSK_LIGHT_PX /* (inc_effect2_vert.cg) */
+           half4 vX : TEXCOORD3, half4 vY : TEXCOORD4, half4 vZ : TEXCOORD5,
+#endif
            uniform sampler2D uBase : TEXUNIT0,
            uniform sampler2D uPalette : TEXUNIT1) : COLOR
 {
     half4 b = (half4)tex2D(uBase, vUV);
     half3 p = (half3)tex2D(uPalette, float2(b.g, vAdd.a)).rgb;
+#ifdef OSK_LIGHT_PX
+    p *= osk_effect_light_px(vX, vY, vZ);
+#endif
 #ifdef OSK_PAL_ALPHA
     half a = (half)tex2D(uPalette, float2(b.a, saturate(vMul.a))).a; /* Skyrim: the palette's alpha alone (inc_effect_frag.cg) */
 #else

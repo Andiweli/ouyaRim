@@ -19,7 +19,7 @@ static struct {
     sf_context *sf;
     sf_caster c[MAX_CAPS];
     u32 shown; /* casters not hidden */
-    int on, failed;
+    int on, wait;
     u32 caps, tris, us;
 } M;
 
@@ -92,14 +92,20 @@ static void ground_tint(const OskFrameView *v, f32 dist, f32 out[3]) {
 void osk_mover_shadows_build(const OskFrameView *v, const f32 player_pos[3], int player_casts, OskDrawList *list) {
     list->shadow = NULL;
     M.caps = M.tris = M.us = 0;
-    if (!M.on || M.failed || v->interior || v->sun_dir[2] < MIN_SUN) return;
+    if (!M.on || v->interior || v->sun_dir[2] < MIN_SUN) return;
     OskShadowDraw *d = NULL;
     f32 tint[3];
     ground_tint(v, 100.f, tint);
     if (tint[1] > 0.93f) return; /* an overcast sky */
-    if (!M.sf && !make()) {
-        M.failed = 1;
-        return;
+    if (!M.sf) { /* (no memory: again in ten seconds) */
+        if (M.wait) {
+            M.wait--;
+            return;
+        }
+        if (!make()) {
+            M.wait = 600;
+            return;
+        }
     }
     const u64 t0 = osk_time_us();
     OskShadowCap own[OSK_SHADOW_RIG_MAX];

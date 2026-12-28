@@ -14,7 +14,8 @@ typedef struct OskCastTable { /* views into the payload */
     const OskCastPart *part;
     const OskCastCurve *curve;
     const OskCastKey *key;
-    u32 models;
+    const OskCastEvent *event;
+    u32 models, events;
 } OskCastTable;
 
 /* What the caster does with the spell (each frame). */
@@ -44,7 +45,20 @@ static inline int osk_cast_table(OskCastTable *t, const void *payload, u32 size)
     t->part = (const OskCastPart *)(const void *)(b + h->part_offset);
     t->curve = (const OskCastCurve *)(const void *)(b + h->curve_offset);
     t->key = (const OskCastKey *)(const void *)(b + h->key_offset);
+    t->event = (const OskCastEvent *)(const void *)(b + h->event_offset), t->events = h->event_count;
     return 1;
+}
+/* What the sequences of model `key` call out: the first of them, *n in all. */
+static inline const OskCastEvent *osk_cast_events(const OskCastTable *t, u64 key, u32 *n) {
+    u32 lo = 0, hi = t->events;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (t->event[mid].key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    *n = 0;
+    while (lo + *n < t->events && t->event[lo + *n].key == key) ++*n;
+    return *n ? &t->event[lo] : NULL;
 }
 static inline const OskCastModel *osk_cast_model(const OskCastTable *t, u64 key) {
     u32 lo = 0, hi = t->models;

@@ -12,6 +12,7 @@ if(TARGET oskc_lib)
 endif()
 # External emittance table (osk/emittance.h): XEMI window glows follow the time of day
 osk_add_test(test_world_emit world_emit_test.c LIBS osk_world)
+osk_add_test(test_world_clouds world_clouds_test.c LIBS osk_world)
 osk_add_test(test_world_snow world_snow_test.c LIBS osk_world)
 # Terrain converter parity: checkerboard diagonals + raw linear layer sum (tools/oskc/terrain_convert.cpp)
 if(TARGET oskc_lib)

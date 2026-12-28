@@ -187,7 +187,7 @@ u32 osk_imod_update(f32 dt, const f32 view_proj[16], OskEnvImod *out, f32 overla
         {OSK_IMAD_DOF, "imad.depth_of_field"}, {OSK_IMAD_MOTION, "imad.motion_blur"},
         {OSK_IMAD_BLOOM_RADIUS, "imad.bloom_radius"}, {OSK_IMAD_BLOOM_THRESHOLD, "imad.bloom_threshold"},
         {OSK_IMAD_LUM_MIN, "imad.target_lum"}, {OSK_IMAD_LUM_MAX, "imad.target_lum"}};
-    f32 tint_w = 0.f, tint_keep = 1.f, fade_w = 0.f, fade_keep = 1.f;
+    f32 fade_w = 0.f;
     u32 live = 0;
     for (u32 i = 0; i < M.n;) {
         Inst *x = &M.inst[i];
@@ -205,20 +205,19 @@ u32 osk_imod_update(f32 dt, const f32 view_proj[16], OskEnvImod *out, f32 overla
         f32 v[4];
         for (u32 m = 0; m < OSK_ARRAY_COUNT(kMap); m++)
             if (sample(x->rec, kMap[m].track, u, v)) {
-                out->mult[kMap[m].env] *= 1.f + (v[0] - 1.f) * w;
-                out->add[kMap[m].env] += v[1] * w;
+                const f32 by = 1.f + (v[0] - 1.f) * w; /* one after the other (TESV.exe 0xc9fe30) */
+                out->mult[kMap[m].env] *= by;
+                out->add[kMap[m].env] = out->add[kMap[m].env] * by + v[1] * w;
             }
         if (sample(x->rec, OSK_IMAD_TINT, u, v) && v[3] > 0.f) {
-            const f32 a = v[3] * w;
+            const f32 a = fminf(v[3] * w, 1.f);
             for (int c = 0; c < 3; c++) out->tint[c] += v[c] * a;
-            tint_w += a;
-            tint_keep *= 1.f - (a > 1.f ? 1.f : a);
+            out->tint_sum += a, out->tint[3] = fmaxf(out->tint[3], a);
         }
         if (sample(x->rec, OSK_IMAD_FADE, u, v) && v[3] > 0.f) {
-            const f32 a = v[3] * w;
+            const f32 a = fminf(v[3] * w, 1.f);
             for (int c = 0; c < 3; c++) overlay[c] += v[c] * a;
-            fade_w += a;
-            fade_keep *= 1.f - (a > 1.f ? 1.f : a);
+            fade_w += a, overlay[3] = fmaxf(overlay[3], a);
         }
         radial(x, u, w, view_proj, post);
         if (sample(x->rec, OSK_IMAD_BLUR, u, v)) post->blur = fmaxf(post->blur, v[0] * w); /* the strongest (0xc9fc70) */
@@ -227,14 +226,7 @@ u32 osk_imod_update(f32 dt, const f32 view_proj[16], OskEnvImod *out, f32 overla
             if (sample(x->rec, kNoPass[m].track, u, v) && fabsf(v[0]) > 1e-3f && (kNoPass[m].track < OSK_IMAD_EYE_ADAPT || fabsf(v[0] - 1.f) > 1e-3f || fabsf(v[1]) > 1e-3f))
                 OSK_APPROX(kNoPass[m].name);
     }
-    if (tint_w > 0.f) {
-        for (int c = 0; c < 3; c++) out->tint[c] /= tint_w;
-        out->tint[3] = 1.f - tint_keep;
-    }
-    if (fade_w > 0.f) {
-        for (int c = 0; c < 3; c++) overlay[c] /= fade_w;
-        overlay[3] = 1.f - fade_keep;
-    }
+    for (int c = 0; c < 3 && fade_w > 0.f; c++) overlay[c] /= fade_w;
     out->active = live != 0;
     return live;
 }

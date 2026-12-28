@@ -191,7 +191,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 
 #ifdef OSK_SNOW
-    vVC.a = (half)osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y);
+    float cover = osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y);
+    vVC.a = (half)cover;
+    aColor.rgb *= osk_cover_tint(uSnow.z, cover);
 #endif
 
     float3 amb = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
@@ -201,6 +203,16 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     amb += osk_point_light2(wp, n);
 #elif defined(OSK_PLV)
     amb += osk_point_lights(wp, n);
+#endif
+#if defined(OSK_SKIN) && !defined(OSK_NO_SUN) && !defined(OSK_MSN) && !defined(OSK_SS) && !defined(OSK_TINT) && !defined(OSK_HAIR) && \
+    !defined(OSK_EYE)
+    if (uMat[OSK_M_PARAMS].y > 0.0) {
+        float3 edge = osk_edge_light(n, normalize(-wp), l) * uFrame[OSK_F_SUN_COLOR].rgb;
+#ifdef OSK_SKIN_VSH
+        edge *= osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
+#endif
+        amb += edge;
+    }
 #endif
 #ifdef OSK_PL1
     half3 l0_ts;

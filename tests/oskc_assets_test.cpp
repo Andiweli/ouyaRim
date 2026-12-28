@@ -4,7 +4,9 @@
 #include "dds.h"
 #include "mesh.h"
 #include "nif.h"
+#include "hkx_pack_builder.h"
 #include "nif_builder.h"
+#include "prop_parts.h"
 #include "subspec.h"
 #include "texture.h"
 #include "util.h"
@@ -13,6 +15,7 @@
 #include <osk/mesh.h>
 #include <osk/mesh_cells.h>
 #include <osk/texture.h>
+#include <osk/world_prop.h>
 
 #include <zlib.h>
 
@@ -572,6 +575,20 @@ static void test_lod_cells() {
         CHECK(validate_oskm(legacy.payload.data(), legacy.payload.size()).empty());
         auto oldh = (const OskMeshHeader *)legacy.payload.data();
         CHECK(oldh->index_count == h->index_count && oldh->vertex_count == h->vertex_count);
+        // The file's own segments (x * 4 + y) win over where a triangle lies: an object counts in the cell it stands in.
+        NifFile own = nf;
+        for (auto &g : own.geoms) g.part.assign(g.pos.size() / 3, 7); // cell (1, 3) of the block
+        opt.lod_cell_ranges = true;
+        MeshResult po;
+        CHECK(build_mesh(own, "meshes/terrain/tamriel/objects/tamriel.4.-4.-8.bto", opt, po, err));
+        auto ph = (const OskMeshHeader *)po.payload.data();
+        auto pt = osk_mesh_cell_table(ph, (u32)po.payload.size());
+        CHECK(pt != nullptr);
+        auto pl = (const OskMeshLodTable *)(po.payload.data() + ph->reserved[0]);
+        if (pt)
+            for (u32 k = 0; k < (1 + pl->level_count) * ph->submesh_count; k++)
+                CHECK(pt[k].offsets[13] == pt[k].offsets[0] && pt[k].offsets[14] == pt[k].offsets[16] &&
+                      pt[k].offsets[14] > pt[k].offsets[13]);
         // Each cell-sorted level is an exact triangle permutation of the old level (including winding).
         auto oldlt = (oldh->flags & OSK_MESH_F_LODS) ? (const OskMeshLodTable *)(legacy.payload.data() + oldh->reserved[0]) : nullptr;
         CHECK((oldlt ? oldlt->level_count : 0u) == lt->level_count);
@@ -1214,6 +1231,115 @@ static void test_skin_subsurface() {
           tr.hdr.tex_class == OSK_TEXCLASS_HERO && (tr.hdr.flags & OSK_TEXF_HAS_ALPHA));
 }
 
+// ---------------------------------------------------------------- parts of a Havok-driven model
+// Root > Arm (0,0,96) > Mask01 (10,0,0), a shape on each. In the clip the arm sinks 30 and lies on its side, the mask is still on
+// it and comes into view half way (the rig's float slot "hkVis:Mask01"). The arm is the rig's first bone, as a keyhole's
+// "DownRoot" is.
+static std::vector<u8> bust_rig() {
+    PackBuilder P;
+    const u32 c_root = P.class_name("hkRootLevelContainer"), c_skel = P.class_name("hkaSkeleton");
+    const u32 root = P.object(12, c_root), skel = P.object(84, c_skel), nv = P.alloc(12, 4);
+    P.array(root, nv, 1);
+    P.str_field(nv, "Skeleton"), P.str_field(nv + 4, "hkaSkeleton"), P.ptr_global(nv + 8, skel);
+    P.str_field(skel + 8, "Arm");
+    const u32 par = P.alloc(4, 4), bones = P.alloc(16, 4), pose = P.alloc(96, 16), slot = P.alloc(4, 4);
+    P.w16(par, 0xFFFF), P.array(skel + 12, par, 2);
+    P.str_field(bones, "Arm"), P.str_field(bones + 8, "Mask01"), P.array(skel + 24, bones, 2);
+    for (u32 b = 0; b < 2; b++) {
+        P.wf(pose + b * 48 + 28, 1.f);
+        for (u32 k = 0; k < 3; k++) P.wf(pose + b * 48 + 32 + k * 4, 1.f);
+    }
+    P.wf(pose + 8, 96.f), P.wf(pose + 48, 10.f), P.array(skel + 36, pose, 2);
+    P.str_field(slot, "hkVis:Mask01"), P.array(skel + 60, slot, 1);
+    return P.finish(root);
+}
+static std::vector<u8> bust_clip() {
+    PackBuilder P;
+    const u32 c_root = P.class_name("hkRootLevelContainer"), c_anim = P.class_name("hkaSplineCompressedAnimation");
+    const u32 root = P.object(12, c_root), anim = P.object(132, c_anim), nv = P.alloc(12, 4);
+    P.array(root, nv, 1);
+    P.str_field(nv, "Animation"), P.str_field(nv + 4, "hkaSplineCompressedAnimation"), P.ptr_global(nv + 8, anim);
+    P.w32(anim + 8, 3), P.wf(anim + 12, 4.f / 30.f), P.w32(anim + 16, 2), P.w32(anim + 20, 1), P.w32(anim + 40, 5), P.w32(anim + 44, 1), P.w32(anim + 48, 256);
+    P.w32(anim + 52, 12), P.wf(anim + 56, 255.f / 30.f), P.wf(anim + 60, 30.f / 255.f), P.wf(anim + 64, 1.f / 30.f);
+    W b;
+    for (u8 m : {0x14, 7, 15, 0, 0x14, 7, 15, 0, 0x10, 0, 0, 0}) b.u8_(m); // both stand at a place, turned so (whole floats); the slot is a spline of bytes
+    const f32 h = std::sqrt(.5f);
+    for (f32 v : {0.f, 0.f, 66.f, h, 0.f, 0.f, h, 10.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f}) b.f(v);
+    const u32 boff = P.alloc(4, 4), foff = P.alloc(4, 4);
+    P.array(anim + 68, boff, 1), P.w32(foff, (u32)b.size()), P.array(anim + 80, foff, 1);
+    b.u16_(4), b.u8_(1);
+    for (u8 k : {0, 0, 1, 2, 3, 4, 4}) b.u8_(k);
+    while (b.size() % 4) b.u8_(0);
+    b.f(0), b.f(1);
+    for (u8 v : {0, 0, 255, 255, 255}) b.u8_(v);
+    while (b.size() % 16) b.u8_(0);
+    const u32 dat = P.alloc((u32)b.size(), 16);
+    std::memcpy(&P.data[dat], b.b.data(), b.size());
+    P.array(anim + 116, dat, (u32)b.size());
+    return P.finish(root);
+}
+static void test_hidden_parts() {
+    NifBuilder nb;
+    const f32 zero[3] = {0, 0, 0}, up[3] = {0, 0, 96}, out[3] = {10, 0, 0};
+    W d;
+    geom_data_common(d, {0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0}, true, true);
+    d.u16_(2), d.u32_(6), d.u8_(1);
+    for (u16 t : {0, 1, 2, 2, 1, 3}) d.u16_(t);
+    d.u16_(0);
+    const s32 data = nb.add("NiTriShapeData", d), sh = add_shader(nb, "textures\\a.dds", "textures\\a_n.dds", SLSF1_SPECULAR, SLSF2_ZBUFFER_WRITE);
+    auto shape = [&](const char *name) {
+        W s;
+        nb.av(s, name, zero, 1.f);
+        s.s32_(data), s.s32_(-1), s.u32_(0), s.s32_(-1), s.u8_(0), s.s32_(sh), s.s32_(-1);
+        return nb.add("NiTriShape", s);
+    };
+    auto node = [&](const char *type, const char *name, const f32 at[3], std::vector<s32> children) {
+        W n;
+        nb.av(n, name, at, 1.f);
+        n.u32_((u32)children.size());
+        for (s32 c : children) n.s32_(c);
+        n.u32_(0);
+        return nb.add(type, n);
+    };
+    const s32 mask = node("NiNode", "Mask01", out, {shape("Mask01:0")}), arm = node("NiNode", "Arm", up, {shape("Arm:0"), mask});
+    const std::vector<u8> nif = nb.finish(node("NiNode", "Bust", zero, {shape("Bust:0"), arm})), clip = bust_clip();
+    const std::string dir = "meshes\\clutter\\dragonpriestmaskaltar\\bust";
+    BsaSet set;
+    auto arc = std::make_unique<BsaArchive>();
+    CHECK(arc->open_memory(make_bsa({{dir, "t.nif", nif, false}, {dir + "\\animations", "off.hkx", clip, false}, {dir + "\\animations", "on.hkx", clip, false},
+                                     {dir + "\\characterassets", "skeleton.hkx", bust_rig(), false}}, false, false), "t"));
+    set.add_archive(std::move(arc));
+    const std::string path = "/tmp/osk-parts-test-" + std::to_string(getpid()) + ".osk", model = "meshes/clutter/dragonpriestmaskaltar/bust/t";
+    osk::PakWriter w;
+    CHECK(w.open(path));
+    PropParts got;
+    const bool ok = prop_parts(set, model + ".nif", model + ".hkx", w, got);
+    if (!ok) std::fprintf(stderr, "%s\n", got.report.c_str());
+    CHECK(ok);
+    w.finish();
+    std::remove(path.c_str());
+    if (!ok) return;
+    const auto *h = (const OskPropAnimHeader *)got.ospa.data();
+    const auto *q = (const OskPropSeq *)(got.ospa.data() + h->seq_offset);
+    const auto *t = (const OskPropTrack *)(got.ospa.data() + h->track_offset) + q->track_first;
+    const auto *k = (const OskPropKey *)(got.ospa.data() + h->key_offset);
+    CHECK(!std::strcmp((const char *)got.ospa.data() + h->names_offset + q->name, "On") && q->track_count == 3);
+    int hides = 0, moves = 0;
+    for (u32 i = 0; i < q->track_count; i++) {
+        if (!t[i].key_count) continue; // what stands still
+        const OskPropKey *a = k + t[i].key_first, *z = a + t[i].key_count - 1;
+        // the mask goes with its arm: both turn about the arm's place, which has sunk with the rig's first bone
+        CHECK(std::fabs(z->pos[0]) < .01f && std::fabs(z->pos[1] - 96.f) < .01f && std::fabs(z->pos[2] - 66.f) < .01f);
+        CHECK(std::fabs(std::fabs(z->rot[0]) - std::sqrt(.5f)) < 1e-3f && std::fabs(z->rot[1]) < 1e-3f);
+        moves++;
+        CHECK(z->scale == 1.f);
+        if (a->scale != 0.f) continue;
+        hides++;
+        for (u32 j = 0; j < t[i].key_count; j++) CHECK(a[j].scale == (a[j].t < 1.9f / 30.f ? 0.f : 1.f)); // seen from the third frame on
+    }
+    CHECK(moves == 2 && hides == 1);
+}
+
 int main() {
     test_util();
     test_bsa();
@@ -1228,6 +1354,7 @@ int main() {
     test_shape_classes();
     test_actor_materials();
     test_skin_subsurface();
+    test_hidden_parts();
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
         return 1;

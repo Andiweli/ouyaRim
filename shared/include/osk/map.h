@@ -1,6 +1,7 @@
 /* OSKM: the map's places. CONTRACT FILE. Written by `osk-map` (tools/oskc/main_map.cpp) as map.osk in the data folder: a
  * plain file, little endian: OskMapHeader, OskMapMarker[marker_count], u32[child_count] (worlds shown on the same map in
- * the same coordinates, e.g. WhiterunWorld in Tamriel). */
+ * the same coordinates, e.g. WhiterunWorld in Tamriel), f32[marker_count] (REFR XRDS: how near one must come to discover
+ * it, 0 = OSK_MAP_REVEAL; files of before 1.2.1 end before this). */
 #ifndef OSK_MAP_H
 #define OSK_MAP_H
 
@@ -8,6 +9,7 @@
 
 #define OSK_MAP_MAGIC OSK_FOURCC('O', 'S', 'K', 'M')
 #define OSK_MAP_VERSION 2
+#define OSK_MAP_REVEAL 1000.0f /* iMapMarkerRevealDistance */
 
 typedef struct OskMapHeader {
     u32 magic;

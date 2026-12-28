@@ -803,7 +803,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                 const OskRecNpcLook *row = (const OskRecNpcLook *)(pl.bytes.data() + nh->rows_offset + (size_t)i * nh->row_size);
                 for (u32 k = 0; k < row->meshes.count; k++) {
                     const u32 *e = lists + (size_t)(row->meshes.first + k) * 4;
-                    if (!(e[2] & 0x200u) || (e[2] & 0x4u)) continue;
+                    if (!osk_look_is_shield(e[2])) continue;
                     auto it = by_key.find((u64)e[0] | ((u64)e[1] << 32));
                     if (it != by_key.end()) att_meshes.insert(*it->second);
                 }

@@ -309,9 +309,13 @@ static s32 q_level(void *user, u32 actor) {
     (void)user;
     return actor == PLAYER_REF && SK.ok ? (s32)SK.s.level : -1;
 }
+static f32 q_extra(void *user, u32 actor, int av, int base) {
+    (void)user;
+    return s_live.extra ? s_live.extra(actor, av, base) : 0.f;
+}
 
 void app_skills_quest_hook(struct OskQuestSys *qs) {
     if (!qs) return;
-    OskQuestAvFns f = {q_get, q_set, q_skill, q_level, NULL};
+    OskQuestAvFns f = {q_get, q_set, q_skill, q_level, NULL, q_extra};
     osk_quest_sys_set_av_fns(qs, &f);
 }

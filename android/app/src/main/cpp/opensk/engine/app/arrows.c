@@ -50,7 +50,6 @@ static OskArrowRecovery s_recov;
 static int s_recov_on;
 
 static struct {
-    int tried;
     OskRecLookup ammo, proj;
     struct { u32 ammo; f32 speed, gravity; } cache[PROJ_CACHE_N];
     u32 next;
@@ -62,10 +61,8 @@ static f32 norm_gravity(f32 g) {
 }
 
 static void rec_ensure(void) {
-    if (s_rec.tried) return;
-    s_rec.tried = 1;
-    osk_rec_lookup_open(&s_rec.ammo, OSK_FOURCC('A', 'M', 'M', 'O'));
-    osk_rec_lookup_open(&s_rec.proj, OSK_FOURCC('P', 'R', 'O', 'J'));
+    osk_rec_lookup_need(&s_rec.ammo, OSK_FOURCC('A', 'M', 'M', 'O'));
+    osk_rec_lookup_need(&s_rec.proj, OSK_FOURCC('P', 'R', 'O', 'J'));
 }
 
 void osk_arrow_proj_params(u32 ammo_form, f32 *out_speed, f32 *out_gravity) {
@@ -86,10 +83,12 @@ void osk_arrow_proj_params(u32 ammo_form, f32 *out_speed, f32 *out_gravity) {
             if (pr.speed > 0.f) sp = pr.speed;
             if (pr.gravity > 0.f) gr = norm_gravity(pr.gravity);
         }
-        u32 slot = s_rec.next++ % PROJ_CACHE_N;
-        s_rec.cache[slot].ammo = ammo_form;
-        s_rec.cache[slot].speed = sp;
-        s_rec.cache[slot].gravity = gr;
+        if (s_rec.ammo.ok && s_rec.proj.ok) {
+            u32 slot = s_rec.next++ % PROJ_CACHE_N;
+            s_rec.cache[slot].ammo = ammo_form;
+            s_rec.cache[slot].speed = sp;
+            s_rec.cache[slot].gravity = gr;
+        }
     }
     if (out_speed) *out_speed = sp;
     if (out_gravity) *out_gravity = gr;
@@ -172,11 +171,9 @@ void osk_arrows_clear(void) {
     for (u32 i = 0; i < OSK_ARROWS_MAX; i++) drop(&s_a[i]);
     memset(&s_att, 0, sizeof s_att);
     memset(s_kept, 0, sizeof s_kept);
-    if (s_rec.tried) {
-        osk_rec_lookup_close(&s_rec.ammo);
-        osk_rec_lookup_close(&s_rec.proj);
-        memset(&s_rec, 0, sizeof s_rec);
-    }
+    osk_rec_lookup_close(&s_rec.ammo);
+    osk_rec_lookup_close(&s_rec.proj);
+    memset(&s_rec, 0, sizeof s_rec);
 }
 
 u32 osk_arrows_flying(void) {

@@ -284,6 +284,20 @@ std::vector<u8> build(const LoadOrder &lo, std::string *report, const std::funct
     };
     b.each("MGEF", [&](const Record &r, const RecordData &d) { spell_set(r, d, 100); });
     b.each("EXPL", [&](const Record &r, const RecordData &d) { spell_set(r, d, 12); });
+    // and the sets scripts play (ObjectReference.PlayImpactEffect: a dragon landing, taking off, striking with its tail): whichever
+    // a record's script properties name
+    std::vector<u32> all_sets;
+    b.each("IPDS", [&](const Record &r, const RecordData &) { all_sets.push_back(r.form_id); });
+    std::sort(all_sets.begin(), all_sets.end());
+    for (const char *t : {"NPC_", "RACE", "ACTI", "QUST", "MGEF", "TACT", "FURN"})
+        b.each(t, [&](const Record &r, const RecordData &d) {
+            const Subrecord *x = d.find(fcc("VMAD"));
+            for (u32 i = 0; x && i + 4 <= x->size; i++) {
+                const u32 v = rd32(x->data + i), f = v ? b.lo.resolve(r.plugin, v) : 0;
+                if (f && std::binary_search(all_sets.begin(), all_sets.end(), f) && !spell_sets.count(f))
+                    if (const u16 s = b.set(f); s != OSK_CSND_NONE) spell_sets[f] = s;
+            }
+        });
     std::vector<OskCsndSpell> spells;
     for (const auto &[f, s] : spell_sets) spells.push_back({f, s, 0});
 

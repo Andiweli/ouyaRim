@@ -30,6 +30,7 @@
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_bsa_list.h"
+#include "util.h"
 #include "world_convert.h"
 #include "cell_build.h"
 #include "landscape_convert.h"
@@ -54,7 +55,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
 #include <map>
 #include <set>
 #include <string>
@@ -545,7 +545,7 @@ int main(int argc, char **argv) {
         p = c + 1;
         if (name.empty()) continue;
         if (!lo.add_file(data_dir + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-        int n = st.load_for_plugin(data_dir + "/Strings", name, lang);
+        int n = st.load_for_plugin(data_dir, name, lang);
         std::printf("plugin %s: %d string tables\n", name.c_str(), n);
     }
     lo.set_strings(&st);
@@ -642,19 +642,14 @@ int main(int argc, char **argv) {
     }
 
     if (!no_lod) {
-        DIR *dir = opendir(data_dir.c_str());
-        if (dir) {
-            while (dirent *e = readdir(dir)) {
-                std::string n = e->d_name;
-                if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0) {
-                    size_t before = opt.archive_files.size();
-                    if (!world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err))
-                        std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
-                    else
-                        std::printf("listed %s: %zu files\n", n.c_str(), opt.archive_files.size() - before);
-                }
+        for (const std::string &n : oska::list_dir(data_dir)) {
+            if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0) {
+                size_t before = opt.archive_files.size();
+                if (!world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err))
+                    std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
+                else
+                    std::printf("listed %s: %zu files\n", n.c_str(), opt.archive_files.size() - before);
             }
-            closedir(dir);
         }
     }
 

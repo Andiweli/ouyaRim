@@ -581,6 +581,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
         fx->base_cost = m.base_cost;
         fx->second_av_weight = m.second_av_weight;
         fx->taper_weight = m.taper_weight;
+        fx->taper_curve = m.taper_curve > 0.f ? m.taper_curve : 0.f;
         fx->taper_duration = m.taper_duration;
         fx->assoc = m.assoc_item;
         fx->projectile = m.projectile;

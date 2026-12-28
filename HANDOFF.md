@@ -2200,6 +2200,122 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **Tested** with an invented Chinese (random common characters in every text) through the menus on the Mac and in Vita3K; there is no real Chinese copy here.
   Names are typed on the on-screen keyboard with Latin and Cyrillic letters only.
 
+## 1.3.0 (2026-12-28; branch lead/1.2.1, began as 1.2.1)
+
+- **People who came back for ever** (Falkreath's priest after the funeral): a script's MoveTo held for good, so whoever walked home stood at the
+  old place again. `went_on` (engine/actor/actor.c) tells the quests that he has gone on with his day (`osk_quest_ref_went_on`); never while a save loads.
+- **Through walls and locked doors**: ways lead round locked doors the walker may not open (`osk_nav_set_bars`, the original's PathingLockData);
+  within 2500 units of the player a body has its width (`body_slide`). Quest walks still get there when there is no other way.
+  Check: `scripts/npc_moves.py SCRIPT...`.
+- **Scales and fur** (issue #178): a mesh can be had in a race's own skin (`osk_res_mesh_acquire_as`, `osk_res_set_skin_look`); the skins come from
+  the ARMA's NAM0/NAM1 ('ASKN'), or from chargen.osk with data from before 1.3.0.
+- **Data**: records 24, actors 10, anims 10, ui 8: the converter runs these stages again and nothing else.
+- **The player's height** (issue #178): `OskBodyFrame.scale`, his race's height, on foot and in the saddle.
+- Console: `player.setrace KhajiitRace`.
+- **Followers** (#183) sneak, draw and sheathe with the player. **Looted bodies** (#179) lose what was worn or held, for good (`osk_loot_rob`, `OskDressWho.left`).
+- **Casters** (#180): creatures cast with their own clips. The T-pose itself was the renderer: effect materials on a skinned mesh (32 models: flame atronach,
+  spriggans, wisp mother, storm atronach's lightning, Shadowmere, ghosts, Daedric armour ...) had vertex programs that know no bones; `effect*_skin*_v`.
+- **Glow maps with an alpha test**: the program without the test reads a glow map that was not bound (spriggans, flame atronachs: yellow all over); plants and
+  tested statics had no program for one (45 models, Blackreach's mushrooms among them): `glow_mapped_vl`, `lit_glow_at*_f`.
+  Blended materials too (16 models: Boethiah's shrine, fireflies, wisps): `glow_mapped`.
+- **People who fade** (ghosts, bodies that go, people far off) keep their hair and skin colour, face paint and glow maps: `dither_own` and
+  `gfx_program_veil` (gfx_program.c), `litnm_dither_*_f`, `litnm_veil_*_f`. They turned into the plain material before.
+- Script words `use @` (nearest person, dead too) and `hire @` (nearest living one).
+- **Every model on the Vita**: script word `models` puts each mesh of the data through the renderer and names what does not fit (bones, maps that are read and
+  not bound, stand-in programs); `scripts/vita_models.py` reads the log. Run it before a release: neither the Mac nor the tests see such faults.
+- **Gaps between pieces** (PR #186): a level of detail gets the strip it lacks along the mesh's open edges as it is loaded (asset/mesh_brim.c).
+- **Lockpicking** (PR #185): the pick turns about the keyhole.
+- **Rain** is as often as in the original; its streaks are as wide on 960 pixels as the original's on 1920 (`precip_width`). They were half a pixel.
+- **Eye adaptation measures light as Skyrim does**: every opaque program writes its light into the alpha, a pass after the scene reads it
+  (docs/env/LIGHTING.md section 3). An opaque program must write `OSK_LIGHT` as its alpha, and no blend may write alpha.
+- **Flicker**: script word `flicker T` watches 32 x 18 blocks of the picture for light that goes up and down again; the original has 0 to 0.04 blocks a
+  frame and no blinks standing still. A tour of arrival spots at night found it steady everywhere but where people or cameras move.
+- **Lit beams and mist** take their lamps' light per pixel (`*_px_*`, `gfx_program_plx`) where their triangles are
+  longer than 0.6 of a lamp's reach (`EFFECT_PX_EDGE`), else per vertex: beside a waterfall in Blackreach the pixels took 21 ms. A beam has no vertex for a
+  thousand units, so a window's lamp at its top lit all of it (Dragonsreach seen from below was three times too bright).
+- **Shares of the texture memory** (`share_update`, `share_trim` in engine/asset/resource.c): places that ask for more than there is (Whiterun: twice as
+  much) were first come, first served, and hundreds of textures stayed at 16 texels for good, among them the one that all distant mountains share.
+  Now every texture asks for `R.share` of its size on screen, the largest at which all fit, and what holds more is read again smaller when something
+  waits. A texture's priority is the most of its users in two windows of 16 updates; what is drawn counts as in use even where nobody touches it
+  (`osk_res_mesh_emit_info`): the distant blocks never were. `tex PATH` in a test script prints it all.
+- **Menus as bare text** after hours of play: what a menu could not load is asked for again (`UiSwf`), so are tables, water, shadows and camera tracks
+  (`osk_rec_lookup_need`).
+- **Saarthal** (#184): its spikes stay down. **Map**: travel to a place a quest marked needs that place found, as in the original.
+- **The dead** lie there when a room comes into view (PR #187). **Claw doors** (PR #188): the claw goes into the keyhole, turns and is gone.
+- **Weather of another world**: a region counts in the world it names and nowhere else (TESV.exe 0x7537e0; `find_region`). The parent world's region at the same
+  numbers gave Shor's Hall Skyrim's snow clouds; every walled town, Blackreach and Skuldafn have regions of their own.
+- **Mountains, cliffs and big buildings stay**: what has a distant version never goes out of range (TESV.exe 0xc6c980), and the range counts from Skyrim's five
+  cells, not from the three drawn here (`osk_fade_range`). 5,650 pieces went out about 4250 units from their middle with their distant ones hidden; Shor's Hall was gone.
+- **Distant objects belong to a cell, not to a place** (lodblk format 4): a .bto keeps its triangles in 16 parts, one per cell the *object* belongs to
+  (BSSegmentedTriShape). They were sorted by where each triangle lies: 28 % (724,000 of 2.54 million) were hidden or shown with the wrong cell, e.g. the
+  walls of High Hrothgar's courtyard. meshes_lodblk.osk and lodsnow.osk are made again.
+- **Effects with a light source of their own** (XEMI: window beams, fog, waterfalls; 4,446 placements) take its colour and no lamps or room light at all
+  (TESV.exe 0xc75700 clears Effect_Lighting; `osk_draw_emittance`). Effects without one are lit as before.
+- **Clouds around the mountains** (env 4, `env/clouds.bin`, world_clouds.c): each weather's cloud banks, drawn at any distance. docs/env/WEATHER_NOTES.md.
+  They cost up to 3 ms of GPU time (all of it pixels: up to four layers over the picture); leaving out their faint
+  triangles (opacity up to 0.08) saved 0.2 ms, so it isn't done.
+- **"Loaded" comes before anything else that happens to a thing** (`osk_q_ref_load`, quest_ai.c). Load events are handed out a few an
+  update, and whoever arrived inside a trigger's volume set that off first: the word wall of the Dark Brotherhood's sanctuary keeps
+  itself in a variable on OnLoad and stayed dead. Now a script hears OnLoad once a visit, before the event that touches it; also when its
+  thing was away as the script began (`RS_UNLOADED`), or disabled and enabled later by its parent (`RS_LOADED_OFF`).
+- **A word of power is told** (`OSK_QSVC_WORD_TAUGHT`): the shout's name, the word in dragon letters and the music, as TESV.exe's message
+  0x15 and hudmenu's SHOUT_UPDATE; ui format 9 (hud.osk: `$DragonFont`). Up to 1.2 the wall taught it without a sign.
+- **The effects creatures have on them by ability** (`abil`, quest_ai.c): the scripts of all their abilities, of their race's too, start
+  and end with them. Art that hangs on several bones is cut into its parts, "PATH.nif@k" (`nif_parts.h`, effects format 16), each on its
+  bone in place of where the file has it. What scripts put on creatures is converted (records 26, actors 12).
+- **Levers and other props that hide by animation** (hkVis): doors.osk format 13, so players convert this stage again.
+- Script words: `parts T` (GPU ms per kind of thing), `turn YAW PITCH YAW2 PITCH2 T`, `prop REF EVENT`, `close`. Each step's log line
+  ends with what the crosshair offers ("~ Search Ash Pile").
+- `vita_usb.py collect --tag T` fetches what a finished run left on the card when its Mac side was cut short.
+- **Conjured creatures as in the original** (line-up part `summons`, both games side by side):
+  - The art of a spell calls things out as it plays (text keys `SoundPlay.`, `Imod.`, `PlaceActor` in its nif): `osk-castart`
+    writes them (castart.h v2, `OskCastEvent`), `fx_art.c` tells `art_says` (app.c). So the portal has its sounds and its flash,
+    and lets the creature out at `PlaceActor` (0.33 s), not at once. The same keys sound for bound weapons, wards, runes,
+    invisibility's end, illusion and the frost barrier.
+  - Atronachs step out with their own clip (`osk_actors_arrives`, `anims_turn.txt`: `summon.hkx`).
+  - One that goes (time up, killed, banished) is dead to everybody (quests, foes, followers) but keeps standing while it
+    dissolves (`summon_fade`, `osk_actors_leaves`), and nobody can search it. The lightning it goes in blazes for a second and
+    fades in its last third (`VEIL_FILM_LEAVES`). Ash piles are offered with their own name and word (`osk_quest_use_verb`). The console's `kill` leaves the health as it was.
+  - What an ability shows on somebody ends when he dies unless its effect says no (MGEF flag `No Death Dispel`,
+    `osk_quest_abilities_died`): draugr eyes, mist, a ghost's shader.
+- **See-through bodies wear the game's own effect shader** (they had a flat tint instead, the `glow` of `osk_actors_set_glow`,
+  gone now): `draw_membranes` draws it right after each see-through body, so every ghost has the bright rim and the faint body
+  its record gives it. `osk_actors_opacity(ref, &film)`: the film fades with the body only below an alpha of 0.1.
+- **The frost atronach's ice** (shader type 11, two layers): its skinned shader draws one, so both are blended into one texture at
+  conversion (`subspec.h`, `layered_path`), BC1, half the bytes of the outer layer alone. So are ice walls, glaciers and windows
+  (14 pictures, `osk-effpal --layers`; `osk_layers_key`, `layers_patch` in resource.c): the shader with both layers costs 6 ms more.
+- **Tints of screen effects** (IMAD) are mixed as TESV.exe does it (0xc9fb50, 0xc9fe30, 0xc9fbd0): one mean colour of the weather's tint
+  and all effects', each by its amount, as strong as the strongest; the fade colour the same way; values one effect after the
+  other. Up to 1.2 the effect's tint came out a third too weak and the picture too bright. Conjuring shows it best: its
+  spells have the screen effect `MAGBanishImod` (3 s; the picture gets a fifth brighter, darker, brighter again). That is the
+  original's and has nothing to do with eye adaptation. MEASURED against a recording of the original, frame by frame.
+- **Parts that trail behind a creature** (BSLagBoneController): a wisp mother's scarves, an ice wraith's body, a witchlight, dwarven steam.
+- **Forces a model switches or fades by itself** in its particles (NiPSysModifierActiveCtlr, NiPSysGravityStrengthCtlr without a sequence).
+- **Light on edges** (soft, rim and back light of furs, wings, ice; the lighting shader's flags) on creatures; ice walls' back light is not done
+  (it needs new variants of the static programs).
+- **Scripts' PlayImpactEffect and PlayIdleWithTarget**: the impact set of the thing hit; the paired clip of two (`osk_actors_can_pair_led`,
+  script word `pair A IDLE B`). A dragon is not killed by the kill of a script's abstract effect; one that must land goes for its marker (`fly_way`).
+- **What lies over models by direction** (MATO; main_snow.cpp, world_snow.c): all of them now, not only snow: ice, moss, sulfur, each with its colour
+  (`osk_cover_tint`). The lichen of Falmer caves (`OSK_SNOWF_GLOW`) shines, hangs from the ceilings (its projection points up: ramp_scale < 0) and is a
+  pass of its own (`draw_lichen`), indoors only: whole triangles with a vertex within the angle (TESV.exe 0xb262b0), by the rock's own texture coordinates.
+  Only the bright cores of its picture are left (`|glows|2.5 200`, [ESTIMATED] from pictures of the original).
+- **Marks laid on the ground and walls** (osk/placed_marks.h, app_placed_marks.inc.h): 2,533 placed TXSTs (blood, burns, giants' paint, shadowmarks,
+  Falmer glow). Thrown up to 1000 units along the ref's +Y (TESV.exe 0x4dd620, 0xd15470), and as there on the triangles that are seen: `osk-snow
+  --geometry` (mark_shapes.cpp) cuts them out of the STATs and the land (straw and what is covered left out, 0.5 units of simplification). The game
+  reads those of the place he is in (Tamriel 1.7 MB), 48 at a time in the pool of decals; the 23 without triangles are laid by rays.
+- **What a place hangs before the camera** (`FXCameraAttachScript`, 785 triggers in 629 cells; RFCT flag 2): falling leaves and needles, drifting snow,
+  dust, mist, embers, drips. Now the game's own particle models in the camera's frame (y ahead, z up; TESV.exe 0x665d00), app_visual.inc.h. The big
+  fogs are a hundred sheets each: more than `VEIL_ROOM` pixels, and fewer are drawn, each as thick as those it stands for (`osk_particles_fx_veil`). The room
+  shrinks while frames come late (`osk_particles_veil_late`).
+- **What the exact eye cost**: the pass that measures the light is a GPU scene of its own and held everything up 0.8 ms a frame: now one frame in
+  eight (`LIGHT_EVERY`; each while a picture fades in). The light a solid pixel writes goes into the grade's own instruction (`osk_grade`).
+  Vita, 1.2.0 / with both / before: Whiterun 58 / 57 / 54 fps, Dragonsreach 58 / 58 / 55, Windhelm 59 / 57 / 51.
+- **OnUnload when a thing is switched off** (`osk_q_ref_off`): the original sends it wherever a model goes (0x4e6850). Windhelm's barricades left the
+  streets with the siege, the marks that close the ways there (L_NAVCUT) stayed, and nobody found a way to the gate.
+- **Numbers alone say nothing about a place** (PR #190 and what was like it): every interior starts its coordinates afresh, so somebody in another building
+  stands "a few feet away". Who is heard, scripts' sounds (`sound_from`), spells scripts cast and what hangs on things ask for the place first (`space_is_here`).
+- Checked against the original and right as they were: an ash pile glares white; Lydia walks off when put on the tundra.
+
 ## 1.2 (lead/1.1.4, 2026-12-27)
 
 - **Data**: records 23, ui 7, wardrobe 1 (new stage), lodblk 3; the converter runs these parts again and what depends on them (world map), nothing else.
@@ -2226,3 +2342,58 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   nobody is moved within reach of the player's eye, horses stay where they were left.
 - **PR #169-#172 (Andiweli)**: cart wheels, loading screens, Ulfric's gag, distant mountains. Changed on top: the loading screen's turn is marker x screen
   (0x87BE80), not one replacing the other, with zoom on up/down; `OSK_LODBLK_PX` is 24 (the PR: 16).
+
+## Linux host (converters)
+- **`cmake --build --preset host` failed on Linux before this**: three C++ test TUs include `engine/core/jobs.h`, whose
+  `#include <stdatomic.h>` g++ cannot compile at all (GCC's header is C-only before C++23, where libstdc++ took it over).
+  The header already had the right predicate for its `pending` member; the include is now inside the same
+  `#if` (`OSK_JOBS_NO_C_ATOMICS`). Clang never showed it, so the Mac build was green all along; `.github/workflows/linux.yml`
+  is what keeps GCC working now.
+- **Compound literals are not lvalues in C++**: `(const f32[3]){hp[0] + 20000.f, ...}` compiles under clang and is
+  "taking address of temporary array" under g++. Only the two with a non-constant initializer (quest_test.cpp) are
+  rejected; named arrays now.
+- **`default:` then a declaration** (`side_bot.inc.h`): the VitaSDK's GCC 10 refuses it (C23 allows it, host GCC 11 and
+  clang accept it), so the Vita build needs a `;` after the label. Every Vita TU compiles on a Linux host now; the VPK
+  still needs psp2cgc and Wine to link (`osk_shader_blob`).
+- **Directory order is not a conversion input**: the four places that enumerated the Data folder for `.bsa` files used
+  `readdir` order, which differs between APFS and ext4, and fed `opt.archive_files` / the LOD scan in that order.
+  `oska::list_dir` (sorted) replaces them, so a converted folder does not depend on the file system that made it.
+- **The `Strings` folder's case**: `StringTables::load_for_plugin` resolved the file name case-insensitively but joined
+  a literal `Strings`; it now takes the Data folder and goes through `read_file_nocase`, which resolves both (the seven
+  call sites lost their `+ "/Strings"`). `convert_all.py`'s `has_strings` does the same. The names of the data files
+  themselves are still opened as written: a Steam copy has Skyrim's own casing.
+- **Measured** (2026-12-25, GCC 11.4, Ubuntu, a Steam copy on ext4): host build clean, `ctest --preset host` 178/178,
+  `convert_all.py --only records,scripts,questai,env` 0 failures, records.osk 147 tables / 33.7 MB / string failures 0.
+- **First full run and verification on Linux** (2026-12-25, GCC 11.4, a Steam copy on ext4, converted onto a USB ext4
+  drive): all 33 stages `@@ END ok` in 1441 s, 6.4 GB, no stage failed. `check_textures.py`: 25158 models name 12725
+  textures, 10 missing, and all 10 are absent from Skyrim's own 62706 archived files (the game's own dangling
+  references). `test_suite.py --skyrim-data` PASS. `ctest` 174/178, nothing skipped: `stream_readiness_real`,
+  `test_bleak_falls_live`, `quest_50` and `test_scol_long_session` ran here for the first time and passed.
+- **Three findings the Linux run surfaced**, none of them the converter's (conversion reports no unresolved bindings:
+  51308 property values, unknown receiver type 0, unresolved dynamic name 0):
+  - `save_roundtrip_real`: the saved and reloaded quest blobs differ in 3 bytes of 362619, at the same three offsets on
+    every run: `RefState.flags` of refs 88, 148 and 163 gain `RS_LOADED` (`1u << 17`), which is the transient "its
+    scripts were told that it loaded" bit, not saved state. Everything else round trips byte for byte. Either the
+    digest should mask `RS_LOADED` or the arrival after a load sets it for refs that were not loaded when saved.
+  - `sync_io_real`: one 64-byte synchronous read on the game thread per route, `combat_frame` (app.c) -> `ui_say` ->
+    `ui_tab` (ui_data.c:26) -> `osk_rec_lookup_open` (rec_lookup.c:71): a lazy first-use table open. Whether it falls
+    before or after route start moves with timing, so it is a real T-P4 hole that a Mac can hide.
+  - `quest_50_full`: 137 quests completed with no forced stage, 4 of 74 chains with a problem. Two kinds: quests that
+    stall and have to be forced (MQ104 at 60 "setters: combat", MQ204, MQ206, CR02; MQ303/MQ304 not played), and
+    `script error: method call on None 'isenabled' in magictrap.firetrap @61` (MG chain 5x, DA09 6x), which is not in
+    the test's `ORIGINAL_TOO` list and may belong there.
+- **`test_ingame_*` has never run on Linux** before the `jobs.h` fix (they all link `ingame_harness.cpp`), and the
+  harness starts 2 job workers: `test_ingame_16_horses` fails about half the time, pinned to one core as well as free,
+  on an idle machine. Rerun a failure alone, as CLAUDE.md says, before reading anything into it.
+- **Paths that only ever worked on one machine**: `osk-sim`, `osk-navmesh` and `env_report` defaulted to
+  `/Users/jwalr/OpenSK-Vita-data/`, so every test that takes its data from a default skipped or failed elsewhere. They
+  now take `$OSK_DATA`, else `OSK_DEFAULT_DATA`, and `osk-sim` appends the trailing slash `$OSK_DATA` may lack,
+  because it joins paths by concatenation. (1.1.2 solved the same thing its own way, with `OSK_DEFAULT_DATA` from
+  `$ENV{HOME}` at configure time; rebased onto it, these two keep only the `$OSK_DATA` override and fall back to that
+  macro rather than re-deriving `$HOME`, which would have put an absolute build-machine path into a release, where the
+  macro is deliberately relative.) `scripts/test_suite.py` and `scripts/ingame_parity_test.py` hardcoded the
+  macOS Steam folder; both now call `convert_all.default_data()`. `tests/stream_readiness_test.py` and
+  `tests/sync_io_test.py` took the folder only as `argv[4]` and ignored `$OSK_DATA`.
+- `tests/sync_io_test.py` drops `OSK_SYNC_IO_TRACE` from the child environment, so the call stacks its own failure
+  message tells you to ask for never appear: run `osk-sim` yourself with `OSK_ROUTE`, `OSK_STREAM_SIM=card` and the
+  variable set. Not changed.

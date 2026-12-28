@@ -110,6 +110,7 @@ const struct OskQuality *osk_app_quality(void);
 /* Another profile while the game runs (the settings' mode): how far everything is loaded, seen and simulated. The renderer's part
  * is the caller's (app/quality_gfx.h). */
 void osk_app_set_quality(const struct OskQuality *q);
+OskGpuTexture osk_app_snow_glow(void); /* for osk_gfx_set_snow_glow, each frame */
 OskGpuTexture osk_app_snow_noise(void); /* for osk_gfx_set_snow_noise, each frame */
 f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 = off; the mains give it to the renderer */
 OskResult osk_app_init(const OskAppConfig *cfg);
@@ -123,6 +124,10 @@ u32 osk_app_test_aim(const f32 at[3]);
 u32 osk_app_test_swim(f32 *depth); /* one log line: where the player is in the water */
 struct OskMountState;
 const struct OskMountState *osk_app_test_mount(void); /* the horse under him (game/mount.h) */
+void osk_app_test_stance(int *sneaks, int *drawn); /* the player's */
+/* Plays that on it (NULL: nothing). Its parts in play now, and how many of them are not to be seen; m (NULL, or OSK_PROP_TRACKS of them): each one's place in the model. */
+u32 osk_app_test_prop(u32 ref, const char *play, u32 *hidden, f32 (*m)[12]);
+int osk_app_test_gate(u32 ref, int *open, f32 *t, int *solid); /* a gate or door that swings: what the quests say, how far it is, whether it is bumped into; 0: none here */
 void osk_app_test_view(int person); /* 1 = first, 3 = third */
 /* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
 int osk_app_mq_state(void);
@@ -135,6 +140,7 @@ int osk_app_mq_stage_of(const char *edid, u32 n); /* a main quest's stage by its
  * see it. osk_app_watch_due is 1 in the one frame to take it. The player himself does not turn. ref 0: off. */
 void osk_app_watch(u32 ref, f32 every);
 int osk_app_shot_shown(void); /* the camera goes with the player's last arrow or spell: 1 it flies, 2 it has struck */
+int osk_app_pair(u32 a, u32 idle, u32 b); /* test aid: Actor.PlayIdleWithTarget */
 void osk_app_finish_with(const char *move, int camera); /* test aid: finishing moves are this one ("-": as they come), by that camera path (-1: any) */
 int osk_app_finishing(void);  /* one plays */
 int osk_app_watch_due(void);
@@ -157,12 +163,14 @@ void osk_app_set_route_active(int on); /* suppresses background quest player Mov
 /* C2: out = eye adaptation exposure k, the last measured screen luma (-1 = none: the host estimates), point lights in view,
  * the adapted luminances Avg.x and Avg.y, the measured scene luminance before the grade */
 void osk_app_exposure_probe(f32 out[6]);
+extern void (*g_osk_app_draws)(OskDrawList *list);
 extern u32 g_osk_app_leave_out; /* tests: what is not drawn */
 #define OSK_LEAVE_EMIT 1u      /* what effect shaders give off (body_emit) */
 #define OSK_LEAVE_MEMBRANES 2u /* the layer they draw over bodies */
 #define OSK_LEAVE_PARTICLES 4u /* every other particle */
 #define OSK_LEAVE_ART 8u       /* models of effects */
 #define OSK_LEAVE_IMOD 16u     /* what scripts do to the whole picture */
+#define OSK_LEAVE_CLOUDS 32u   /* the cloud banks around the mountains (world_clouds) */
 void osk_app_eye_settle(void); /* the eye is adapted to the next pictures at once, as after a load (benchmark routes) */
 /* Fixed free camera at an eye position (capture mode, W2): yaw/pitch in radians, osk-view convention. */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch);
@@ -325,6 +333,7 @@ void osk_app_set_save_now(int (*fn)(int reason));
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
 /* The i-th creature the player has conjured and that is still there: its spell and the seconds left. 0 = no more. */
 int osk_app_player_summon(u32 i, u32 *spell, f32 *left);
+const char *osk_app_prompt(void); /* what the screen offers at the crosshair, "" nothing */
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
 struct OskUiMagic;

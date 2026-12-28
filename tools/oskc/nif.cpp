@@ -90,6 +90,7 @@ bool is_editor_marker_name(const std::string &n) {
 struct GeomData {
     std::vector<f32> pos, nrm, tan, bitan, uv, col;
     std::vector<u32> tris;
+    std::vector<u32> raw; // every triangle of the file, degenerate ones too: what segments count in
     u32 degenerate = 0;
     bool strips = false;
     f32 bound[4] = {0, 0, 0, 0};
@@ -507,6 +508,18 @@ private:
             std::memcpy(a.data(), w.m, 48);
             out_.node_world_by_name[o.name] = a;
             out_.node_parent_by_name[o.name] = pctx.parent;
+            std::set<s32> met;
+            for (s32 c = o.controller; valid(c) && met.insert(c).second;) {
+                Reader cr = block(c);
+                const s32 next = cr.s32_();
+                if (type(c) == "BSLagBoneController") {
+                    cr.skip(2 + 4 * 4 + 4); // flags, frequency .. stop, target
+                    NifFile::Lag l{o.name, cr.f32_(), 0.f, 0.f};
+                    l.turn = cr.f32_(), l.most = cr.f32_();
+                    out_.lags.push_back(l);
+                }
+                c = next;
+            }
         }
         if ((o.flags & 1) && b != unhide_) {
             if (!hidden) out_.stats.hidden_skipped++;
@@ -600,6 +613,17 @@ private:
             shader = r.s32_();
             alpha = r.s32_();
         }
+        struct Part { u32 first, tris; };
+        std::vector<Part> parts;
+        if (type(b) == "BSSegmentedTriShape") {
+            u32 np = r.u32_();
+            if (np > 255) throw ParseError("bad segment count");
+            for (u32 i = 0; i < np; i++) {
+                r.u8_(); // flags
+                u32 first = r.u32_(), tris = r.u32_();
+                parts.push_back({first, tris});
+            }
+        }
         if (skin >= 0 && !opt_.skinned) { out_.stats.skinned_skipped++; return; }
         if (!valid(data)) { out_.stats.geom_no_data++; return; }
         GeomData gd;
@@ -667,6 +691,12 @@ private:
         g.uv = std::move(gd.uv);
         g.col = std::move(gd.col);
         g.tris = std::move(gd.tris);
+        if (!parts.empty()) {
+            g.part.assign(nv, 0);
+            for (size_t i = 0; i < parts.size(); i++)
+                for (size_t k = parts[i].first; k < (size_t)parts[i].first + (size_t)parts[i].tris * 3 && k < gd.raw.size(); k++)
+                    g.part[gd.raw[k]] = (u8)i;
+        }
         if (skin >= 0) {
             g.skinned = true;
             std::memcpy(g.skin.shape_world, w.m, sizeof w.m);
@@ -727,6 +757,7 @@ private:
             for (u32 i = 0; i < ntri; i++) {
                 u32 a = r.u16_(), bb = r.u16_(), c = r.u16_();
                 if (a >= nv || bb >= nv || c >= nv) throw ParseError("triangle index out of range");
+                g.raw.insert(g.raw.end(), {a, bb, c});
                 if (a == bb || bb == c || a == c) { g.degenerate++; continue; }
                 g.tris.insert(g.tris.end(), {a, bb, c});
             }
@@ -1144,6 +1175,7 @@ private:
         const std::string &t = type(m);
         Reader r = block(m);
         const std::string mod_name = str(r);
+        ps.kinds[mod_name] = t;
         r.u32_();                    // order
         r.s32_();                    // target
         bool active = r.u8_() != 0;
@@ -1279,6 +1311,41 @@ private:
                 else if (is_life) ps.life = v;
                 else if (is_spd) ps.speed = v;
             }
+            return next;
+        }
+        if (t == "NiPSysModifierActiveCtlr" || t == "NiPSysGravityStrengthCtlr") {
+            NifParticleSystem::Own o;
+            o.works = t == "NiPSysModifierActiveCtlr";
+            o.a.source = NifShaderAnim::EFFECT_FLOAT;
+            o.a.ctlr_type = t;
+            o.a.flags = r.u16_();
+            o.a.frequency = r.f32_(), o.a.phase = r.f32_(), o.a.start = r.f32_(), o.a.stop = r.f32_();
+            r.s32_(); // target
+            const s32 interp = r.s32_();
+            o.whose = str(r);
+            check_consumed(r, c);
+            if (const auto k = ps.kinds.find(o.whose); k != ps.kinds.end()) o.kind = k->second;
+            // (a sequence's: read_psys_clips)
+            if (!valid(interp) || type(interp).compare(0, 7, "NiBlend") == 0 || (o.a.flags & 0x20u)) return next;
+            if (!o.works) {
+                read_anim_interpolator(interp, o.a);
+                if (o.a.interp_type != "NiFloatInterpolator") return next;
+            } else {
+                Reader v = block(interp);
+                o.on.push_back({o.a.start, v.u8_()});
+                if (const s32 vd = v.s32_(); valid(vd) && type(vd) == "NiBoolData") {
+                    Reader dr = block(vd);
+                    const u32 n = dr.u32_(), kt = n ? dr.u32_() : 1;
+                    if (n > 4096) throw ParseError("bad bool key count");
+                    if (n) o.on.clear();
+                    for (u32 i = 0; i < n; i++) {
+                        const f32 at = dr.f32_();
+                        o.on.push_back({at, dr.u8_()});
+                        dr.skip(kt == 2 ? 2 : kt == 3 ? 12 : 0);
+                    }
+                }
+            }
+            ps.own.push_back(std::move(o));
             return next;
         }
         if (t != "NiPSysEmitterCtlr" && !multi) {

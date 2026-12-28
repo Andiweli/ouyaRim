@@ -148,7 +148,7 @@ typedef struct OskQuestHooks {
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
     void (*actor_menu)(void *user, int menu, u32 actor); /* OSK_QMENU_*: Actor.ShowBarterMenu, ... */
     void (*show)(void *user, int what, f32 value, const char *name); /* OSK_QSHOW_* */
-    void (*map_marker)(void *user, u32 ref); /* ObjectReference.AddToMap: a place becomes known */
+    void (*map_marker)(void *user, u32 ref, int travel); /* ObjectReference.AddToMap: a place becomes known; travel 1: one can go there fast at once. EnableFastTravel: 2 off, 3 on */
     /* Message.ShowAsHelpMessage(event, duration, interval, max times): the help slot shows the message for `duration`
      * seconds, again every `interval` seconds up to `max_times` (0 = no limit) until the player does `event` ("Move",
      * "Look", ...). Message.ResetHelpMessage(event): max_times < 0, form 0. Without it: a kind-1 message. */
@@ -434,6 +434,7 @@ void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]);
 
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
+int osk_quest_ref_disabled_or(const OskQuestSys *qs, u32 ref, int placed); /* placed: whether it was placed disabled, for those the records do not list */
 /* The boxes within `reach` of `at` (indoors: all of the cell) that cut people's ways now: osk_nav_set_cuts. */
 typedef struct OskQuestNavCut { u32 ref; f32 pos[3], half[3], axis[2]; } OskQuestNavCut; /* axis: where its own x points */
 u32 osk_quest_nav_cuts(OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 reach, OskQuestNavCut *out, u32 max);
@@ -508,6 +509,8 @@ int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], 
 void osk_quest_put_ref(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
 /* Counts (mod 256) the times a script put the ref somewhere (MoveTo / SetPosition): another number = put it there now. */
 u32 osk_quest_ref_place_count(const OskQuestSys *qs, u32 ref);
+/* Somebody a script or a package had put in a place has left it on his own day: his schedule says where he is again. */
+void osk_quest_ref_went_on(OskQuestSys *qs, u32 ref);
 int osk_quest_ref_glides(const OskQuestSys *qs, u32 ref); /* a script has it on its way (TranslateTo) */
 
 /* Live world state the quest system asks the game for (all optional; set after create, kept across hook changes). */
@@ -622,7 +625,11 @@ typedef struct OskQuestAvFns {
     int (*skill)(void *user, int av, int op, f32 amount);
     s32 (*level)(void *user, u32 actor);
     void *user;
+    /* what the game itself adds to a value get() does not hold: what is worn, drunk and suffered, and with `base` only what
+     * one always has beyond osk_quest_av_born. What scripts set and change counts besides. */
+    f32 (*extra)(void *user, u32 actor, int av, int base);
 } OskQuestAvFns;
+f32 osk_quest_av_born(int av);
 void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns);
 /* T-SKILLS: an actor value as scripts and conditions see it (hooks first, then the module's store and the record
  * defaults: NPC_ health/magicka/stamina + 50, AI data, DNAM skill values). Returns 0 for an index the module cannot
@@ -725,7 +732,8 @@ enum {
     OSK_QASK_GRAPH_VARIABLE /* s, a = 0 float, 1 int, 2 bool: one the scripts did not set */,
     OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */,
     OSK_QASK_KNOCK_STATE /* OSK_QKNOCK_* of an actor */,
-    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */
+    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */,
+    OSK_QASK_PROP_LAST /* 1 = a prop in the last its model does (a claw door that goes down): nobody uses it any more */
 };
 /* RELA record between two actor bases. rank: -4 archnemesis .. 4 lover. assoc: ASTP form; parent: `a` is the association's
  * parent side (ASTP "parent" title); family: ASTP "family association" flag. */
@@ -776,7 +784,9 @@ enum { /* osk_quest_actor_state bits */
     OSK_QAS_PC_DIALOGUE_OFF = 1u << 12, OSK_QAS_PC_DIALOGUE_ON = 1u << 13, OSK_QAS_BLEEDOUT_DIALOGUE = 1u << 14, OSK_QAS_RESISTING_ARREST = 1u << 15,
     OSK_QAS_NO_FAST_TRAVEL = 1u << 16, OSK_QAS_ASH_PILE = 1u << 17, OSK_QAS_DEFERRED_DEAD = 1u << 18, OSK_QAS_EATEN = 1u << 19,
     OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23,
-    OSK_QAS_FIGHT_STOPPED = 1u << 24 /* StopCombat, StopCombatAlarm: until its next fight */
+    OSK_QAS_FIGHT_STOPPED = 1u << 24, /* StopCombat, StopCombatAlarm: until its next fight */
+    OSK_QAS_RAISED = 1u << 25,        /* a spell has it up again: it dies when that is over */
+    OSK_QAS_THRALL = 1u << 26         /* ... which it never is */
 };
 u32 osk_quest_actor_state(const OskQuestSys *qs, u32 ref);
 void osk_quest_set_actor_state(OskQuestSys *qs, u32 ref, u32 bits, int on);
@@ -784,9 +794,11 @@ f32 osk_quest_ref_scale(const OskQuestSys *qs, u32 ref);                /* SetSc
 int osk_quest_expression(const OskQuestSys *qs, u32 actor, s32 *mood, s32 *strength); /* SetExpressionOverride: 1 = set */
 u32 osk_quest_landing_marker(const OskQuestSys *qs, u32 actor);         /* SetForcedLandingMarker */
 f32 osk_quest_actor_alpha(const OskQuestSys *qs, u32 ref);              /* Actor.SetAlpha, 1 = opaque */
-/* An actor came into being in the game (its NPC_: `npc`): starts the scripts of its abilities that show on it (a ghost's, a
- * conjured familiar's: magicSetActorAlphaScript) and returns the EFSH it wears for good, 0 none. Once per actor. */
+/* An actor came into being in the game (its NPC_: `npc`): starts the scripts of its abilities and its race's (a ghost's look, a
+ * draugr's eyes, a storm atronach's cloud, a wispmother's shades) and returns the EFSH it wears for good, 0 none. Once per actor,
+ * and again when it was gone. */
 u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc);
+void osk_quest_actor_gone(OskQuestSys *qs, u32 ref);                    /* it is out of the loaded world: those scripts end */
 void osk_quest_actor_here(OskQuestSys *qs, u32 ref);                    /* he is loaded: his scripts begin and get OnLoad, once until he is gone */
 u32 osk_quest_looks_changed(OskQuestSys *qs);                           /* the next one whom a script gave or took an ability, 0 none */
 u32 osk_quest_added_spells(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* what AddSpell gave him */
@@ -861,7 +873,8 @@ enum { /* OskQuestCallbacks.service (the gift, barter and training menus themsel
     OSK_QSVC_FAVOR,         /* a follower's command mode: amount 1 begins, 0 is over */
     OSK_QSVC_INVEST,        /* Investor: amount: gold put into the shop (InvestAmount, 500) */
     OSK_QSVC_MASTER_TRADER, /* the perk was taken: amount: gold every merchant has more (the chests' leveled gold has it) */
-    OSK_QSVC_BRAWL          /* a fist fight is agreed on: amount: the rival's friend (reference), 0 none */
+    OSK_QSVC_BRAWL          /* a fist fight is agreed on: amount: the rival's friend (reference), 0 none */,
+    OSK_QSVC_WORD_TAUGHT    /* Game.TeachWord: actor: the word of power (WOOP) */
 };
 f32 osk_quest_game_setting_f(const OskQuestSys *qs, const char *name, f32 def);
 
@@ -878,7 +891,7 @@ u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32
  * are not resolved at runtime: any filter receives), then the story manager 'AIPL' event (osk_quest_item_acquired).
  * Returns the quests the AIPL event started. */
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type);
-/* `count` of `item` (a form, or a thing lying in the world) goes from `from` (0: nobody) into `to`'s bag, with the events of it. */
+/* `count` of `item` (a form, or a thing lying in the world) goes from `from` (0: nobody) into `to`'s bag, with the events of it (to 0: it is gone). */
 void osk_quest_item_moves(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to);
 /* A follower waits where he stands, or comes along again (the WaitingForPlayer value his packages ask for). */
 void osk_quest_actor_waits(OskQuestSys *qs, u32 actor, int on);
@@ -1287,6 +1300,7 @@ void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
  * tracked). Backs Actor.HasMagicEffect / HasMagicEffectWithKeyword and the matching condition functions. */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
 void osk_quest_magic_effect_over(OskQuestSys *qs, u32 target, u32 mgef);  /* this one has left them */
+void osk_quest_abilities_died(OskQuestSys *qs, u32 ref, int (*outlasts)(u32 mgef)); /* and those of its abilities, once it has heard of its death */
 void osk_quest_magic_effects_died(OskQuestSys *qs, u32 target, int (*outlasts)(u32 mgef)); /* they are dead: all but those that outlast a death have */
 int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on); /* an effect with conditions of an ability the player has: they hold, or no longer */
 int osk_quest_magic_effects_over(OskQuestSys *qs, u32 target, u32 spell); /* the app ended them before their time (0: every spell's): OnEffectFinish */
@@ -1350,6 +1364,7 @@ int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 /* ... the app gave the player an ability or took it (a cure, the race, a perk): the scripts of its effects start or end. */
 void osk_quest_player_ability_changed(OskQuestSys *qs, u32 spell, int added);
+void osk_quest_equip(OskQuestSys *qs, u32 actor, u32 item, int on); /* Actor.EquipItem, UnequipItem */
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
@@ -1387,9 +1402,16 @@ void osk_quest_set_teammate(OskQuestSys *qs, u32 actor, int on, int favors);
 int osk_quest_takes_orders(const OskQuestSys *qs, u32 actor); /* ... of one who does favours (its second argument) */
 int osk_quest_player_rank(OskQuestSys *qs, u32 actor);        /* relationship rank with the player, -4 archnemesis .. 4 lover */
 int osk_quest_reaction(OskQuestSys *qs, u32 a, u32 b);        /* of their factions: 0 neutral 1 enemy 2 ally 3 friend */
-u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
+u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander); /* (but for the raised dead) */
+/* What is left of `actor`, a pile of `base` where it lies (one, however often it is asked for). It goes when he lives again. */
+u32 osk_quest_make_ashes(OskQuestSys *qs, u32 actor, u32 base, const f32 pos[3], f32 heading);
+u32 osk_quest_ashes_of(const OskQuestSys *qs, u32 actor); /* the pile (its base is an ACTI), 0: none */
+const char *osk_quest_use_verb(const OskQuestSys *qs, u32 ref); /* an activator's own word for using it ("Search"), or "" */
+u32 osk_quest_raised(const OskQuestSys *qs, u32 *ref, u32 cap); /* the dead that a spell of the player's has up again (OSK_QAS_RAISED) */
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);
+/* One of those who fight the player just now, 0 nobody: he is in combat as long as anybody is with him (every frame). */
+void osk_quest_player_fights(OskQuestSys *qs, u32 whom);
 /* What it is doing has the Ignore Combat flag: it fights nobody meanwhile (Alduin on his rounds over Helgen's keep). */
 int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor);
 /* 1 when Actor.SetRestrained(true) or Actor.EnableAI(false) holds the actor still. */
@@ -1429,6 +1451,8 @@ void osk_quest_people_seed(OskQuestSys *qs);
  * of PlayAnimationAndWait waits for, and what scripts listen for on it as real OnAnimationEvents. Returns the receivers. */
 u32 osk_quest_prop_anim_end(OskQuestSys *qs, u32 ref, const char *event);
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);
+/* An event that comes of fighting: it is sent as the animation gets there (osk_quest_anim_event), and never made up. */
+int osk_quest_anim_of_fight(const char *name);
 typedef struct OskQuestAiStats {
     u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;

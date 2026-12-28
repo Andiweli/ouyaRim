@@ -11,7 +11,7 @@
 #include "world/world_landscape.h"
 #include "world/world_prop_int.h"
 
-#define PARTSETS 32u   /* props with parts of their own in play at once */
+#define PARTSETS 128u  /* props with parts of their own in play at once (Saarthal: 25 as one comes in, 23 of them the poles of one trap) */
 #define MATRICES 384u  /* per build */
 #define EVENTS 64u
 #define GRAVE 64u
@@ -200,6 +200,13 @@ static void parts_in(Prop *p) {
     if (set_ready(p->parts)) set_out(&p->prev), p->prev = p->parts; /* after: what both have stays in memory */
     else set_out(&p->parts);
     p->parts = (u8)(s + 1u);
+}
+
+u32 osk_world_prop_part_sets(u32 *of) {
+    u32 n = 0;
+    for (u32 s = 0; s < PARTSETS; s++) n += P.pt[s].used != 0;
+    if (of) *of = PARTSETS;
+    return n;
 }
 
 /* ---------------- entries ---------------- */
@@ -497,8 +504,7 @@ static u32 solid_parts(const Prop *p, int pose, OskWorldPropPart *out) {
     }
     for (u32 i = 0; i < n; i++) {
         f32 m[12];
-        if (t[i].flags & OSK_PROP_TRACK_PASSABLE) continue;
-        osk_prop_anim_sample(p->clip, &t[i], p->t, m);
+        if (t[i].flags & OSK_PROP_TRACK_PASSABLE || osk_prop_anim_sample(p->clip, &t[i], p->t, m) < 0) continue;
         out[k].mesh = track_mesh(&t[i]);
         osk_m34_mul(p->base, m, out[k++].world);
     }
@@ -627,6 +633,15 @@ static void whole_sphere(const Prop *p, const OskCellRef *r, f32 o[4]) { /* the 
     osk_m34_point(p->world, c, o);
     o[3] = r->sphere[3];
 }
+/* Its parts are not in memory yet, and the whole mesh has one that is not to be seen now (the claw in a puzzle door): it comes in
+ * a moment later than the rest of its cell. */
+static int parts_wait(const Prop *p) {
+    u32 n;
+    const OskPropTrack *t = p->posed == 2 && p->parts && !p->swap && !set_ready(p->parts) ? prop_tracks(p, &n) : NULL;
+    f32 m[12];
+    for (u32 i = 0; t && i < n; i++) if (osk_prop_anim_sample(p->clip, &t[i], p->t, m) < 0) return 1;
+    return 0;
+}
 u32 wp_build(u32 flip, const WpDraw **out) {
     P.ndraw = 0;
     for (u32 i = 0; i < P.n; i++) {
@@ -644,14 +659,14 @@ u32 wp_build(u32 flip, const WpDraw **out) {
             const OskPropTrack *t = parts ? osk_prop_anim_tracks(p->clip, seq) : NULL;
             for (u32 k = 0; parts && k < seq->track_count && k < P.pt[set - 1u].n; k++) {
                 f32 m[12];
-                osk_prop_anim_sample(p->clip, &t[k], at, m);
+                if (osk_prop_anim_sample(p->clip, &t[k], at, m) < 0) continue;
                 osk_m34_mul(p->base, m, m);
                 osk_m34_point(m, t[k].sphere, s);
                 s[3] = t[k].sphere[3] * p->scale;
                 draw_add(flip, p, P.pt[set - 1u].mesh[k], m, s, 1, t[k].flags & OSK_PROP_TRACK_LIT ? at : -1.f);
             }
         }
-        if (parts) continue;
+        if (parts || parts_wait(p)) continue;
         whole_sphere(p, r, s);
         if (p->swap) { /* another model: its own bounds once it has come in */
             f32 mn[3], mx[3];
@@ -795,11 +810,11 @@ u32 wp_moved_parts(u32 cell_id, u32 ref_index, OskWorldPropPart *out, f32 (*sphe
     if (n > max) n = max;
     for (u32 i = 0; i < n; i++) {
         f32 m[12];
-        osk_prop_anim_sample(p->clip, &t[i], p->t, m);
+        const int gone = osk_prop_anim_sample(p->clip, &t[i], p->t, m) < 0;
         osk_m34_mul(p->base, m, out[i].world);
-        out[i].mesh = t[i].flags & OSK_PROP_TRACK_PASSABLE ? 0 : track_mesh(&t[i]);
+        out[i].mesh = gone || t[i].flags & OSK_PROP_TRACK_PASSABLE ? 0 : track_mesh(&t[i]);
         osk_m34_point(out[i].world, t[i].sphere, sphere[i]);
-        sphere[i][3] = t[i].sphere[3] * p->scale;
+        sphere[i][3] = gone ? -1.f : t[i].sphere[3] * p->scale;
     }
     return n;
 }

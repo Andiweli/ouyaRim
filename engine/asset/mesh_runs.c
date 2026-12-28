@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asset/mesh_brim.h"
 #include "gfx/gfx_meshlod.h"
 
 static void run_box(OskMeshRun *r, const u16 *ix, u32 count, const u8 *vb, u32 stride, const s32 grow[3]) {
@@ -29,7 +30,7 @@ static inline u32 list_runs(u32 index_count) {
     return t < OSK_RUN_MIN_TRIS ? 1u : (t + OSK_RUN_TRIS - 1u) / OSK_RUN_TRIS;
 }
 
-OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size) {
+OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size, const OskMeshLevels *levels) {
     const u8 *pl = (const u8 *)payload;
     const OskMeshHeader *h = (const OskMeshHeader *)payload;
     if (size < sizeof *h || h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION || !h->submesh_count ||
@@ -41,19 +42,20 @@ OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size) {
         return NULL;
     const OskSubmesh *sm = (const OskSubmesh *)(pl + h->submesh_offset);
     const OskMeshLodTable *lt = osk_meshlod_table(h, size);
-    const OskMeshLodRange *lr = lt ? osk_meshlod_ranges(lt) : NULL;
+    const OskMeshLodRange *lr = levels ? osk_mesh_levels_ranges(levels) : lt ? osk_meshlod_ranges(lt) : NULL;
     const u32 ns = h->submesh_count, nk = ns * (1u + (lt ? lt->level_count : 0u));
-    const u16 *ib = (const u16 *)(pl + h->index_offset);
-#define LIST(k, first, count) \
-    const u32 first = (k) < ns ? sm[k].index_first : lr[(k) - ns].index_first, count = (k) < ns ? sm[k].index_count : lr[(k) - ns].index_count
+    const u16 *ib = (const u16 *)(pl + h->index_offset), *lib = levels ? osk_mesh_levels_indices(levels) : ib;
+#define LIST(k, ix, count) \
+    const u16 *ix = (k) < ns ? ib + sm[k].index_first : lib + lr[(k) - ns].index_first; \
+    const u32 count = (k) < ns ? sm[k].index_count : lr[(k) - ns].index_count
     u32 total = 0;
     for (u32 k = 0; k < nk; k++) {
         const OskSubmesh *s = &sm[k % ns];
-        LIST(k, first, count);
-        if ((u64)s->vertex_first + s->vertex_count > h->vertex_count ||
-            (u64)h->index_offset + ((u64)first + count) * 2u > size || count % 3u) return NULL;
+        LIST(k, ix, count);
+        if ((u64)s->vertex_first + s->vertex_count > h->vertex_count || count % 3u ||
+            ((k < ns || !levels) && (u64)h->index_offset + ((u64)(k < ns ? sm[k].index_first : lr[k - ns].index_first) + count) * 2u > size)) return NULL;
         for (u32 i = 0; i < count; i++)
-            if (ib[first + i] >= s->vertex_count) return NULL;
+            if (ix[i] >= s->vertex_count) return NULL;
         total += count ? list_runs(count) : 0u;
     }
     if (!total) return NULL;
@@ -66,7 +68,7 @@ OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size) {
     u32 *firsts = (u32 *)(r + 1), at = 0;
     OskMeshRun *run = (OskMeshRun *)(firsts + nk + 1u);
     for (u32 k = 0; k < nk; k++) {
-        LIST(k, first, count);
+        LIST(k, ix, count);
         firsts[k] = at;
         if (!count) continue;
         const OskMaterial *mt = (const OskMaterial *)(pl + h->material_offset) + sm[k % ns].material;
@@ -78,7 +80,7 @@ OskMeshRuns *osk_mesh_runs_build(const void *payload, u32 size) {
         }
         const u8 *vb = pl + h->vertex_offset + (size_t)sm[k % ns].vertex_first * h->vertex_stride;
         const u32 len = list_runs(count) == 1u ? count : OSK_RUN_TRIS * 3u;
-        for (u32 i = 0; i < count; i += len) run_box(&run[at++], &ib[first + i], count - i < len ? count - i : len, vb, h->vertex_stride, grow);
+        for (u32 i = 0; i < count; i += len) run_box(&run[at++], &ix[i], count - i < len ? count - i : len, vb, h->vertex_stride, grow);
     }
     firsts[nk] = at;
     return r;

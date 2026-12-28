@@ -1,6 +1,7 @@
 /* What the player gets for what he does, case by case, against tests/value_reference.inc: worked out from the original's
  * records by scripts/value_reference.py, which knows nothing of the engine. The cases that need the converted records
- * (spells, races, ingredients) run where $OSK_REAL_DATA or ~/OpenSK-Vita-data has a records.osk and are left out elsewhere. */
+ * (spells, races, ingredients) run where $OSK_REAL_DATA, $OSK_DATA or ~/OpenSK-Vita-data has a records.osk, and are
+ * left out elsewhere. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -272,8 +273,10 @@ static int engine_value(const Ref *r, double *got) {
 
 int main(void) {
     char path[512];
-    const char *e = getenv("OSK_REAL_DATA"), *home = getenv("HOME");
-    if (e) snprintf(path, sizeof path, "%s/records.osk", e);
+    const char *e = getenv("OSK_REAL_DATA");
+    if (!e || !*e) e = getenv("OSK_DATA");  /* what the rest of the suite is told, so one variable is enough */
+    const char *home = getenv("HOME");
+    if (e && *e) snprintf(path, sizeof path, "%s/records.osk", e);
     else snprintf(path, sizeof path, "%s/OpenSK-Vita-data/records.osk", home ? home : ".");
     OskPak *pak = osk_pak_mount(path);
     s_data = pak && osk_magic_data_open(&s_magic) && osk_rec_lookup_open(&s_race, OSK_FOURCC('R', 'A', 'C', 'E')) && osk_items_init() == OSK_OK;

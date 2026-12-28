@@ -117,6 +117,10 @@ bool read_prop_model(const std::vector<u8> &d, PropModel &out, std::string &err)
             }
             it->second.flags |= OSK_PROPN_VISIBILITY | (first.at(v.first) ? OSK_PROPN_SHOWN_FIRST : 0u) |
                                 (last.at(v.first) ? OSK_PROPN_SHOWN_LAST : 0u);
+            f32 when = q.start; // (the last change)
+            for (size_t i = 1; i < v.second.size(); i++) if (v.second[i].second != v.second[i - 1].second) when = v.second[i].first;
+            if (first.at(v.first) != last.at(v.first) && q.stop > q.start)
+                it->second.flags |= (u32)std::max(1L, std::lround(65535.f * std::clamp((when - q.start) / (q.stop - q.start), 0.f, 1.f))) << OSK_PROPN_WHEN;
         }
         for (auto &n : nodes) {
             if ((n.second.flags & OSK_PROPN_STILL) && !(n.second.flags & OSK_PROPN_VISIBILITY)) continue;

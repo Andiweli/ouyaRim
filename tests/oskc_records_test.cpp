@@ -21,6 +21,8 @@
 #include <osk/records_quest.h>
 #include <osk/world.h>
 
+#include <sys/stat.h>
+
 #include <memory>
 
 using namespace osk;
@@ -380,15 +382,17 @@ static void test_records() {
     tabl.insert(tabl.end(), strdata.begin(), strdata.end());
     esm::StringTables st;
     CHECK(st.add_table("Loc.esm", tabl.data(), tabl.size(), 0));
-    // A Windows copy can have different filename casing on a case-sensitive host.
-    char strings_dir[] = "/tmp/osk-strings-XXXXXX";
-    CHECK(mkdtemp(strings_dir) != nullptr);
-    const std::string path = std::string(strings_dir) + "/loc_german.strings";
+    // A Windows copy can have different casing for the Strings folder and the file on a case-sensitive host.
+    char data_dir[] = "/tmp/osk-strings-XXXXXX";
+    CHECK(mkdtemp(data_dir) != nullptr);
+    const std::string strings_dir = std::string(data_dir) + "/strings";
+    CHECK(mkdir(strings_dir.c_str(), 0700) == 0);
+    const std::string path = strings_dir + "/loc_german.strings";
     FILE *sf = std::fopen(path.c_str(), "wb");
     CHECK(sf != nullptr);
     if (sf) { CHECK(std::fwrite(tabl.data(), 1, tabl.size(), sf) == tabl.size()); std::fclose(sf); }
     esm::StringTables german;
-    CHECK(german.load_for_plugin(strings_dir, "Loc.esm", "German") == 1);
+    CHECK(german.load_for_plugin(data_dir, "Loc.esm", "German") == 1);
     CHECK(german.lookup("Loc.esm", 1) == "Loc Sword");
     // A translation in UTF-8 that has a few broken texts: the others stay what they are.
     {
@@ -405,13 +409,14 @@ static void test_records() {
         CHECK(sf != nullptr);
         if (sf) { CHECK(std::fwrite(zh.data(), 1, zh.size(), sf) == zh.size()); std::fclose(sf); }
         esm::StringTables chinese;
-        CHECK(chinese.load_for_plugin(strings_dir, "Loc.esm", "Chinese") == 1);
+        CHECK(chinese.load_for_plugin(data_dir, "Loc.esm", "Chinese") == 1);  // the Data folder now, not Strings
         CHECK(chinese.lookup("Loc.esm", 1) == t[0] && chinese.lookup("Loc.esm", 6) == "Iron");
         CHECK(chinese.lookup("Loc.esm", 7) == "Caf\xC3\xA9");
         std::remove(zp.c_str());
     }
     std::remove(path.c_str());
-    rmdir(strings_dir);
+    rmdir(strings_dir.c_str());
+    rmdir(data_dir);
 
     rec::Result r2;
     CHECK(rec::convert_records(lo2, &st, opt, r2, &err));

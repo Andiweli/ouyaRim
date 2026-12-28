@@ -111,6 +111,50 @@ class InstallerCopyTest(unittest.TestCase):
             pass
         self.assertIn("size 0", inst.compare_uncached(os.path.join(dest, "c.oswz"), os.path.join(self.out, "c.oswz")))
 
+    def test_a_reconverted_pak_is_not_kept(self):
+        # A pak converted again can keep its size and both ends while its middle differs. The cheap test must not call it
+        # up to date: on 2026-12-25 two stale paks stayed on a card, and only a full read found them.
+        conf = {"out": self.out}
+        vol = self.vita()
+        job = inst.CopyJob(conf, vol, self.files)
+        self.assertEqual(wait(job), "ok", "\n".join(job.log))
+        dest = inst.vita_target(vol)[0]
+        name = "d.osk"  # past the 16 MiB "big file" compare, so only its ends are read
+        src = os.path.join(self.out, name)
+        with open(src, "r+b") as f:
+            f.seek(self.files[name] // 2)
+            b = f.read(1)
+            f.seek(-1, 1)
+            f.write(bytes([b[0] ^ 0xFF]))
+        later = time.time() + 60  # convert_all wrote it after the copy on the card was made
+        os.utime(src, (later, later))
+        self.assertFalse(inst.same_file(src, os.path.join(dest, name), self.files[name]))
+        job = inst.CopyJob(conf, vol, self.files)
+        self.assertEqual(wait(job), "ok", "\n".join(job.log))
+        self.assertEqual(inst.compare_uncached(os.path.join(dest, name), src), "", "the stale pak was kept")
+
+    @unittest.skipIf(inst.WINDOWS, "the Windows read-back does not go through os.pread")
+    def test_a_short_read_is_not_a_difference(self):
+        # A read of a card can come back short without the file ending; comparing it with a full read reported a
+        # difference that was not there (2026-12-25: two good paks called bad, each at a chunk boundary).
+        conf = {"out": self.out}
+        vol = self.vita()
+        job = inst.CopyJob(conf, vol, self.files)
+        self.assertEqual(wait(job), "ok", "\n".join(job.log))
+        dest = inst.vita_target(vol)[0]
+        name = "d.osk"
+        card = os.path.join(dest, name)
+        full, ino = os.pread, os.stat(card).st_ino
+
+        def short(fd, n, off):  # only the card hands back less than was asked for, as a slow device may
+            if os.fstat(fd).st_ino == ino:
+                return full(fd, min(n, 512), off)
+            return full(fd, n, off)
+
+        with mock.patch.object(os, "pread", short):
+            why = inst.compare_uncached(card, os.path.join(self.out, name))
+        self.assertEqual(why, "", "a short read was taken for a difference")
+
     def test_room_for_the_copy(self):
         """a file that replaces an older one needs its whole size: the old one goes only once the new one is complete"""
         conf, vol, files = {"out": self.out}, self.vita(), dict(self.files)

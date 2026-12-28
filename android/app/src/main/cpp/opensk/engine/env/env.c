@@ -740,11 +740,11 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
             *v[i] = *v[i] * im->mult[i] + im->add[i];
             if (*v[i] < 0.0f) *v[i] = 0.0f;
         }
-        /* the modifier's tint over the weather's: all four values by its amount (so alone it shows with the square of it) */
-        const f32 ta = im->tint[3] > 1.0f ? 1.0f : im->tint[3];
-        if (ta > 0.0f) {
-            for (int i = 0; i < 3; i++) p->tint[i] += (im->tint[i] - p->tint[i]) * ta;
-            p->tint_amount += (ta - p->tint_amount) * ta;
+        /* the weather's tint and theirs: the mean, each by its amount, as strong as the strongest (TESV.exe 0xc9fb50, 0xc9fbd0) */
+        const f32 sum = p->tint_amount + im->tint_sum;
+        if (im->tint_sum > 0.0f && sum > 0.0f) {
+            for (int i = 0; i < 3; i++) p->tint[i] = (p->tint[i] * p->tint_amount + im->tint[i]) / sum;
+            p->tint_amount = fmaxf(p->tint_amount, im->tint[3]);
         }
     }
     finish_light(s, env->legacy_lighting);
@@ -879,7 +879,9 @@ static int point_in_poly(const OskEnvPoint *p, u32 n, f32 x, f32 y)
     return in;
 }
 
-/* Highest priority weather region of this worldspace containing the point. */
+/* Highest priority weather region of this worldspace containing the point. Its own regions only (TESV.exe 0x7537e0: the region's world is
+ * the cell's), never the parent's at the same coordinates: Shor's Hall had Tamriel's snow, Blackreach its rain. Towns with walls and
+ * most such worlds have a region of their own; the rest take their climate's weathers. */
 static u32 find_region(const OskEnv *env, f32 x, f32 y)
 {
     const OskEnvRegion *rg = TABLE(env, OskEnvRegion, regions);
@@ -888,7 +890,7 @@ static u32 find_region(const OskEnv *env, f32 x, f32 y)
     u32 best = OSK_ENV_NONE;
     for (u32 i = 0; i < env->hdr->regions.count; i++) {
         const OskEnvRegion *r = &rg[i];
-        if (r->world_form_id != env->world && (!env->parent_world || r->world_form_id != env->parent_world)) continue;
+        if (r->world_form_id != env->world) continue;
         if (best != OSK_ENV_NONE && r->priority <= rg[best].priority) continue;
         for (u32 k = 0; k < r->poly_count; k++) {
             const OskEnvPoly *p = &polys[r->poly_first + k];
@@ -1020,8 +1022,8 @@ void osk_env_set_legacy_lighting(OskEnv *env, int legacy) { env->legacy_lighting
 #define OSK_EYE_ADAPT_LEAST (1.0f / 256.0f)
 /* the adapt texture is never read below this (Skyrim SE's adapt pass: max(0.001, adapt)) */
 #define OSK_EYE_ADAPT_MIN 0.001f
-/* adapt_from_raw calls that take the measured luminance at once after osk_env_adapt_reset: the Vita's measurement is the
- * mean of the last four pictures, a frame or two late (gfx/gfx_luma.h) */
+/* adapt_from_raw calls that take the measured luminance at once after osk_env_adapt_reset: the Vita's measurement is
+ * two frames late (gfx/vita/gfx_post.c osk_gfx_scene_luma) */
 #define OSK_EYE_ADAPT_SNAP_CALLS 8u
 
 static f32 adapt_step(f32 at, f32 to, f32 rate)
@@ -1102,7 +1104,6 @@ int osk_env_set_exterior(OskEnv *env, u32 world_form_id)
     if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
     const OskEnvWorld *w = TABLE(env, OskEnvWorld, worlds) + i;
     env->world = w->form_id;
-    env->parent_world = w->parent;
     const u32 climate = w->climate ? find_id(env, env->hdr->climates, sizeof(OskEnvClimate), w->climate) : OSK_ENV_NONE;
     if (climate != env->climate) { /* another sky altogether */
         env->climate = climate;

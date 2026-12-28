@@ -30,7 +30,7 @@
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
 #define GFX_FRAME_TEXUNIT_FIRST 6u /* fragment units >= this are frame-bound (TEXUNIT6 uShadowMap), not material samplers */
-#define GFX_MAX_PROGRAMS 2560  /* ~2050 are made at the start (twins and debug variants included), the rest as they are
+#define GFX_MAX_PROGRAMS 3584  /* ~2350 are made at the start (twins and debug variants included), the rest as they are
                                 * first drawn. The sort key holds 11 bits: programs 2048 apart only share a bucket */
 #define GFX_POOL_NODES 16384
 #define GFX_MAIN_POOL_BYTES (32u << 20) /* what is above it: osk_gfx_spare_mb */
@@ -71,6 +71,7 @@ int gfx_mem_alloc(u32 size, u32 align, int prefer, GfxMem *out);
 void gfx_mem_free_deferred(const GfxMem *m);
 /* Immediate free: only for memory the GPU has never seen. */
 void gfx_mem_free_now(const GfxMem *m);
+void gfx_mem_trim(const GfxMem *m, u32 size); /* gives back what lies beyond its first `size` bytes, which the GPU never saw */
 /* Per-frame transient GPU memory (uncached main memory), valid for the current frame only. */
 void *gfx_frame_alloc(u32 size, u32 align);
 
@@ -175,7 +176,7 @@ static inline GfxProgram *gfx_program(int idx) {
 }
 extern s16 g_gfx_twin_nm_far[GFX_MAX_PROGRAMS], g_gfx_twin_cut[GFX_MAX_PROGRAMS], g_gfx_twin_dither[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_cpuskin[GFX_MAX_PROGRAMS], g_gfx_twin_fast_frag[GFX_MAX_PROGRAMS];
-extern s16 g_gfx_twin_pl1[GFX_MAX_PROGRAMS], g_gfx_twin_plv[GFX_MAX_PROGRAMS], g_gfx_twin_fol_nosoft[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_pl1[GFX_MAX_PROGRAMS], g_gfx_twin_plv[GFX_MAX_PROGRAMS], g_gfx_twin_plx[GFX_MAX_PROGRAMS], g_gfx_twin_fol_nosoft[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_no_spec[GFX_MAX_PROGRAMS], g_gfx_twin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_shi[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nosm[GFX_MAX_PROGRAMS], g_gfx_twin_skin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_snow[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS];
@@ -257,6 +258,10 @@ static inline int gfx_program_pl1_q(int idx, int lazy) {
 int gfx_program_plv(int idx); /* T-LIGHTSETS: per-vertex point-light twin */
 static inline int gfx_program_plv_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_plv, idx, lazy, gfx_program_plv);
+}
+int gfx_program_plx(int idx); /* a large lit effect's per-pixel twin */
+static inline int gfx_program_plx_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_plx, idx, lazy, gfx_program_plx);
 }
 int gfx_program_foliage_nosoft(int idx);
 static inline int gfx_program_foliage_nosoft_q(int idx, int lazy) {
@@ -385,7 +390,9 @@ extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
  * osk_gfx_scene_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
 void gfx_publish_frame(void);
-void gfx_luma_note(const OskFrameView *view); /* the world view this frame draws (osk_gfx_scene_luma) */
+void gfx_light_pass(void);   /* after the frame's last scene (gfx_post.c) */
+f32 gfx_light_range(void);
+void gfx_light_note(const OskFrameView *view); /* the world view this frame draws (osk_gfx_scene_luma) */
 /* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
 void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
@@ -450,6 +457,9 @@ typedef struct GfxSubDraw {
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
     u8 max_weights;          /* skinned: max non-zero bone weights per vertex in this submesh (1, 2, or 4) */
     u8 nm_tilt;              /* 1 = the normal map leans on average (mat_ub EXTRA1.xy): the far twin keeps that lean */
+    u8 eff_plain;            /* effect without Effect_Lighting, so without External_Emittance (the two always come together in Skyrim's
+                              * models): a placement's emittance colour is not for it */
+    f32 eff_edge;            /* eff_lit: how far apart its vertices are (the mean longest edge of a triangle, the mesh's own units) */
     u8 eff_lit;              /* effect (or particle) with SLSF2 Effect_Lighting and a lighting influence: lit by its light set
                                 through the _pl_v twin of its program (gfx_program_plv, osk_effect_light) */
     u8 at_two;               /* armour and weapons with holes: program_solid is their normal-mapped program; on a body they draw in two
@@ -487,7 +497,8 @@ typedef struct GfxMeshObj {
                                           it could be allocated, else lod_ranges_gpu */
     const OskMeshLodRange *lod_ranges_gpu; /* the payload's own table (CDRAM: ~uncached CPU reads; pre-T-V3b) */
     const OskMeshCellRange *lod_cells; /* v1.9 CPU copy [base + levels][submesh], NULL without table */
-    const u16 *lod_ib;       /* the payload's index array (header.index_offset) */
+    const u16 *lod_ib;       /* the payload's index array (header.index_offset), or lod_mem */
+    GfxMem lod_mem;          /* the levels' lists with their brims (asset/mesh_brim.h), ptr NULL = they are the payload's own */
     f32 lod_err[OSK_MESH_MAX_LODS];
     f32 sphere[4];           /* object-space mesh sphere (LOD distance) */
     f32 bmin[3], bmax[3];    /* object-space box (a distant LOD block's LOD distance) */

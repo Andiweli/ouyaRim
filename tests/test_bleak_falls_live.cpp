@@ -1,7 +1,7 @@
 // Bleak Falls Barrow, start to finish: MS13 (The Golden Claw) and MQ103 (Bleak Falls Barrow) played by the whole app
 // (osk_app_init / osk_app_frame) on the converted data, with the pad: walking, aiming with the stick, Cross, the sword.
 // Then what the same code does elsewhere: every claw door of the game, and traps and ambushes of other ruins.
-// Needs $OSK_REAL_DATA or ~/OpenSK-Vita-data/ (else skipped, 77). Data converted before the doors / quest_ai / anims_chars4
+// Needs $OSK_REAL_DATA, $OSK_DATA or ~/OpenSK-Vita-data/ (else skipped, 77). Data converted before the doors / quest_ai / anims_chars4
 // tools learnt 'PCLP', the DSTD stage numbers and the creatures' ambush clips is seen as such: what is *seen* to move is
 // then not asked for, the quests still are.
 // test_bleak_falls_live [part ...]: only those (start enter pillars web arvel crypt claw word boss exit turnin save doors others)
@@ -788,8 +788,10 @@ static void others() {
 }
 
 int main(int argc, char **argv) {
-    const char *e = std::getenv("OSK_REAL_DATA"), *home = std::getenv("HOME");
-    s_dir = e ? e : std::string(home ? home : "") + "/OpenSK-Vita-data/";
+    const char *e = std::getenv("OSK_REAL_DATA");
+    if (!e || !*e) e = std::getenv("OSK_DATA");  /* what the rest of the suite is told, so one variable is enough */
+    const char *home = std::getenv("HOME");
+    s_dir = e && *e ? e : std::string(home ? home : "") + "/OpenSK-Vita-data/";
     if (s_dir.back() != '/') s_dir += '/';
     struct stat sb;
     for (const char *f : {"interiors.osk", "scripts.osk", "quest_ai.osk", "doors.osk", "anims.osk", "navmesh.osk"})

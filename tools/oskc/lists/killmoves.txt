@@ -266,3 +266,10 @@ paired |meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx|mes
 paired |meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx|meshes/actors/sharedkillmoves/1stperson/human&wolf/paired_2hmkillmovewolfb.hkx|meshes/actors/character/_1stperson/animations/killmoves/2hmkillmovewolfb.hkx
 paired |meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx|meshes/actors/sharedkillmoves/1stperson/human&wolf/paired_2hwkillmovewolfa.hkx|meshes/actors/character/_1stperson/animations/killmoves/2hwkillmovewolfa.hkx
 paired |meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx|meshes/actors/sharedkillmoves/1stperson/human&sabrecat/paired_1hmkillmove_sabrecat.hkx|meshes/actors/character/_1stperson/animations/killmoves/1hmkillmovesabrecat.hkx
+# what scripts have two do together (Actor.PlayIdleWithTarget): the Companions' blood ritual, the wolf spirit let out
+skeleton meshes/actors/werewolfbeast/character assets/skeleton.hkx
+project meshes/actors/werewolfbeast/character assets/skeleton.hkx WerewolfBeastProject.txt meshes/actors/werewolfbeast
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&werewolf/paired_wwcutwrist.hkx|meshes/actors/character/animations/killmoves/wwcutwrist.hkx
+paired 2_|meshes/actors/werewolfbeast/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&werewolf/paired_wwcutwrist.hkx|meshes/actors/werewolfbeast/animations/killmoves/2_wwcutwrist.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_extractwerewolfspirit.hkx|meshes/actors/character/animations/killmoves/extractwerewolfspirit.hkx
+paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_extractwerewolfspirit.hkx|meshes/actors/canine/animations/killmoves/2_extractwerewolfspirit.hkx

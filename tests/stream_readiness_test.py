@@ -12,7 +12,8 @@ import json, os, subprocess, sys
 
 def main():
     sim, route, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    data = sys.argv[4] if len(sys.argv) > 4 else os.path.expanduser('~/OpenSK-Vita-data/')
+    data = (sys.argv[4] if len(sys.argv) > 4 else
+            os.environ.get('OSK_DATA') or os.path.expanduser('~/OpenSK-Vita-data/'))
     if not data.endswith('/'): data += '/'
     if not os.path.exists(data + 'world_tamriel.osk') or not os.path.exists(data + 'meshes.osk'):
         print('SKIP: no converted paks in', data); return 77

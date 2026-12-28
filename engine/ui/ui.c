@@ -808,7 +808,7 @@ static void draw_map(const OskUiDraw *d, const OskUiContext *c) {
     u32 ns = 0;
     for (u32 i = 0; i < nm; i++) {
         const OskUiMarker *m = &mk[i];
-        if (m->at.world != c->world_form || (!m->discovered && !U.map_all)) continue;
+        if (m->at.world != c->world_form || (!m->discovered && !U.map_all) || osk_ui_map_off(m)) continue;
         f32 dx = (m->at.pos[0] - cx) / scale, dy = (cy - m->at.pos[1]) / yscale;
         if (fabsf(dx) >= MAP_COLS / 2 || fabsf(dy) >= MAP_ROWS / 2) continue;
         f32 dist = dx * dx + dy * dy;

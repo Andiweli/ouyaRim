@@ -158,6 +158,12 @@ static int aimed_at(const OskQuestSys *qs, const QNearUse *n, const OskQuestUseR
     return HIT_CONE;
 }
 
+/* A claw door's rings and keyhole have gone into the ground; their bounds are where they were placed. */
+static int used_up(const OskQuestSys *qs, u32 ref) {
+    f32 v = 0.f;
+    return qs->cb.query && qs->cb.query(qs->cb.user, OSK_QASK_PROP_LAST, ref, 0, 0, NULL, &v) && v != 0.f;
+}
+
 u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out) {
     if (out) memset(out, 0, sizeof *out);
     if (!qs || !ray || qs->player_cell != qs->near_cell) return 0;
@@ -175,7 +181,7 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
         f32 d = 0.f;
         const int how = aimed_at(qs, n, ray, fwd, wall, &d);
         if (how == HIT_NONE || how > best_how || (how == best_how && d >= best_d)) continue;
-        if (osk_quest_ref_disabled(qs, n->ref) || osk_q_destroyed(qs, n->ref)) continue;
+        if (osk_quest_ref_disabled(qs, n->ref) || osk_q_destroyed(qs, n->ref) || used_up(qs, n->ref)) continue;
         best = n, best_how = how, best_d = d;
     }
     if (!best) return 0;
@@ -193,7 +199,7 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
 }
 int osk_quest_usable(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; qs && ref && i < qs->nnear; i++)
-        if (qs->near_use[i].ref == ref) return qs->near_use[i].use && !qs->near_use[i].gone && !osk_quest_ref_disabled(qs, ref) && !osk_q_destroyed(qs, ref);
+        if (qs->near_use[i].ref == ref) return qs->near_use[i].use && !qs->near_use[i].gone && !osk_quest_ref_disabled(qs, ref) && !osk_q_destroyed(qs, ref) && !used_up(qs, ref);
     return 0;
 }
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {

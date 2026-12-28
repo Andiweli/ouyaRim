@@ -7,6 +7,7 @@
 #include "esm_reader.h"
 #include "matanim.h"
 #include "mesh.h"
+#include "nif_parts.h"
 #include "nif_seq.h"
 #include "texture_driver.h"
 #include "util.h"
@@ -153,19 +154,29 @@ int main(int argc, char **argv) {
     for (const auto &[p, art] : paths) {
         std::vector<u8> d;
         const auto from = source.find(p);
-        const std::string &file = from != source.end() ? from->second : p;
+        std::string file = from != source.end() ? from->second : p;
+        const int part = split_part(file);
         if (!bsa.find(file) || !bsa.extract(file, d, &err)) continue;
         static const char kSeq[] = "NiControllerSequence", kNode[] = "NamedNode&", kMulti[] = "MultiTechnique", kSkin[] = "SkinInstance";
         const bool seqs = std::search(d.begin(), d.end(), kSeq, kSeq + sizeof kSeq - 1) != d.end();
         const bool node = std::search(d.begin(), d.end(), kNode, kNode + sizeof kNode - 1) != d.end();
-        // parts on several bones, or a skin of its own: nothing that hangs on one bone
+        static const char kBody[] = "NPC ";
+        // parts on several bones (each is a model of its own, nif_parts.h), or a skin for the whole body: nothing that hangs on one
         const bool spread = art && (std::search(d.begin(), d.end(), kMulti, kMulti + sizeof kMulti - 1) != d.end() ||
-                                    std::search(d.begin(), d.end(), kSkin, kSkin + sizeof kSkin - 1) != d.end());
+                                    (!node && std::search(d.begin(), d.end(), kSkin, kSkin + sizeof kSkin - 1) != d.end() &&
+                                     std::search(d.begin(), d.end(), kBody, kBody + sizeof kBody - 1) != d.end()));
         if (art ? !node && !spread : !seqs) continue;
         OskBodyFxModel m{};
         m.key = osk_path_key(p.c_str());
         NifFile nif;
         if (!nif_parse(d.data(), d.size(), nif, err)) { std::printf("%s: FAILED %s\n", p.c_str(), err.c_str()), failed++; continue; }
+        if (part >= 0) {
+            const std::vector<NifPart> parts = nif_parts(d, nif.blocks);
+            if ((size_t)part >= parts.size()) { std::printf("%s: FAILED no such part\n", p.c_str()), failed++; continue; }
+            m.node = osk_anim_name_hash(parts[(size_t)part].bone.c_str());
+            o.models.push_back(m);
+            continue;
+        }
         if (art) { // (NiStringsExtraData "AttachT": the length, then the text)
             const auto at = std::search(d.begin(), d.end(), kNode, kNode + sizeof kNode - 1);
             u32 n = 0;

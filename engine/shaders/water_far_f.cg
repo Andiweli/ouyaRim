@@ -14,5 +14,6 @@ half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, float3 vEye : TEXCO
     half2 s = (n.xy + (half)0.099) * ex1.w;
     half glint = (exp2(ex1.x * log2(max(saturate(rdl), (half)0.0001))) + exp2(-dot(s, s))) * ex1.z;
     half3 c = vSky + (half3)uFrame[OSK_F_SUN_DISC].rgb * glint;
-    return half4(osk_grade(osk_apply_fog(c, vFog)), (half)1.0);
+    c = osk_grade(osk_apply_fog(c, vFog));
+    return half4(c, OSK_LIGHT);
 }

@@ -1,0 +1,8 @@
+/* A see-through person: a face with its tint (gfx_program_veil). */
+#define OSK_DITHER 1
+#define OSK_VEIL 1
+#define OSK_FACEGEN 1
+#define OSK_SS 1
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#include "inc_litnm_frag.cg"

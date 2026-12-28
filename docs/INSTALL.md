@@ -21,7 +21,9 @@ are for your own use and must never be shared.
 | Python 3 | Mac: comes with the Xcode command line tools (`xcode-select --install`). Windows: included in the download |
 | A USB cable | to copy the files to the Vita |
 
-Linux is not packaged yet; from a checkout the same tools run there too (see the README).
+Linux is not packaged yet; from a checkout the same tools build and run there with GCC or Clang (see the README).
+ffmpeg comes from the distribution (`apt install ffmpeg`), and the installer finds a Vita mounted under
+`/media/<you>` or `/run/media/<you>`.
 
 ## Install
 

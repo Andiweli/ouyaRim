@@ -30,6 +30,7 @@
  *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
  *                 worn ARMAs, loot; then exits
  * OSK_REACH="PLACE X Y Z GX GY GZ [doors]": could a player with a controller get from there to there? (host/reach.h)
+ * OSK_FACTS=1: tells who stands in a T-pose or is frozen (host/facts.h, scripts/side_by_side.py).
  * OSK_PACE=FILE: where everybody walks and who sends them there, ten times a second (host/pace.h, scripts/pace_report.py).
  * OSK_SOAK="DIR [every=S burst=N health=S seed=N]": random saves and loads, compared, and memory lines (host/soak.h).
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
@@ -37,6 +38,7 @@
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/app_saves.h"
 #include "dialogue/dialogue.h"
+#include "app/host/facts.h"
 #include "app/host/pace.h"
 #include "app/host/reach.h"
 #include "app/host/soak.h"
@@ -797,8 +799,23 @@ static int people_census(const char *levels, const char *file) {
 
 #include "app/side_brain.h"
 void side_player_init(const char *data); /* host/side_player.c */
+/* The converted data, as every host test names it: $OSK_DATA, else the folder the build was configured with
+ * (OSK_DEFAULT_DATA, which a release build keeps relative so no folder of the build machine goes out with it).
+ * --data overrides it. */
+static const char *default_data_dir(void) {
+    static char buf[1024];
+    const char *d = getenv("OSK_DATA");
+    if (d && *d) { /* paths are joined by concatenation, so the folder needs its trailing slash */
+        size_t n = strlen(d);
+        snprintf(buf, sizeof buf, "%s%s", d, n && d[n - 1] == '/' ? "" : "/");
+        return buf;
+    }
+    snprintf(buf, sizeof buf, "%s/", OSK_DEFAULT_DATA);
+    return buf;
+}
+
 int main(int argc, char **argv) {
-    const char *data = OSK_DEFAULT_DATA "/", *csv = NULL, *json = NULL;
+    const char *data = default_data_dir(), *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
     f32 x = 0, y = 0, z = -1e10f, heading = 0.35f;
     int have_xy = 0, still = 0, have_heading = 0, have_pose = 0;
@@ -1108,6 +1125,7 @@ int main(int argc, char **argv) {
         map_tick(F);
         soak_frame(F, dt, (u32)(osk_time_us() - frame_t));
         pace_frame((u32)f, dt);
+        facts_frame(dt);
         if (F && F->transition == OSK_APP_TRANSITION_LOADING && app_script_state() == 1) usleep(1000); /* with --fast a load was a minute of the script */
         if (app_script_frame(F, dt)) break;
         hgp_frame(); /* T-VMEM */

@@ -117,6 +117,7 @@ typedef struct OskHudNote {
     u8 obj_count;
     u8 kind;          /* 0 quest update, 1 skill increase (level meter), 2 level up text */
     u16 level;        /* skill note: player level shown next to the meter */
+    char dragon[16];  /* a word of power under the title, as it is written for the dragons' letters ("F4" is "Fah") */
     f32 start, end;   /* skill note: level progress before / after (0..1; end >= 1 = the player levelled) */
 } OskHudNote;
 
@@ -198,6 +199,9 @@ int osk_hud_quest_update(OskHud *h, const char *quest_name, const char *status, 
  * level progress meter filling from `start` to `end` (0..1) next to "Level Progress <level>"; end >= 1 shows the
  * "LEVEL UP" title afterwards and bumps the level number. Returns 0, -1 when the queue is full. */
 int osk_hud_skill_update(OskHud *h, const char *title, u32 level, f32 start, f32 end);
+/* A word of power learned (QuestNotification SHOUT_UPDATE): the shout's name and under it the word in dragon letters (its
+ * text as the WOOP record has it). Returns 0, -1 when the queue is full. */
+int osk_hud_shout_update(OskHud *h, const char *shout, const char *word);
 /* T-HUD2: top-left message (HUDMenu ShowMessage: "Iron Sword added", "You don't have enough magicka"). Returns 0, -1
  * when the queue is full (the rect HUD ignores messages). */
 int osk_hud_message(OskHud *h, const char *text);

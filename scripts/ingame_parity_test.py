@@ -25,8 +25,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STEAM = Path.home() / "Library/Application Support/Steam/steamapps/common/Skyrim/Data"
-NAMES = {1: "Bleak Falls Barrow", 2: "Riverwood", 3: "Whiterun, shops at night", 4: "quest lines", 5: "mages", 6: "combat", 7: "enchanting and values", 8: "guild work", 9: "menus and saves", 10: "things quests place", 11: "voices", 12: "Whiterun's gate", 13: "bows and staffs", 14: "carrying", 15: "swimming", 16: "horses", 17: "horses to buy", 18: "one's own horse", 19: "carriages", 20: "a follower's orders", 21: "the werewolf", 22: "disarmed, frightened", 23: "steps to every side", 24: "what blows and spells carry", 25: "every kind's attacks", 26: "guards", 27: "vampirism", 28: "ways out", 29: "a brawl", 30: "finishing moves", 31: "who warns first", 32: "an arrow's flight"}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import convert_all  # noqa: E402  (Steam lookup for macOS, Windows and Linux, and $SKYRIM_DATA)
+
+STEAM = Path(convert_all.default_data())
+NAMES = {1: "Bleak Falls Barrow", 2: "Riverwood", 3: "Whiterun, shops at night", 4: "quest lines", 5: "mages", 6: "combat", 7: "enchanting and values", 8: "guild work", 9: "menus and saves", 10: "things quests place", 11: "voices", 12: "Whiterun's gate", 13: "bows and staffs", 14: "carrying", 15: "swimming", 16: "horses", 17: "horses to buy", 18: "one's own horse", 19: "carriages", 20: "a follower's orders", 21: "the werewolf", 22: "disarmed, frightened", 23: "steps to every side", 24: "what blows and spells carry", 25: "every kind's attacks", 26: "guards", 27: "vampirism", 28: "ways out", 29: "a brawl", 30: "finishing moves", 31: "who warns first", 32: "an arrow's flight", 33: "as the original"}
 NEEDED = ("records.osk", "interiors.osk", "world_tamriel.osk", "scripts.osk")
 # what is converted again: file (and what comes with it), tool, its arguments
 TABLES = (

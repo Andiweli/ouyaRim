@@ -321,14 +321,20 @@ int osk_ui_open_staff_enchanter(u32 furniture);
 /* ---- the map's places (ui_map.c), the journal (ui_records.c) ---- */
 typedef struct OskUiMarker {
     OskMapMarker at;
-    u8 discovered;
+    f32 reveal;    /* how near one must come to discover it */
+    u8 discovered; /* been there: one can travel there fast */
+    u8 heard;      /* told of (ObjectReference.AddToMap) or known to everybody: on the map, but no way to travel there yet */
 } OskUiMarker;
+/* Is this marker switched off now (an army's camp in peace, a fort's other owner)? NULL = none ever is. */
+void osk_ui_map_set_off_fn(int (*off)(u32 ref));
+int osk_ui_map_off(const OskUiMarker *m);
 /* place: the interior cell or the world. Lifts the fog of war around the player.
  * Discovers markers within the radius (Skyrim-like: walking near a location reveals it). Cheap (call per frame). */
 void osk_ui_map_update(const f32 player_pos[3], u32 place, int interior);
 u32 osk_ui_map_markers(const OskUiMarker **out);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
-void osk_ui_map_discover(u32 ref);
+void osk_ui_map_travel(u32 ref, int on); /* can one travel there fast (as after having been there)? */
+int osk_ui_map_hear_of(u32 ref);   /* it is on the map from now on; 1 = it was not */
 void osk_ui_map_reset_discovered(void);
 void osk_ui_map_show_all(int on); /* map screen: undiscovered markers too */
 typedef struct OskUiMapView {

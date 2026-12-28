@@ -23,19 +23,29 @@ bool read_file(const std::string &path, std::vector<u8> &out) {
     return ok;
 }
 
+std::vector<std::string> list_dir(const std::string &dir) {
+    std::vector<std::string> names;
+    if (DIR *d = opendir(dir.c_str())) {
+        while (const dirent *e = readdir(d)) {
+            const std::string n = e->d_name;
+            if (n != "." && n != "..") names.push_back(n);
+        }
+        closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 bool read_file_nocase(const std::string &dir, const std::string &rel, std::vector<u8> &out) {
     if (read_file(dir + "/" + rel, out)) return true;
     const size_t cut = rel.find('/');
     const std::string first = rel.substr(0, cut);
     std::string found;
-    if (DIR *d = opendir(dir.c_str())) {
-        while (const dirent *e = readdir(d))
-            if (!strcasecmp(e->d_name, first.c_str())) {
-                found = e->d_name;
-                break;
-            }
-        closedir(d);
-    }
+    for (const std::string &n : list_dir(dir))
+        if (!strcasecmp(n.c_str(), first.c_str())) {
+            found = n;
+            break;
+        }
     if (found.empty()) return false;
     return cut == std::string::npos ? read_file(dir + "/" + found, out) : read_file_nocase(dir + "/" + found, rel.substr(cut + 1), out);
 }

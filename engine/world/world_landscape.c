@@ -122,7 +122,7 @@ typedef struct WaterType {
     OskResTexture tex;
     OskGpuMesh mesh;
     OskGpuTexture bound; /* what the mesh samples: the texture's handle changes when its full mips arrive */
-    u8 failed;
+    u8 wait; /* no memory for its mesh: asked for again after so many updates */
 } WaterType;
 
 static struct {
@@ -1287,7 +1287,7 @@ static void water_dead_flush(void) {
 }
 
 static void water_type_update(WaterType *w) {
-    if (!w || w->failed || !L.gpu) return;
+    if (!w || !L.gpu || (w->wait && w->wait--)) return;
     if (!w->tex) {
         const OskWaterType *t = water_type(w->form);
         u64 key = t ? t->noise_texture_key[0] : 0;
@@ -1310,7 +1310,7 @@ static void water_type_update(WaterType *w) {
     int create_failed;
     w->mesh = water_mesh_build(w->form, tex, WATER_GRID, NULL, &create_failed);
     w->bound = tex;
-    if (create_failed) w->failed = 1;
+    if (create_failed) w->wait = 120;
 }
 
 /* Water plane mesh for a WATR type, built once its noise (normal) texture is resident.

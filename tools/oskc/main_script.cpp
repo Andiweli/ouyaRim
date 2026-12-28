@@ -2,8 +2,8 @@
 //   osk-script parse  --data <Skyrim/Data>                 parse every scripts/*.pex (Misc.bsa + Update.bsa)
 //   osk-script dump   --data <dir> <ScriptName>            disassemble one script
 //   osk-script dumpall --data <dir> <outdir>               disassemble every script into <outdir>/<name>.txt
-//   osk-script convert --data <dir> [--out scripts.osk]       compile all scripts (+ ESM VMAD bindings) into a pak,
-//                                                           write scripts_report.txt next to it
+//   osk-script convert --data <dir> [--out scripts.osk] [--also FILE.pex]...  compile all scripts (+ ESM VMAD bindings) into a
+//                                                           pak, write scripts_report.txt next to it
 #include "plugin_list.h"
 #include "bsa.h"
 #include "pex.h"
@@ -168,6 +168,7 @@ static int cmd_parse() {
 }
 
 static std::string g_out = OSK_DEFAULT_DATA "/scripts.osk";
+static std::vector<std::string> g_also;  // --also FILE.pex: scripts that are in no archive (scripts/side_by_side.py's probe)
 
 static bool load_all(oska::BsaSet &set, script::Compiler &c, size_t *count) {
     *count = 0;
@@ -183,6 +184,22 @@ static bool load_all(oska::BsaSet &set, script::Compiler &c, size_t *count) {
         c.add(std::move(f));
         (*count)++;
     }
+    for (const std::string &p : g_also) {
+        std::vector<u8> b;
+        std::string err;
+        auto f = std::make_unique<pex::File>();
+        if (FILE *in = std::fopen(p.c_str(), "rb")) {
+            u8 buf[4096];
+            for (size_t n; (n = std::fread(buf, 1, sizeof buf, in)) > 0;) b.insert(b.end(), buf, buf + n);
+            std::fclose(in);
+        }
+        if (!pex::parse(b.data(), b.size(), *f, &err)) {
+            std::fprintf(stderr, "error: %s: %s\n", p.c_str(), err.c_str());
+            return false;
+        }
+        c.add(std::move(f));
+        (*count)++;
+    }
     return true;
 }
 
@@ -194,7 +211,7 @@ static int cmd_convert() {
     oska::Timer t;
     script::Compiler c;
     size_t n = 0;
-    load_all(set, c, &n);
+    if (!load_all(set, c, &n)) return 1;
     double t_load = t.sec();
     std::string err;
     c.compile(&err);
@@ -589,6 +606,7 @@ int main(int argc, char **argv) {
         std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) g_data = argv[++i];
         else if (a == "--out" && i + 1 < argc) g_out = argv[++i];
+        else if (a == "--also" && i + 1 < argc) g_also.push_back(argv[++i]);
         else pos.push_back(a);
     }
     if (pos.empty()) {

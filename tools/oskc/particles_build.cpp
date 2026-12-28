@@ -58,9 +58,73 @@ void PsysBuildStats::add(const PsysBuildStats &o) {
     addon += o.addon;
 }
 
+// What the controllers that need no clip do to its modifiers, and how strong its shader is then: all of it on one clock, which
+// goes round once in the time the longest of them takes.
+struct OwnTime { NifParticleSystem::Clip c; std::vector<std::array<f32, 2>> alpha; NifShaderAnim t; bool any = false; };
+static OwnTime psys_own(const NifParticleSystem &ps, const std::vector<std::array<f32, 2>> &alpha) {
+    OwnTime o;
+    if (ps.own.empty()) return o;
+    auto len = [](const NifShaderAnim &a) { return std::max(a.stop - a.start, 0.f) / (a.frequency > 0.f ? a.frequency : 1.f); };
+    f32 all = 0.f;
+    bool round = false;
+    auto look = [&](const NifShaderAnim &a) { all = std::max(all, a.cycle() == 1 ? 2.f * len(a) : len(a)), round |= a.cycle() != 2; };
+    for (const auto &x : ps.own) look(x.a);
+    if (!alpha.empty()) look(ps.own_alpha);
+    // its keys over that time, again and again if it is shorter and goes round
+    auto spread = [&](const NifShaderAnim &a, const std::vector<std::array<f32, 2>> &k, bool steps) {
+        std::vector<std::array<f32, 2>> r;
+        const f32 l = len(a), by = a.frequency > 0.f ? a.frequency : 1.f;
+        const int times = a.cycle() != 2 && l > 1e-3f ? std::min(16, (int)std::ceil(all / l - 0.01f)) : 1;
+        auto at = [&](f32 t) {
+            size_t i = 0;
+            while (i < k.size() && k[i][0] <= t) i++;
+            if (!i || i == k.size() || steps) return i ? k[i - 1][1] : k[0][1];
+            const f32 d = k[i][0] - k[i - 1][0];
+            return d > 1e-6f ? k[i - 1][1] + (k[i][1] - k[i - 1][1]) * (t - k[i - 1][0]) / d : k[i][1];
+        };
+        for (int n = 0; n < times; n++) {
+            const bool back = a.cycle() == 1 && n % 2;
+            const f32 from = (f32)n * l;
+            auto add = [&](f32 t, f32 v) { if (t <= all + 1e-3f) r.push_back({t, v}); };
+            add(from, at(back ? a.stop : a.start));
+            for (size_t i = 0; i < k.size(); i++) {
+                const auto &x = k[back ? k.size() - 1 - i : i];
+                if (x[0] <= a.start || x[0] >= a.stop) continue;
+                const f32 v = back && steps ? (k.size() - 1 - i ? k[k.size() - 2 - i][1] : x[1]) : x[1];
+                add(from + (back ? a.stop - x[0] : x[0] - a.start) / by, v);
+            }
+            if (!steps) add(from + l, at(back ? a.start : a.stop));
+        }
+        return r;
+    };
+    for (const auto &x : ps.own) {
+        std::vector<std::array<f32, 2>> k;
+        if (x.works) {
+            for (const auto &q : x.on) k.push_back({q.first, (f32)q.second});
+            auto &w = o.c.works[x.whose];
+            w.clear();
+            for (const auto &q : spread(x.a, k, true)) if (w.empty() || w.back().second != (q[1] > 0.5f)) w.push_back({q[0], (u8)(q[1] > 0.5f)});
+        } else {
+            std::vector<OskMatAnimKey> s;
+            if (!sample_shader_anim(x.a, false, 0.02f, 16, s, nullptr, nullptr) || s.empty()) continue;
+            for (const auto &q : s) k.push_back({q.time, q.value[0]});
+            NifShaderAnim &p = o.c.pull[x.whose];
+            p.interp_type = "NiFloatInterpolator", p.source = NifShaderAnim::EFFECT_FLOAT, p.key_type = 1;
+            p.frequency = 1.f, p.stop = all, p.keys.clear();
+            for (const auto &q : spread(x.a, k, false)) p.keys.push_back(q[0]), p.keys.push_back(q[1]);
+            p.key_count = (u32)(p.keys.size() / 2);
+        }
+    }
+    if (!alpha.empty()) o.alpha = spread(ps.own_alpha, alpha, false);
+    o.t.flags = (u16)((round ? 0u : 2u) << 1), o.t.frequency = 1.f, o.t.start = 0.f, o.t.stop = all;
+    o.c.seq_cycle = round ? 0u : 2u, o.c.seq_stop = all;
+    o.any = true;
+    return o;
+}
+
 // What the model's clips do to the emitter (OskPsysClip). `rate`: its birth rate as converted.
 struct Led { u32 force; f32 strength; }; // a modifier that clips drive: its force and what that does while it works
-static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, const std::map<std::string, Led> &force_of, const f32 place[12], PsysEmitterOut &out) {
+static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, const std::map<std::string, Led> &force_of, const f32 place[12], const OwnTime &itself, PsysEmitterOut &out) {
     auto keys = [](const NifShaderAnim &a, u32 max, std::vector<std::array<f32, 2>> &to) {
         std::vector<OskMatAnimKey> k;
         if (a.interp_type.empty() || !sample_shader_anim(a, false, 0.02f, max, k, nullptr, nullptr)) return;
@@ -93,7 +157,7 @@ static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, con
             const auto g = c.pull.find(f.first);
             const auto on = c.works.find(f.first);
             std::vector<std::array<f32, 2>> k;
-            if (g != c.pull.end()) keys(g->second, 16, k);
+            if (g != c.pull.end()) keys(g->second, &c == &itself.c ? 64 : 16, k);
             for (auto &x : k) x[1] *= sys_scale * 1.6f;
             if (on != c.works.end()) {
                 if (k.empty()) k.push_back({on->second[0].first, f.second.strength});
@@ -171,10 +235,13 @@ static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, con
              : what >= OSK_PSYS_DRIVE_TURN && !((what - OSK_PSYS_DRIVE_TURN) % 4u) ? 1.f : 0.f;
     };
     std::set<u32> driven;
-    for (const auto &c : ps.clips)
+    auto drives = [&](const NifParticleSystem::Clip &c) {
         for (const auto &d : drives_of(c))
             for (const auto &k : d.keys)
                 if (std::fabs(k[1] - own_of(d.what)) > (d.what >= OSK_PSYS_DRIVE_TURN && d.what < OSK_PSYS_DRIVE_FORCE ? 0.f : 0.005f + 0.01f * std::fabs(own_of(d.what)))) driven.insert(d.what);
+    };
+    for (const auto &c : ps.clips) drives(c);
+    if (itself.any) drives(itself.c);
     bool light = false, births = false;
     const f32 rest = ps.mat.effect_emissive[3];
     for (const auto &c : ps.clips) {
@@ -225,12 +292,16 @@ static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, con
     if (!light)
         for (auto &c : out.clips) c.keys.erase(c.keys.begin(), c.keys.begin() + c.c.alpha_count), c.c.alpha_count = 0;
     out.clips.erase(std::remove_if(out.clips.begin(), out.clips.end(), [](const PsysEmitterOut::Clip &c) { return c.keys.empty() && c.drives.empty(); }), out.clips.end());
+    std::vector<PsysEmitterOut::Clip::Drive> by_itself;
+    if (itself.any)
+        for (auto &d : drives_of(itself.c)) if (driven.count(d.what)) by_itself.push_back(std::move(d));
     if (light) {
         put(OSK_PSYS_CLIP_REST, NifShaderAnim(), {{0.f, rest}}, {});
         if (own.empty()) own.push_back({0.f, rest});
-        put(OSK_PSYS_CLIP_OWN, ps.own_alpha, own, {});
+        if (itself.any && !itself.alpha.empty()) put(OSK_PSYS_CLIP_OWN, itself.t, itself.alpha, {}, by_itself);
+        else put(OSK_PSYS_CLIP_OWN, by_itself.empty() ? ps.own_alpha : itself.t, own, {}, by_itself);
         out.mat.alpha = 1.f;
-    }
+    } else if (!by_itself.empty()) put(OSK_PSYS_CLIP_OWN, itself.t, {}, {}, by_itself);
     std::sort(out.clips.begin(), out.clips.end(), [](const PsysEmitterOut::Clip &a, const PsysEmitterOut::Clip &b) { return a.c.name < b.c.name; });
 }
 
@@ -432,7 +503,13 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
     // ---- forces ----
     std::map<std::string, Led> force_of; // by modifier
     // whether some clip has it work otherwise than it does at rest (the last moments of one don't count: nothing is left)
+    std::vector<std::array<f32, 2>> shines; // its shader's own strength over time
+    if (std::vector<OskMatAnimKey> k; !ps.own.empty() && !ps.own_alpha.interp_type.empty() && sample_shader_anim(ps.own_alpha, false, 0.02f, 16, k, nullptr, nullptr) && k.size() > 1)
+        for (const OskMatAnimKey &x : k) shines.push_back({x.time, x.value[0]});
+    const OwnTime itself = psys_own(ps, shines);
     auto switched = [&](const std::string &name, bool rest) {
+        if (const auto w = itself.c.works.find(name); w != itself.c.works.end())
+            for (const auto &x : w->second) if ((x.second != 0) != rest) return true;
         for (const auto &c : ps.clips)
             if (const auto w = c.works.find(name); w != c.works.end())
                 for (const auto &x : w->second)
@@ -440,6 +517,7 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         return false;
     };
     auto varies = [&](const std::string &name) {
+        if (itself.c.pull.count(name)) return true;
         for (const auto &c : ps.clips) {
             const auto g = c.pull.find(name);
             if (g == c.pull.end()) continue;
@@ -563,7 +641,7 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         f.strength = b.radius, f.decay = b.mass, f.falloff = b.restitution;
         out.forces.push_back(f);
     }
-    psys_clips(ps, rate, sys_scale, force_of, place, out);
+    psys_clips(ps, rate, sys_scale, force_of, place, itself, out);
     if (addon) {
         e.flags |= OSK_PSYS_F_ADDON;
         st.addon++;
@@ -617,6 +695,12 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
     if (!finite_all(e.xform, 12) || !finite_all(e.sphere, 4) || !finite_all(e.gravity, 3))
         return skip("non-finite emitter values");
     for (auto &m : ps.modifiers) st.modifiers[m]++;
+    for (const auto &o : ps.own) {
+        const auto w = itself.c.works.find(o.whose);
+        if (!o.works || o.kind == "NiPSysGravityModifier" || o.kind == "NiPSysBombModifier" || o.kind == "NiPSysDragModifier" || w == itself.c.works.end() || w->second.size() < 2) continue;
+        st.unhandled["NiPSysModifierActiveCtlr of " + o.kind]++;
+        out.notes.push_back("not converted: NiPSysModifierActiveCtlr of " + o.kind);
+    }
     for (auto &u : ps.unhandled) {
         st.unhandled[u]++;
         out.notes.push_back("not converted: " + u);

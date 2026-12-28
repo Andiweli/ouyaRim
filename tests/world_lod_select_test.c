@@ -165,16 +165,18 @@ static void fade_range(void) {
     /* big ref: the grid caps far at 2048 (N - 1) - r */
     f = osk_fade_range(2000.0f, grid, 0, 1.0f, 0.0f);
     CHECK(fabsf(f.exit - 0.88f * (grid - 2000.0f)) < 0.05f);
-    /* Visible When Distant: no 10 r cap, only the grid */
+    /* what has a distant version never goes: a mountain (r = 4300) stood 4250 units away and was gone with the 3 x 3 cells' grid */
     OskFadeRange capped = osk_fade_range(100.0f, grid, 0, 1.0f, 0.0f), vwd = osk_fade_range(100.0f, grid, 1, 1.0f, 0.0f);
     CHECK(fabsf(capped.exit - 0.88f * 1000.0f) < 0.05f);
-    CHECK(fabsf(vwd.exit - 0.88f * (grid - 100.0f)) < 0.05f);
+    CHECK(vwd.exit >= OSK_FADE_NEVER && vwd.enter >= OSK_FADE_NEVER);
+    f = osk_fade_range(4300.0f, OSK_FADE_GRID, 0, 5.0f, 0.0f);
+    CHECK(f.exit >= OSK_FADE_NEVER && f.enter >= OSK_FADE_NEVER);
     /* explicit range_hyst override: enter = hyst * exit */
     f = osk_fade_range(200.0f, grid, 0, 5.0f, 0.84f);
     CHECK(fabsf(f.enter - 0.84f * f.exit) < 0.01f);
     for (f32 r = 1.0f; r < 9000.0f; r *= 1.3f) {
         f = osk_fade_range(r, grid, r > 3000.0f, 5.0f, 0.0f);
-        CHECK(f.enter < f.exit && f.enter > 0.0f);
+        CHECK((f.enter < f.exit || f.enter >= OSK_FADE_NEVER) && f.enter > 0.0f);
     }
 }
 

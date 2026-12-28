@@ -103,6 +103,7 @@ void osk_particles_set_fill_budget(f32 px);
 #define OSK_FX_BUDGET_LEAST 450000.f
 void osk_particles_set_fx_budget(f32 px);
 f32 osk_particles_fx_px(void); /* what they wanted to fill these last few frames */
+void osk_particles_veil_late(s32 us); /* how late the last frame came: sheets of fog and snow before the camera get fewer (< 0: not known) */
 void osk_particles_set_fx_share(f32 k); /* 0..1 of what gameplay effects may fill (osk_body_emit_room) */
 /* Forward of the world cell listener (OSK_WORLD_CELL_READY / OSK_WORLD_CELL_UNLOADING). */
 void osk_particles_cell_event(int event, const OskWorldCell *cell);
@@ -124,6 +125,9 @@ typedef u32 OskFxId;
 OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration);
 void osk_particles_fx_move(OskFxId id, const f32 world[12]);
 void osk_particles_fx_stop(OskFxId id);
+/* It hangs before the camera (the game's fog, dust and leaves there): it takes no room from the others, and of more than fits
+ * some are drawn, each as thick as those it stands for. Right after osk_particles_fx_start. */
+void osk_particles_fx_veil(OskFxId id);
 /* Which sequence of its model it is in, by name (OskPsysClip.name), and for how many seconds. */
 void osk_particles_fx_clip(OskFxId id, u32 clip, f32 seconds);
 int osk_particles_fx_has_clip(u64 mesh_key, u32 clip); /* one of its emitters does something in that sequence */

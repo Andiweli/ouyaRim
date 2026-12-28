@@ -8,6 +8,7 @@
 #include "bsa.h"
 #include "hkx.h"
 #include "hkx_bsa.h"
+#include "nif_parts.h"
 #include "mesh.h"
 #include "prop_graph.h"
 #include "texture_driver.h"
@@ -224,9 +225,9 @@ int main(int argc, char **argv) {
                 if (v == variants.by_path.end()) { it.missing = true; return; }
                 iopt.variant = &v->second;
             }
-            if (!set.find(model)) { it.missing = true; return; }
+            if (!find_model(set, model)) { it.missing = true; return; }
             std::vector<u8> d;
-            if (!set.extract(model, d, &it.err)) return;
+            if (!extract_model(set, model, d, &it.err)) return;
             it.src = d.size();
             if (graphed) iopt.clips = placed_clips(graphs, model, d);
             it.ok = convert_nif(d.data(), d.size(), model, iopt, it.res, it.err);

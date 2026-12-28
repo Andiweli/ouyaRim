@@ -7,6 +7,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1,
 #ifndef OSK_ADDITIVE
            half3 vAdd : TEXCOORD2,
 #endif
+#ifdef OSK_LIGHT_PX
+           half4 vX : TEXCOORD3, half4 vY : TEXCOORD4, half4 vZ : TEXCOORD5,
+#ifdef OSK_FIT
+           half3 vFogAdd : TEXCOORD6,
+#endif
+#endif
            uniform sampler2D uBase : TEXUNIT0
 #ifdef OSK_PALETTE
          , uniform sampler2D uPalette : TEXUNIT1
@@ -21,7 +27,16 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1,
     if (b.r + b.g + b.b <= (half)0.002) discard;
 #endif
     half4 c;
+#ifdef OSK_LIGHT_PX /* (inc_effect2_vert.cg) */
+    const half3 lit = osk_effect_light_px(vX, vY, vZ);
 #ifdef OSK_FIT
+    c.rgb = osk_grade((b.g * vMul.rgb + vAdd) * lit + vFogAdd);
+#elif defined(OSK_ADDITIVE)
+    c.rgb = osk_grade(b.rgb * vMul.rgb * lit);
+#else
+    c.rgb = osk_grade(b.rgb * vMul.rgb * lit + vAdd);
+#endif
+#elif defined(OSK_FIT)
 #ifdef OSK_ADDITIVE
     c.rgb = b.g * vMul.rgb;
 #else

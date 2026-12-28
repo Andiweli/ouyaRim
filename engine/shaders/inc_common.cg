@@ -163,6 +163,30 @@ float3 osk_vertex_light(float3 n)
     return osk_ambient(n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * ndl;
 }
 
+/* Soft, rim and back light of a body (Skyrim's pixel shader terms 0x800, 0x1000, 0x2000, docs/visual/SKYRIM_RENDERING.md 1.1), per
+ * vertex with the maps' mean colours: furs lit past the terminator and around the edge, the sun through a dragon's wings, ice.
+ * v = towards the eye, l = towards the light (unit), n = the normal. Only within `if (uMat[OSK_M_PARAMS].y > 0.0)`. */
+float3 osk_unpack_rgb(float c)
+{
+    float r = floor(c * (1.0 / 65536.0));
+    c -= r * 65536.0;
+    float g = floor(c * (1.0 / 256.0));
+    return float3(r, g, c - g * 256.0) * (1.0 / 255.0);
+}
+#ifdef OSK_SNOW
+/* A cover of another colour than snow (ice, moss, sulfur): that colour to snow's, as much as there is of it (w). The vertex colour
+ * takes it, so the fragment programs know one colour only. */
+half3 osk_cover_tint(float c, float w) { return (half3)lerp(float3(1.0, 1.0, 1.0), osk_unpack_rgb(c) * 2.0, w); }
+#endif
+float3 osk_edge_light(float3 n, float3 v, float3 l)
+{
+    float ndl = dot(n, l), w = uMat[OSK_M_PARAMS].z, p = uMat[OSK_M_PARAMS].y - 1.0;
+    float s = saturate((ndl + w) / (1.0 + w)), c = saturate(ndl);
+    float soft = saturate(s * s * (3.0 - 2.0 * s) - c * c * (3.0 - 2.0 * c));
+    float rim = p > 0.0 ? pow(1.0 - saturate(dot(n, v)) + 1e-4, p) * saturate(-dot(v, l)) : 0.0;
+    return osk_unpack_rgb(uMat[OSK_M_EXTRA1].z) * (soft + rim) + osk_unpack_rgb(uMat[OSK_M_EXTRA1].w) * saturate(-ndl);
+}
+
 /* How much of a lamp shines this way: 1 all round, less away from the axis of one that hangs from above with a cone
  * (w, draw.h point_lights; Skyrim's spotlights: 1 - (tan / tan half)^e, e = 5 as 1 - x^2, e = 1 as about (1 - x)^2 of
  * x = its square). lv = towards the lamp.
@@ -267,7 +291,7 @@ float3 osk_point_lights(float3 wp, float3 n)
  * 0x6014a): light = DLightColor + sum over its 4 point lights of PLightColor * (1 - saturate(d^2 * PLightingRadiusInverseSquared)),
  * no N.L and no spotlight cone; colour = lerp(colour, colour * light, LightingInfluence). DLightColor is the weather's effect
  * lighting (OSK_F_EFFECT_LIGHT). The _pl_v twins (OSK_EFFECT_PL) add the draw's light set (OSK_F_POINT_LIGHT, empty slots
- * are black) per vertex; Skyrim does it per pixel, the same on particle quads and close on the larger effect meshes. */
+ * are black) per vertex; Skyrim does it per pixel, the same on particle quads and small meshes. Larger ones: osk_effect_light_px. */
 float3 osk_effect_light(float3 wp)
 {
     float3 lit = uFrame[OSK_F_EFFECT_LIGHT].rgb;
@@ -278,6 +302,33 @@ float3 osk_effect_light(float3 wp)
     }
 #endif
     return lit;
+}
+
+/* What the light makes of an effect's colour: LightingInfluence (PARAMS.z). OSK_LIGHT_PX: 1, the fragment does it. */
+float3 osk_effect_k(float3 lit)
+{
+#ifdef OSK_LIGHT_PX
+    return float3(1.0, 1.0, 1.0);
+#else
+    return lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z);
+#endif
+}
+
+/* The same per pixel, as Skyrim does it, for the _px programs (gfx_program_plx). vX, vY, vZ = the ways to the four lights over their
+ * reach, an axis each: linear, so the vertex program hands them over exactly. */
+#define OSK_EFFECT_WAYS(a, wp) (float4((uFrame[OSK_F_POINT_LIGHT].a - (wp).a) * uFrame[OSK_F_POINT_LIGHT].w,         \
+                                       (uFrame[OSK_F_POINT_LIGHT + 2].a - (wp).a) * uFrame[OSK_F_POINT_LIGHT + 2].w, \
+                                       (uFrame[OSK_F_POINT_LIGHT + 4].a - (wp).a) * uFrame[OSK_F_POINT_LIGHT + 4].w, \
+                                       (uFrame[OSK_F_POINT_LIGHT + 6].a - (wp).a) * uFrame[OSK_F_POINT_LIGHT + 6].w))
+half3 osk_effect_light_px(half4 vX, half4 vY, half4 vZ)
+{
+    half4 l = saturate((half4)1.0 - (vX * vX + vY * vY + vZ * vZ));
+    half3 lit = (half3)uFrame[OSK_F_EFFECT_LIGHT].rgb;
+    lit += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * l.x;
+    lit += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * l.y;
+    lit += (half3)uFrame[OSK_F_POINT_LIGHT + 5].rgb * l.z;
+    lit += (half3)uFrame[OSK_F_POINT_LIGHT + 7].rgb * l.w;
+    return lit * (half)uMat[OSK_M_PARAMS].z + ((half)1.0 - (half)uMat[OSK_M_PARAMS].z);
 }
 
 #ifdef OSK_SKIN
@@ -327,6 +378,16 @@ void osk_skin_rows(float4 aBones, float4 aWeights, out float4 r0, out float4 r1,
          uBones[i.w + 2] * aWeights.w;
 #endif
 }
+
+/* A quantised position and a normal through the bones (camera-relative, as osk_world_pos / osk_world_dir). */
+void osk_skin_pose(float4 aPos, float3 aNormal, float4 aBones, float4 aWeights, out float3 wp, out float3 n)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    wp = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    n = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+}
 #endif
 
 /* Skyrim tree animation (TreeAnim technique vertex shader): two smoothed triangle waves at
@@ -359,14 +420,23 @@ half3 osk_add_fog(half3 c, half4 fog)
 /* Skyrim imagespace "Cinematic" (saturation, tint, brightness, contrast) and IMAD fade are all affine in colour:
  * out = alpha * c + u * luma(c) + b. The scale and offset travel with the fog (osk_fog); what is left per pixel is
  * y + luma(y) * V (gfx_submit.c grade_fold). Input: osk_apply_fog / osk_add_fog output. */
+static half g_osk_light = 0.0; /* OSK_LIGHT of the last osk_grade: the same instruction does it and the colour, on their own they
+                                * took 0.9 ms a frame longer */
 half3 osk_grade(half3 y)
 {
+    half4 o = half4(y, (half)uFrame[OSK_F_SUN_DIR].w) + (half4)uFrame[OSK_F_GRADE + 0] * dot(y, half3(0.2125, 0.7154, 0.0721));
+    g_osk_light = o.a;
 #if OSK_GRADE
-    return y + (half3)uFrame[OSK_F_GRADE + 0].rgb * dot(y, half3(0.2125, 0.7154, 0.0721));
+    return o.rgb;
 #else
     return y;
 #endif
 }
+
+/* What an opaque program writes as alpha, after osk_grade: the light of the pixel before the grade, as a share of the most the
+ * frame's 8 bits hold (gfx/gfx_luma.h). The eye adaptation measures it, as Skyrim measures its picture before the grade. A blended
+ * draw leaves the alpha of what lies behind it (gfx_program.c blend_info). */
+#define OSK_LIGHT g_osk_light
 
 /* A light added to the picture (source x its alpha). Where a channel is above 1, an 8-bit target cuts it before the alpha is
  * applied: a strong blue came out grey. The same colour at 1, that much more opaque. (The few that blend ONE, ONE,
@@ -380,11 +450,11 @@ half4 osk_added(half3 c, half a)
 /* What an alpha-blended program writes. Skyrim blends on a float target and cuts at 1 at the very end; ours is 8 bits wide and
  * would cut a colour above 1 before its alpha is applied: snow, frost, mist and embers that are only partly there came out
  * too dark. The `<name>_over_f` twins (CMakeLists.txt) write the colour x alpha, for a blend of ONE, INV_SRC_ALPHA:
- * gfx_program_get takes them for every GFX_BLEND_ALPHA. The grade is affine, so this is exact. */
+ * gfx_program_get takes them for every GFX_BLEND_ALPHA and GFX_BLEND_ADD_ALPHA. The grade is affine, so this is exact. */
 #ifdef OSK_OVER
 #define OSK_OUT(c, a) (half4(c, 1.0) * (half)(a)) /* (one instruction; written otherwise three or four) */
 #else
-#define OSK_OUT(c, a) half4(c, a)
+#define OSK_OUT(c, a) half4(c, OSK_LIGHT) /* (opaque: its a was only for the alpha test) */
 #endif
 
 /* The whole grade for a colour without fog (sky, additive effects). */

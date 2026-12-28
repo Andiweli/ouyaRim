@@ -54,7 +54,8 @@ enum { /* OskRecPropNode.flags */
     OSK_PROPN_VISIBILITY = 1u << 1,  /* the clip shows / hides it */
     OSK_PROPN_SHOWN_FIRST = 1u << 2, /* ... seen when it begins */
     OSK_PROPN_SHOWN_LAST = 1u << 3,  /* ... seen when it ends */
-    OSK_PROPN_STILL = 1u << 4        /* only shown / hidden: its keys are all the identity */
+    OSK_PROPN_STILL = 1u << 4,       /* only shown / hidden: its keys are all the identity */
+    OSK_PROPN_WHEN = 16              /* the bits from here on: when it comes or goes for good, 0..65535 of the clip */
 };
 typedef struct OskRecPropNode {
     u32 name;                       /* 'PCLS': NIF node or shape */

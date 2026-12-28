@@ -80,7 +80,13 @@ s32 osk_world_emit_curve_index(u32 ref_form_id) {
 }
 
 const u8 *osk_world_emit_curve_color(u32 curve) {
+    if (curve >= OSK_WORLD_CLOUD_CURVES) return osk_world_cloud_color(curve - OSK_WORLD_CLOUD_CURVES);
     return curve < E.curve_count ? E.cur[curve] : NULL;
+}
+
+s32 osk_world_emit_ref_curve(u32 ref_form_id, u32 base_form_id, u16 ref_flags) {
+    const s32 c = osk_world_cloud_kind(base_form_id, ref_flags);
+    return c >= 0 ? (s32)(OSK_WORLD_CLOUD_CURVES + (u32)c) : E.ref_count ? osk_world_emit_curve_index(ref_form_id) : -1;
 }
 
 const u8 *osk_world_emit_light(u32 ref_form_id) { return lookup(E.lights, E.light_count, ref_form_id); }

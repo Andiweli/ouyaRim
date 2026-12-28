@@ -17,9 +17,10 @@ class StringTables {
 public:
     // Parse one table from memory. `kind` 0 = STRINGS (zstring), 1 = DL/ILSTRINGS (length-prefixed).
     bool add_table(const std::string &plugin_name, const u8 *data, size_t size, int kind);
-    // Load <dir>/<stem>_<lang>.{STRINGS,DLSTRINGS,ILSTRINGS} for a plugin ("Skyrim.esm" -> stem "Skyrim").
+    // Load <data_dir>/Strings/<stem>_<lang>.{STRINGS,DLSTRINGS,ILSTRINGS} for a plugin ("Skyrim.esm" -> stem
+    // "Skyrim"), whatever case the folder and the names are written in (a Windows copy on a case-sensitive host).
     // Returns the number of tables loaded. The texts come out as UTF-8, whatever code page the language has.
-    int load_for_plugin(const std::string &strings_dir, const std::string &plugin_name, const std::string &lang);
+    int load_for_plugin(const std::string &data_dir, const std::string &plugin_name, const std::string &lang);
     std::string lookup(const std::string &plugin_name, u32 id) const;
     // Like lookup() but distinguishes a missing id from an empty string (B3 validation).
     bool find(const std::string &plugin_name, u32 id, std::string &out) const;

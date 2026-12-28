@@ -199,6 +199,49 @@ void test_extended_bind_validation() {
     ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size(), 4) != OSK_OK);
 }
 
+// a bone that trails (BSLagBoneController): starts at rest, stays behind at most so far, arrives, and turns with its own speed
+void test_trailing_bone() {
+    HkxSkeleton sk = make_chain(4);
+    AnimBuildOptions opt;
+    opt.extends_clip_bones = 3;
+    opt.lags["NPC Bone3"] = {2.f, 0.f, 8.f};
+    std::vector<u8> d = anim_build_osks(sk, opt);
+    OskAnimSkeleton s;
+    ACHECK(osk_anim_skeleton_bind(&s, d.data(), (u32)d.size(), 4) == OSK_OK && s.lag_count == 1 && s.lag[0].bone == 3);
+    static OskAnimPose p;
+    osk_anim_pose_bind(&s, &p);
+    static f32 m[4 * 12];
+    OskAnimLagState st[OSK_ANIM_LAGS];
+    f32 w[12] = {1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 0};
+    auto step = [&](f32 dt) { osk_anim_model_matrices(&s, &p, (OskAnimMat34 *)m), osk_anim_lag(&s, st, w, dt, (OskAnimMat34 *)m); };
+    step(0.f);
+    ANEAR(m[3 * 12 + 3], 0.0, 1e-3);
+    ANEAR(m[3 * 12 + 11], 30.0, 1e-3);
+    w[3] = 104.f, step(0.1f);             // 4 units on: a fifth of the way is made up
+    ANEAR(m[3 * 12 + 3], -3.2, 1e-3);
+    w[3] = 204.f, step(0.1f);             // far away: never more than 8 behind, and 2 * 0.1 of these made up too
+    ANEAR(m[3 * 12 + 3], -6.4, 1e-3);
+    for (int i = 0; i < 200; i++) step(0.1f);
+    ANEAR(m[3 * 12 + 3], 0.0, 0.25);
+    step(0.f);
+    ANEAR(m[3 * 12 + 3], 0.0, 1e-3);
+
+    opt.lags["NPC Bone3"] = {0.f, 5.f, 0.f};
+    d = anim_build_osks(sk, opt);
+    ACHECK(osk_anim_skeleton_bind(&s, d.data(), (u32)d.size(), 4) == OSK_OK);
+    w[3] = 0.f, step(0.f);
+    const f32 q[12] = {0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+    memcpy(w, q, sizeof w), step(0.1f);   // turned by 90 degrees: it follows half the way
+    ANEAR(m[3 * 12 + 0], std::cos(3.14159265 / 4), 1e-3);
+    ANEAR(m[3 * 12 + 1], std::sin(3.14159265 / 4), 1e-3);
+    ANEAR(m[3 * 12 + 11], 30.0, 1e-3);
+
+    const size_t off = offsetof(OskSkelHeader, lag_offset);
+    u32 far = (u32)d.size();
+    std::memcpy(&d[off], &far, 4); // a broken table: it plays without trailing
+    ACHECK(osk_anim_skeleton_bind(&s, d.data(), (u32)d.size(), 4) == OSK_OK && !s.lag_count);
+}
+
 bool lower_hkx_path(const char *p) {
     if (!p || std::strncmp(p, "meshes/actors/", 14) != 0) return false;
     size_t n = std::strlen(p);
@@ -271,6 +314,7 @@ int main() {
     test_extend_skeleton();
     test_extended_binding_and_clip_match();
     test_extended_bind_validation();
+    test_trailing_bone();
     test_set_table_and_builtin_list();
     if (g_anim_fail) std::fprintf(stderr, "%d failures\n", g_anim_fail);
     else std::printf("test_anim_chars4: OK\n");

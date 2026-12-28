@@ -1,9 +1,11 @@
 #include "subspec.h"
 
+#include "bc_codec.h"
 #include "dds.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace oska {
@@ -176,6 +178,102 @@ bool build_weapon_blood_dds(const u8 *src, size_t size, std::vector<u8> &dds, st
         px[i * 4 + 3] = (u8)std::lround(al * 255.f);
     }
     write_rgba_dds(px, w, h, dds);
+    return true;
+}
+
+// BC1 with all its mip levels
+static void write_bc1_dds(std::vector<u8> px, u32 w, u32 h, std::vector<u8> &dds) {
+    u32 hdr[32] = {0x20534444u, 124, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000, h, w, std::max(1u, (w + 3) / 4) * std::max(1u, (h + 3) / 4) * 8, 0, 0};
+    hdr[19] = 32, hdr[20] = 0x4, hdr[21] = 0x31545844u /* DXT1 */, hdr[27] = 0x1000 | 0x400000 | 0x8;
+    dds.assign(sizeof hdr, 0);
+    for (u32 n = 1;; n++) {
+        for (u32 by = 0; by < h; by += 4)
+            for (u32 bx = 0; bx < w; bx += 4) {
+                u8 t[16][4], out[8];
+                for (u32 i = 0; i < 16; i++) std::memcpy(t[i], &px[((size_t)std::min(h - 1, by + i / 4) * w + std::min(w - 1, bx + i % 4)) * 4], 4);
+                bc1_encode_block(t, out);
+                dds.insert(dds.end(), out, out + 8);
+            }
+        hdr[7] = n;
+        if (w == 1 && h == 1) break;
+        const u32 nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
+        px = rgba_resize(px, w, h, nw, nh), w = nw, h = nh;
+    }
+    std::memcpy(dds.data(), hdr, sizeof hdr);
+}
+
+static const char kLayers[] = "|layers|";
+std::string layered_path(const Layered &l) {
+    char s[64];
+    std::snprintf(s, sizeof s, "|%g %g %g|", l.su, l.sv, l.env);
+    return l.outer + kLayers + l.inner + s + l.cube + (l.normal.empty() ? "" : "|" + l.normal);
+}
+bool layered_parse(const std::string &path, Layered &l) {
+    const size_t a = path.find(kLayers), b = a == std::string::npos ? a : path.find('|', a + sizeof kLayers - 1);
+    const size_t c = b == std::string::npos ? b : path.find('|', b + 1);
+    if (c == std::string::npos || std::sscanf(path.c_str() + b, "|%f %f %f|", &l.su, &l.sv, &l.env) != 3) return false;
+    l.outer = path.substr(0, a), l.inner = path.substr(a + sizeof kLayers - 1, b - a - sizeof kLayers + 1), l.cube = path.substr(c + 1);
+    if (const size_t d = l.cube.find('|'); d != std::string::npos) l.normal = l.cube.substr(d + 1), l.cube.resize(d);
+    return true;
+}
+
+bool build_layered_dds(const Layered &l, const std::vector<u8> &outer, const std::vector<u8> &inner, const std::vector<u8> &cube,
+                       const std::vector<u8> &normal, std::vector<u8> &dds, std::string &err) {
+    u32 w = 0, h = 0, iw = 0, ih = 0, cw = 0, ch = 0;
+    std::vector<u8> o, in, c;
+    if (!dds_decode_rgba(outer.data(), outer.size(), w, h, o, err) || !dds_decode_rgba(inner.data(), inner.size(), iw, ih, in, err)) return false;
+    f32 env[3] = {0.f, 0.f, 0.f};
+    if (!cube.empty()) {
+        if (!dds_decode_rgba(cube.data(), cube.size(), cw, ch, c, err)) return false;
+        for (size_t i = 0; i < c.size(); i++) if (i % 4 < 3) env[i % 4] += l.env * (f32)c[i] / (f32)(c.size() / 4);
+    }
+    std::vector<u8> gloss; // how much of it: the normal map's alpha
+    if (!normal.empty()) {
+        if (!dds_decode_rgba(normal.data(), normal.size(), cw, ch, gloss, err)) return false;
+        gloss = rgba_resize(gloss, cw, ch, w, h);
+    }
+    // the inner layer as small as it is seen on the outer one
+    const u32 nw = std::max(1u, std::min(iw, (u32)std::lround(w / std::max(std::fabs(l.su), 1e-3f)))), nh = std::max(1u, std::min(ih, (u32)std::lround(h / std::max(std::fabs(l.sv), 1e-3f))));
+    in = rgba_resize(in, iw, ih, nw, nh);
+    std::vector<u8> px((size_t)w * h * 4);
+    for (u32 y = 0; y < h; y++)
+        for (u32 x = 0; x < w; x++) {
+            const u8 *a = &o[((size_t)y * w + x) * 4];
+            const f32 u = (x + 0.5f) / w * l.su, v = (y + 0.5f) / h * l.sv;
+            const u32 ix = std::min(nw - 1, (u32)((u - std::floor(u)) * nw)), iy = std::min(nh - 1, (u32)((v - std::floor(v)) * nh));
+            const u8 *b = &in[((size_t)iy * nw + ix) * 4];
+            const f32 k = kLayerFacing * (1.f - a[3] / 255.f);
+            const f32 shine = gloss.empty() ? 1.f : gloss[((size_t)y * w + x) * 4 + 3] / 255.f;
+            u8 *p = &px[((size_t)y * w + x) * 4];
+            for (int j = 0; j < 3; j++) p[j] = (u8)std::lround(std::min(255.f, a[j] + (b[j] - a[j]) * k + env[j] * shine));
+            p[3] = 255;
+        }
+    write_bc1_dds(std::move(px), w, h, dds);
+    return true;
+}
+
+static const char kGlows[] = "|glows|";
+std::string glowing_path(const Glowing &g) {
+    char s[64];
+    std::snprintf(s, sizeof s, "|%g %g", g.mult, g.ref);
+    return g.base + "|glows" + s;
+}
+bool glowing_parse(const std::string &path, Glowing &g) {
+    const size_t a = path.find(kGlows);
+    if (a == std::string::npos || std::sscanf(path.c_str() + a + sizeof kGlows - 1, "%f %f", &g.mult, &g.ref) != 2) return false;
+    g.base = path.substr(0, a);
+    return true;
+}
+bool build_glowing_dds(const Glowing &g, const std::vector<u8> &base, std::vector<u8> &dds, std::string &err) {
+    u32 w = 0, h = 0;
+    std::vector<u8> b;
+    if (!dds_decode_rgba(base.data(), base.size(), w, h, b, err)) return false;
+    std::vector<u8> px((size_t)w * h * 4);
+    for (size_t i = 0; i < px.size(); i += 4) {
+        for (int j = 0; j < 3; j++) px[i + j] = b[i + 3] <= g.ref ? 0 : (u8)std::lround(std::min(255.f, b[i + j] * g.mult));
+        px[i + 3] = 255;
+    }
+    write_bc1_dds(std::move(px), w, h, dds);
     return true;
 }
 

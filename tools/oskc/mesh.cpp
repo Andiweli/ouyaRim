@@ -32,6 +32,7 @@ struct V {
     f32 uv[2];
     f32 c[4];
     f32 t[4];  // tangent xyz, w = bitangent sign
+    u32 part;  // NifGeom::part + 1, 0 = none
 };
 
 // Which NIF array holds dP/du? Determined empirically on Skyrim LE data (see mesh report:
@@ -886,6 +887,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
                 if (!std::isfinite(v.p[k])) { v.p[k] = 0.f; st.nonfinite_fixed++; }
             if (!g.col.empty()) std::memcpy(v.c, &g.col[i * 4], 16);
             else v.c[0] = v.c[1] = v.c[2] = v.c[3] = 1.f;
+            if (!g.part.empty() && i < g.part.size()) v.part = g.part[i] + 1u;
             if (any_nm) {
                 f32 t[3] = {T[i * 3], T[i * 3 + 1], T[i * 3 + 2]};
                 f32 bt[3] = {B[i * 3], B[i * 3 + 1], B[i * 3 + 2]};
@@ -984,7 +986,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         }
         if (!cur.idx.empty()) subs.push_back(std::move(cur));
     }
-    auto weld = [&](Sub &s) {  // T-E6: merge byte-identical vertices (V is 16 floats, no padding): lossless
+    auto weld = [&](Sub &s) {  // T-E6: merge byte-identical vertices (V is 17 words, no padding): lossless
         std::vector<u32> remap(s.verts.size());
         size_t u = meshopt_generateVertexRemap(remap.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(),
                                                sizeof(V));
@@ -1259,6 +1261,14 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
                 auto &idx = l ? lod_idx[l - 1][si] : subs[si].idx;
                 std::vector<u32> buckets[16];
                 for (size_t t = 0; t < idx.size(); t += 3) {
+                    // The game tags every distant object with the cell it belongs to and hides it with that cell, however
+                    // far it reaches into the next ones (28 % of all distant triangles lie in another cell than theirs).
+                    const u32 part = subs[si].verts[idx[t]].part;
+                    if (part && part <= 16u) {
+                        auto &own = buckets[((part - 1u) & 3u) * 4u + ((part - 1u) >> 2)];
+                        own.insert(own.end(), idx.begin() + t, idx.begin() + t + 3);
+                        continue;
+                    }
                     int xy[2];
                     for (int k = 0; k < 2; k++) {
                         // Assign the final encoded triangle: quantization can move a centroid across an exact edge.

@@ -90,6 +90,7 @@ typedef struct OskBodyFrame {
     f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
     const struct OskBodyMix *mix; /* clips one over the other (he becomes a werewolf), NULL = none */
     const OskBodyRide *ride; /* he rides: NULL = on his feet */
+    f32 scale;               /* how tall he is: his race's height (0 = 1) */
 } OskBodyFrame;
 
 typedef struct OskBodyStats {

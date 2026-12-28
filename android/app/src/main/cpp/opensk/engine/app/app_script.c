@@ -4,6 +4,7 @@
 #include "actor/actor.h"
 #include "app/app_magic.h"
 #include "app/imod.h"
+#include "asset/pak.h"
 #include "combat/combat.h"
 #include "core/log.h"
 #include "core/profile.h"
@@ -60,6 +61,20 @@ static OskActorState nearest_body(const f32 at[3]) {
         if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
     }
     return body;
+}
+
+/* a reference in hex, or @BASE: the nearest one of that NPC (a form in the last three bytes) */
+static u32 body_named(const char *s, const f32 at[3]) {
+    if (s[0] != '@') return (u32)strtoul(s, NULL, 16);
+    OskActorState as[64];
+    const u32 n = osk_actors_list(as, 64), base = (u32)strtoul(s + 1, NULL, 16);
+    u32 ref = 0;
+    f32 most = 4e6f;
+    for (u32 i = 0; i < n; i++) {
+        const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
+        if (as[i].npc_id == base && dx * dx + dy * dy < most) most = dx * dx + dy * dy, ref = as[i].ref_id;
+    }
+    return ref;
 }
 
 static OskActorState living_body(const f32 at[3]) {
@@ -162,9 +177,45 @@ static void watch_dragon(const OskAppFrame *F) {
     }
     if (most < 1e9f) osk_app_test_aim(at);
 }
+#ifdef OSK_DEVICE
+/* "bare 1": without what lies on the stones (snow, moss, ice, lichen); "bare 0": with it again */
+static void bare_draws(OskDrawList *list) {
+    for (u32 i = 0; i < list->count; i++) if (list->items[i].snow != OSK_DRAW_BODY) list->items[i].snow = 0;
+}
+/* "each": what every model of the picture takes of the graphics chip's time. All its draws are left out by turns (the one before the
+ * first: nothing); the first of its places tells which one it is. */
+#define EACH_MAX 400u
+static struct { OskGpuMesh mesh[EACH_MAX]; f32 at[EACH_MAX][3]; u32 draws[EACH_MAX], n; f32 sum[EACH_MAX + 1u]; u32 cnt[EACH_MAX + 1u], on, had; u8 state; } EA;
+static void each_draws(OskDrawList *list) {
+    if (!EA.state) return;
+    if (EA.state == 1) {
+        for (u32 i = 0; i < list->count; i++) {
+            const OskDrawItem *it = &list->items[i];
+            u32 k = 0;
+            while (k < EA.n && EA.mesh[k] != it->mesh) k++;
+            if (k == EACH_MAX) continue;
+            if (k == EA.n) {
+                EA.mesh[EA.n++] = it->mesh, EA.draws[k] = 0;
+                for (int c = 0; c < 3; c++) EA.at[k][c] = it->world ? it->world[c * 4 + 3] : 0.f;
+            }
+            EA.draws[k]++;
+        }
+        EA.state = 2;
+    }
+    if (!EA.on) return;
+    u32 n = 0;
+    const u32 first = list->through_first;
+    for (u32 i = 0; i < list->count; i++) {
+        if (list->items[i].mesh != EA.mesh[EA.on - 1u]) list->items[n++] = list->items[i];
+        else if (i < first && list->through_first) list->through_first--;
+        else if (i < first + list->through_count && list->through_count) list->through_count--;
+    }
+    list->count = n;
+}
+#endif
 int app_script_frame(const OskAppFrame *F, f32 dt) {
     if (SC.watch) watch_dragon(F);
-    if (SC.aims && F->player_pos) {
+    if (SC.aims) {
         const OskActorState b = living_body(F->player_pos);
         if (b.ref_id) osk_app_test_aim((f32[3]){b.pos[0], b.pos[1], b.pos[2] + SC.aims});
     }
@@ -194,6 +245,18 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             const f32 at[3] = {F->view.cam_pos[0] + 4000.f * sinf(yaw) * cosf(pitch), F->view.cam_pos[1] + 4000.f * cosf(yaw) * cosf(pitch),
                                F->view.cam_pos[2] + 4000.f * sinf(pitch)};
             osk_app_test_aim(at);
+        } else if (!strcmp(cmd, "turn")) { /* YAW PITCH YAW2 PITCH2 T: from there to there in T seconds, the eye in the log as by `eye` */
+            f32 v5[5] = {0.f, 0.f, 0.f, 0.f, 1.f}, e[6];
+            sscanf(a, "%f %f %f %f %f", &v5[0], &v5[1], &v5[2], &v5[3], &v5[4]);
+            const f32 u = v5[4] > 0.f && SC.waited < v5[4] ? SC.waited / v5[4] : 1.f;
+            const f32 yaw = (v5[0] + (v5[2] - v5[0]) * u) * 0.01745329f, pitch = (v5[1] + (v5[3] - v5[1]) * u) * 0.01745329f;
+            const f32 at[3] = {F->view.cam_pos[0] + 4000.f * sinf(yaw) * cosf(pitch), F->view.cam_pos[1] + 4000.f * cosf(yaw) * cosf(pitch),
+                               F->view.cam_pos[2] + 4000.f * sinf(pitch)};
+            osk_app_test_aim(at);
+            osk_app_exposure_probe(e);
+            printf("script: EYE %.3f shown %.4f scene %.4f fast %.4f slow %.4f k %.3f up %.2f yaw %.1f\n", (double)SC.waited, (double)e[1], (double)e[5], (double)e[4], (double)e[3], (double)e[0], (double)-F->view.view[10],
+                   (double)atan2f(-F->view.view[8], -F->view.view[9]) * 57.29578);
+            if (u < 1.f) return 0;
         } else if (!strcmp(cmd, "eye")) { /* T: what the eye adaptation measures and does, every frame for T seconds */
             f32 e[6];
             osk_app_exposure_probe(e);
@@ -234,39 +297,155 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             }
             if (SC.waited < pace_t) return 0;
             osk_gfx_set_gpu_timing(0);
+        } else if (!strcmp(cmd, "flicker")) { /* T: for T seconds, does the picture's light go up and down again from frame to frame? (32 x 18 blocks) */
+            static u8 b[3][576];
+            static u32 last, n, frames, moments, turns[576], amount[576], sum;
+            if (SC.waited <= 0.f) last = n = frames = moments = sum = 0, memset(turns, 0, sizeof turns), memset(amount, 0, sizeof amount);
+            u8 now[576];
+            const u32 fr = osk_gfx_luma_points(now);
+            if (fr && fr != last) {
+                last = fr;
+                memmove(b[0], b[1], 2u * sizeof b[0]), memcpy(b[2], now, sizeof now);
+                if (++n > 2u) {
+                    u32 at_once = 0, most = 0, where = 0;
+                    for (u32 i = 0; i < 576u; i++) {
+                        const int d = b[1][i] - b[0][i], e = b[2][i] - b[1][i], m = abs(d) < abs(e) ? abs(d) : abs(e);
+                        if (d * e >= 0 || m < 3) continue;
+                        turns[i]++, amount[i] += (u32)m, sum++, at_once++;
+                        if ((u32)m > most) most = (u32)m, where = i;
+                    }
+                    frames++;
+                    if (at_once >= 58u && moments++ < 6u)
+                        printf("script: BLINK at %.2f s, frame %u: %u of 576 blocks up and down again, the most %u/255 at %u,%u\n", (double)SC.waited, (unsigned)fr, (unsigned)at_once, (unsigned)most, (unsigned)(where % 32u), (unsigned)(where / 32u));
+                }
+            }
+            if (SC.waited < (f32)atof(a)) return 0;
+            u32 top = 0;
+            for (u32 i = 1; i < 576u; i++) if (amount[i] > amount[top]) top = i;
+            printf("script: FLICKER %u frames, %.2f blocks a frame, %u blinks; the worst block %u,%u: %u times, %.1f/255 each\n", (unsigned)frames, (double)sum / (frames ? frames : 1u), (unsigned)moments,
+                   (unsigned)(top % 32u), (unsigned)(top / 32u), (unsigned)turns[top], (double)amount[top] / (turns[top] ? turns[top] : 1u));
         } else if (!strcmp(cmd, "cpu")) { /* for T seconds: what each kind of effect takes of the processor's time, by turns of 20 frames */
             static const u32 leave[7] = {0, 0, OSK_LEAVE_EMIT, OSK_LEAVE_MEMBRANES, OSK_LEAVE_PARTICLES, OSK_LEAVE_ART, OSK_LEAVE_IMOD};
             static double submit[7], total[7];
             static u32 cnt[7], turn, on, shines;
-            if (SC.waited <= 0.f) memset(submit, 0, sizeof submit), memset(total, 0, sizeof total), memset(cnt, 0, sizeof cnt), turn = on = shines = 0;
+            static double us[6];
+            if (SC.waited <= 0.f) memset(submit, 0, sizeof submit), memset(total, 0, sizeof total), memset(cnt, 0, sizeof cnt), memset(us, 0, sizeof us), turn = on = shines = 0;
+            if (turn % 20u >= 4u && !on) {
+                const OskGfxExtraStats *x = osk_gfx_extra_stats();
+                us[0] += x->prep_us, us[1] += x->sort_us - x->prep_us, us[2] += x->draw_us, us[3] += x->cpu_skin_us, us[4] += x->shadow_us, us[5] += x->wait_begin_us;
+            }
             if (turn % 20u >= 4u) submit[on] += (double)osk_gfx_stats()->cpu_submit_ms, total[on] += (double)osk_prof_last_cpu_ms(), cnt[on]++;
             if (osk_gfx_extra_stats()->shine_draws > shines) shines = osk_gfx_extra_stats()->shine_draws;
             if (++turn % 20u == 0u) on = (on + 1u) % 7u, g_osk_app_leave_out = leave[on], osk_gfx_set_shine(on != 1u);
             if (SC.waited < (f32)atof(a)) return 0;
             static const char *const what[7] = {"all", "no mirrors", "no given-off", "no body layers", "no particles", "no effect models", "no screen effects"};
             for (u32 i = 0; i < 7u; i++) printf("script: CPU %-18s submit %.2f ms, whole %.2f ms (%u)\n", what[i], submit[i] / (cnt[i] ? cnt[i] : 1u), total[i] / (cnt[i] ? cnt[i] : 1u), (unsigned)cnt[i]);
+            const double k = 0.001 / (cnt[0] ? cnt[0] : 1u);
+            printf("script: CPU of the submit: keys %.2f, sort %.2f, draws %.2f; people's skin %.2f, shadows %.2f, wait %.2f ms; %u draws\n", us[0] * k, us[1] * k, us[2] * k, us[3] * k, us[4] * k, us[5] * k, (unsigned)osk_gfx_stats()->draw_calls);
             printf("script: CPU %u mirror draws\n", (unsigned)shines);
             g_osk_app_leave_out = 0, osk_gfx_set_shine(1);
+        } else if (!strcmp(cmd, "models")) { /* every model of the data through the renderer: what does not fit goes to the log (scripts/vita_models.py) */
+            static u32 pak, ent, seen, bad, full;
+            if (SC.waited <= 0.f) pak = ent = seen = bad = full = 0;
+            const OskGpuApi *g = osk_gfx_gpu_api();
+            const u64 t0 = osk_time_us();
+            while (pak < osk_pak_mount_count() && osk_time_us() - t0 < 25000u) {
+                OskPak *p = osk_pak_mounted(pak);
+                if (!p || ent / 2u >= osk_pak_entry_count(p)) { pak++, ent = 0; continue; }
+                const OskPakEntry *e = &osk_pak_entries(p)[ent / 2u];
+                OskPak *own = NULL;
+                if (e->type != OSK_ASSET_MESH || osk_assets_find(e->key, &own) != e) { ent += 2u - (ent & 1u); continue; }
+                void *cookie = NULL, *mem = g->mesh_alloc(g->user, e->size, &cookie);
+                if (!mem) { /* what was given back is free a few frames later */
+                    if (++full < 600u) return 0;
+                    printf("models: NO ROOM for %016llx (%u bytes)\n", (unsigned long long)e->key, (unsigned)e->size);
+                    ent += 2u - (ent & 1u), full = 0;
+                    continue;
+                }
+                full = 0;
+                OskGpuMesh gm = 0;
+                int tested = 0;
+                if (osk_pak_read_sync(p, e, 0, mem, e->size) == (s64)e->size) {
+                    const OskMeshHeader *h = mem;
+                    OskMaterial *mt = (OskMaterial *)((u8 *)mem + h->material_offset);
+                    if (h->magic == OSK_MESH_MAGIC && (u64)h->material_offset + (u64)h->material_count * sizeof *mt <= e->size)
+                        for (u32 i = 0; i < h->material_count; i++)
+                            if (mt[i].flags & OSK_MAT_ALPHA_TEST) tested = 1, mt[i].flags |= ent & 1u ? OSK_MAT_AT_SOLID : 0u; /* the second time as those without holes */
+                    if (!(ent & 1u) || tested) gm = g->mesh_create(g->user, cookie, NULL);
+                }
+                if (gm) {
+                    char what[700];
+                    if (osk_gfx_mesh_check(gm, what, sizeof what)) bad++, printf("models: %016llx %s%s\n", (unsigned long long)e->key, ent & 1u ? "(solid) " : "", what);
+                    g->mesh_destroy(g->user, gm);
+                } else {
+                    g->mesh_alloc_cancel(g->user, cookie);
+                    if (!(ent & 1u)) bad++, printf("models: %016llx NOT TAKEN\n", (unsigned long long)e->key);
+                }
+                seen += !(ent & 1u);
+                ent += tested ? 1u : 2u - (ent & 1u);
+                if (seen % 2000u == 0u && !(ent & 1u)) printf("models: %u so far, %u with faults\n", (unsigned)seen, (unsigned)bad);
+            }
+            if (pak < osk_pak_mount_count()) return 0;
+            printf("models: %u looked at, %u with faults, %.0f s\n", (unsigned)seen, (unsigned)bad, (double)SC.waited);
+            osk_gfx_program_check();
         } else if (!strcmp(cmd, "leave")) { /* OSK_LEAVE_* bits: what is not drawn from now on (0 = nothing) */
             g_osk_app_leave_out = (u32)strtoul(a, NULL, 0);
         } else if (!strcmp(cmd, "cost")) { /* for T seconds, a line a second: what each kind of effect takes of the graphics chip's time */
-            static const u32 leave[6] = {0, OSK_LEAVE_EMIT, OSK_LEAVE_MEMBRANES, OSK_LEAVE_PARTICLES, OSK_LEAVE_ART, OSK_LEAVE_IMOD};
-            static double sum[6];
-            static u32 cnt[6], on;
+            static const u32 leave[7] = {0, OSK_LEAVE_EMIT, OSK_LEAVE_MEMBRANES, OSK_LEAVE_PARTICLES, OSK_LEAVE_ART, OSK_LEAVE_IMOD, OSK_LEAVE_CLOUDS};
+            static double sum[7];
+            static u32 cnt[7], on;
             static f32 from;
             if (SC.waited <= 0.f) memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), on = 0, from = 0.f, osk_gfx_set_gpu_timing(4);
             const f32 ms = osk_gfx_stats()->gpu_frame_ms;
-            if (ms > 0.f) sum[on] += (double)ms, cnt[on]++, on = (on + 1u) % 6u, g_osk_app_leave_out = leave[on];
+            if (ms > 0.f) sum[on] += (double)ms, cnt[on]++, on = (on + 1u) % 7u, g_osk_app_leave_out = leave[on];
             const int over = SC.waited >= (f32)atof(a);
             if (SC.waited - from >= 1.f || over) {
-                double v[6];
-                for (u32 i = 0; i < 6; i++) v[i] = cnt[i] ? sum[i] / cnt[i] : 0.;
-                printf("script: COST %4.1f s: all %.2f ms; without given-off %.2f, body layers %.2f, particles %.2f, effect models %.2f, screen effects %.2f; room %.2f\n",
-                       (double)SC.waited, v[0], v[1], v[2], v[3], v[4], v[5], (double)osk_body_emit_room());
+                double v[7];
+                for (u32 i = 0; i < 7; i++) v[i] = cnt[i] ? sum[i] / cnt[i] : 0.;
+                printf("script: COST %4.1f s: all %.2f ms; without given-off %.2f, body layers %.2f, particles %.2f, effect models %.2f, screen effects %.2f, cloud banks %.2f; room %.2f\n",
+                       (double)SC.waited, v[0], v[1], v[2], v[3], v[4], v[5], v[6], (double)osk_body_emit_room());
                 memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), from = SC.waited;
             }
             if (!over) return 0;
             g_osk_app_leave_out = 0, osk_gfx_set_gpu_timing(0);
+        } else if (!strcmp(cmd, "debug")) { /* OSK_GFX_DBG_* bits from now on (0 = none) */
+            osk_gfx_set_debug((u32)strtoul(a, NULL, 0));
+        } else if (!strcmp(cmd, "parts")) { /* for T seconds: what each kind of thing drawn takes of the graphics chip's time, left out by turns */
+            static const struct { u32 flag; const char *what; } part[] = {
+                {0, "all"}, {OSK_GFX_DBG_SKIP_TERRAIN, "terrain"}, {OSK_GFX_DBG_SKIP_STATIC, "models"}, {OSK_GFX_DBG_SKIP_ACTORS, "people"},
+                {OSK_GFX_DBG_SKIP_LOD, "distant models"}, {OSK_GFX_DBG_SKIP_TREELOD, "distant trees"}, {OSK_GFX_DBG_SKIP_GRASS, "grass"},
+                {OSK_GFX_DBG_SKIP_WATER, "water"}, {OSK_GFX_DBG_SKIP_SKY, "sky"}, {OSK_GFX_DBG_SKIP_BLENDED, "see-through"},
+                {OSK_GFX_DBG_NO_DISCARD, "alpha test"}, {OSK_GFX_DBG_NO_NORMALMAP, "normal maps"}, {OSK_GFX_DBG_NO_POINT_LIGHTS, "lamps"},
+                {OSK_GFX_DBG_QUARTER_VIEWPORT, "3/4 of the pixels"}, {OSK_GFX_DBG_SKIP_ALL, "the world"}};
+            enum { PARTS = sizeof part / sizeof *part };
+            static double sum[PARTS];
+            static u32 cnt[PARTS], on, had;
+            if (SC.waited <= 0.f) memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), on = had = 0, osk_gfx_set_gpu_timing(4);
+            const f32 ms = osk_gfx_stats()->gpu_frame_ms;
+            if (ms > 0.f && had++ % 6u > 2u) sum[on] += (double)ms, cnt[on]++; /* (the first ones after a change are still from before it) */
+            if (ms > 0.f && had % 6u == 0u) on = (on + 1u) % PARTS, osk_gfx_set_debug(part[on].flag);
+            if (SC.waited < (f32)atof(a)) return 0;
+            const double all = cnt[0] ? sum[0] / cnt[0] : 0.;
+            printf("script: PARTS all %.2f ms\n", all);
+            for (u32 i = 1; i < PARTS; i++) printf("script: PARTS %-18s %6.2f ms (%u)\n", part[i].what, cnt[i] ? all - sum[i] / cnt[i] : 0., (unsigned)cnt[i]);
+            osk_gfx_set_debug(0), osk_gfx_set_gpu_timing(0);
+        } else if (!strcmp(cmd, "bare")) {
+            g_osk_app_draws = atoi(a) ? bare_draws : NULL;
+        } else if (!strcmp(cmd, "each")) { /* two rounds of all models of the picture, those above A ms */
+            if (SC.waited <= 0.f) memset(&EA, 0, sizeof EA), EA.state = 1, g_osk_app_draws = each_draws, osk_gfx_set_gpu_timing(4);
+            const f32 ms = osk_gfx_stats()->gpu_frame_ms;
+            if (ms > 0.f && EA.state == 2) {
+                if (EA.had++ > 1u) EA.sum[EA.on] += ms, EA.cnt[EA.on]++;
+                if (EA.had == 4u) EA.had = 0, EA.on = EA.on == EA.n ? 0u : EA.on + 1u;
+            }
+            if (EA.state == 1 || EA.cnt[EA.n] < 4u) return 0;
+            const f32 all = EA.sum[0] / (f32)EA.cnt[0];
+            printf("script: EACH all %.2f ms, %u models\n", (double)all, (unsigned)EA.n);
+            for (u32 i = 0; i < EA.n; i++) {
+                const f32 v = all - EA.sum[i + 1u] / (f32)EA.cnt[i + 1u];
+                if (v >= (f32)atof(a)) printf("script: EACH %6.2f ms, %3u draws, at %.0f %.0f %.0f\n", (double)v, (unsigned)EA.draws[i], (double)EA.at[i][0], (double)EA.at[i][1], (double)EA.at[i][2]);
+            }
+            EA.state = 0, g_osk_app_draws = NULL, osk_gfx_set_gpu_timing(0);
         } else if (!strcmp(cmd, "gpu")) { /* what the graphics chip takes for a frame here, with and without the metals' mirrors */
             static double sum[3];
             static u32 cnt[3], on, seen;
@@ -353,6 +532,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             int hand = 0;
             sscanf(a, "%x %d", &q, &hand);
             printf("script: equip %08x into hand %d: %d\n", q, hand, osk_inv_equip_hand(q, hand, 1));
+        } else if (!strcmp(cmd, "pair")) { /* A IDLE B: what a script has the two do together; @BASE: the nearest one of that NPC */
+            char w[2][16] = {"", ""};
+            u32 idle = 0;
+            sscanf(a, "%15s %x %15s", w[0], &idle, w[1]);
+            const u32 x = body_named(w[0], F->player_pos), y = body_named(w[1], F->player_pos);
+            printf("script: pair %08x %08x: %d\n", x, y, osk_app_pair(x, idle, y));
         } else if (!strcmp(cmd, "finish")) { /* NAME|- [CAMERA] */
             char move[48] = "-";
             int cam = -1;
@@ -383,12 +568,14 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             int hand = 1;
             sscanf(a, "%d %x", &hand, &q);
             printf("script: spell %08x into hand %d: %d\n", q, hand, app_magic_hold(q, hand, q != 0));
-        } else if (!strcmp(cmd, "use")) {
-            sscanf(a, "%x", &q);
+        } else if (!strcmp(cmd, "use")) { /* REF, or @: the nearest person, alive or dead */
+            static u32 body;
+            if (SC.waited <= 0.f) body = a[0] == '@' ? nearest_body(F->player_pos).ref_id : 0u;
+            if (sscanf(a, "%x", &q) != 1) q = body;
             if (!use_step(q, dt) && SC.waited < SC.limit) return 0;
             printf("script: %s %08x after %.1f s\n", SC.waited < SC.limit ? "uses" : "NEVER offered:", q, (double)SC.waited);
         } else if (!strcmp(cmd, "hire")) { /* REF: he comes along, as after "Follow me, I need your help." */
-            sscanf(a, "%x", &q);
+            if (sscanf(a, "%x", &q) != 1) q = living_body(F->player_pos).ref_id;
             OskScriptVM *vm = osk_quest_app_vm();
             const OskScriptValue who = osk_script_obj(q, 0);
             const OskScriptInst dlg = osk_script_instance_find(vm, 0x750BAu, 0, osk_script_name(vm, "dialoguefollowerscript"));
@@ -407,11 +594,18 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             osk_imod_reset();
         } else if (!strcmp(cmd, "particles")) { /* the emitters that are at work, in the log */
             osk_particles_log_slots(), osk_body_emit_log();
-        } else if (!strcmp(cmd, "prop")) { /* REF: how a placed thing that moves stands */
+        } else if (!strcmp(cmd, "prop")) { /* REF [EVENT]: how a placed thing that moves stands, or that is played on it */
             OskWorldPropState st;
-            sscanf(a, "%x", &q);
-            if (osk_world_prop_state(q, &st)) printf("script: PROP %08x \"%s\" %s, value %.3f, %.2f s, source %d\n", q, st.anim, st.animating ? "moving" : "still", (double)st.value, (double)st.duration, st.source);
+            u32 sets = 0, gone = 0;
+            char play[40] = "";
+            sscanf(a, "%x %39s", &q, play);
+            const u32 parts = osk_app_test_prop(q, play[0] ? play : NULL, &gone, NULL);
+            printf("script: PROP %08x %s%s: %u parts, %u of them not to be seen\n", q, play[0] ? "plays " : "stands", play, parts, gone);
+            if (osk_world_prop_state(q, &st)) printf("script: PROP %08x \"%s\" %s, value %.3f, %.2f s, source %d, moved %d, part sets %u of %u\n", q, st.anim, st.animating ? "moving" : "still", (double)st.value, (double)st.duration, st.source, st.moved, osk_world_prop_part_sets(&sets), sets);
             else printf("script: PROP %08x as it was placed\n", q);
+            int gate_open, gate_solid;
+            f32 gate_t;
+            if (osk_app_test_gate(q, &gate_open, &gate_t, &gate_solid)) printf("script: GATE %08x %s, %.2f of the way open, %s\n", q, gate_open ? "open" : "shut", (double)gate_t, gate_solid ? "in the way" : "out of the way");
         } else if (!strcmp(cmd, "hands")) {
             OskInvEquipStats es;
             u32 sp = 0, hs = 0;
@@ -445,15 +639,20 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             OskActorState as[64];
             const u32 n = osk_actors_list(as, 64);
             const f32 r = (f32)atof(a);
+            int crouched, drawn;
+            osk_app_test_stance(&crouched, &drawn);
+            if (cmd[0] == 'd') printf("script: player sneak %d armed %d\n", crouched, drawn);
             for (u32 i = 0; i < n; i++) {
                 const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
                 if (dx * dx + dy * dy > r * r) continue;
                 const OskCombatant *c = osk_combatant_get(as[i].ref_id);
-                u8 gl[3];
-                const f32 op = osk_actors_opacity(as[i].ref_id, gl);
-                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f mood %x lies %.1f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
-                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (unsigned)c->mood, (double)c->paralyze_t, (double)op, gl[0], gl[1], gl[2]);
-                if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
+                f32 film;
+                const f32 op = osk_actors_opacity(as[i].ref_id, &film);
+                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f mood %x lies %.1f opacity %.2f film %.2f\n", as[i].ref_id, as[i].npc_id,
+                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (unsigned)c->mood, (double)c->paralyze_t, (double)op, (double)film);
+                OskActorHeard heard;
+                if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d armed %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking,
+                    osk_actors_heard(as[i].ref_id, &heard) && heard.armed, (double)as[i].cap_height);
                 else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
             }
         } else if (!strcmp(cmd, "props")) { /* who holds AnimObjects or uses furniture */
@@ -471,6 +670,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                        (double)it.weight, osk_items_is_list(inv->s[i].form) ? " A LIST" : "");
             }
         } else if (!strcmp(cmd, "press")) SC.press = buttons(a);
+        else if (!strcmp(cmd, "close")) osk_ui_open(OSK_UI_NONE); /* every menu */
         else if (!strcmp(cmd, "stick")) {
             sscanf(a, "%f %f %f", &v[0], &v[1], &v[2]);
             const int on = SC.waited < v[2];
@@ -482,6 +682,11 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "aim")) SC.aims = (f32)atof(a); /* UP: the camera stays on the nearest living one, so high above its feet; 0: no more */
         else if (!strcmp(cmd, "view")) osk_app_test_view(atoi(a));
         else if (!strcmp(cmd, "face")) osk_app_race_menu_camera(atoi(a)); /* 0, 1: before the player's face */
+        else if (!strcmp(cmd, "tex")) { /* PATH: which of its sizes a texture is there in (0 = the largest), and how the memory is shared out */
+            char says[640];
+            osk_res_texture_says(osk_path_key(a), says, sizeof says);
+            printf("script: TEX %s: %s\n", a, says);
+        }
         else if (!strcmp(cmd, "near")) {
             f32 m[12];
             v[0] = 150.f, v[2] = 40.f;
@@ -513,7 +718,10 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (!r) return 0;
             if (r < 0) printf("script: NO such step: %s\n", SC.line);
         }
-        printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)SC.waited, SC.line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
+        char offer[OSK_PROMPT_LEN + 4] = "";
+        if (osk_app_prompt()[0]) snprintf(offer, sizeof offer, " | %s", osk_app_prompt());
+        for (char *c = offer; *c; c++) if (*c == '\n') *c = ' ';
+        printf("script: [%.1f s] %s | player %.0f %.0f %.0f%s%s\n", (double)SC.waited, SC.line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2], offer, osk_ui_active() ? " | A MENU IS OPEN" : "");
         SC.have = 0;
     }
     return 0;

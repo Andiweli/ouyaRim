@@ -1,0 +1,4 @@
+/* effect2_fit_px_v.cg - effect2_fit_v for its _px fragment programs: the effect lighting per pixel (osk_effect_light_px). */
+#define OSK_LIGHT_PX 1
+#define OSK_FIT 1
+#include "effect2_v.cg"

@@ -1,0 +1,11 @@
+/* lichen_f - see lichen_v: what glows there, added. */
+#include "inc_common.cg"
+
+half4 main(float4 vUV : TEXCOORD0, half vBlue : TEXCOORD1, uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    half3 c = (half3)tex2D(uDiffuse, vUV.xy).rgb;
+    c = vBlue > 0.5 ? half3(0.0, 0.02, 1.0) * c.b : c;
+    c *= (half)(vUV.z * saturate(vUV.w * 8.0) * 4.0); /* (OSK_SNOW_GLOW_TEX has a quarter of it) */
+    c /= max((half)1.0, max(c.g, c.b)); /* too bright keeps its colour: blue-green, not white */
+    return half4(osk_grade(c), 1.0);
+}

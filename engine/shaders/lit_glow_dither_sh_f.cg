@@ -1,0 +1,4 @@
+/* lit_dither_sh_f with a glow map. */
+#define OSK_DITHER 1
+#define OSK_GLOW 1
+#include "inc_lit_frag.cg"

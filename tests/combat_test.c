@@ -79,7 +79,7 @@ static void test_formulas(void) {
     ai.heavy_skill = 100.f; ai.light_skill = 50.f; ai.juggernaut_mult = 2.0f; ai.agile_def_mult = 1.4f;
     OskArmorCalcOut ao;
     osk_combat_calc_armor(mixed, 4, &ai, &ao);
-    NEAR(ao.total_ar, 45.f * 1.4f * 2.0f + 22.f * 1.2f * 1.4f, 1e-3f);
+    NEAR(ao.total_ar, (42.f + 21.f) * 2.0f + (15.f + 12.f) * 1.4f, 1e-3f); /* each piece rounded up by itself: 14.4 is 15 */
     NEAR(ao.heavy_gauntlet_base_ar, 15.f, 1e-5f);
     CHECK(!ao.full_heavy && !ao.full_light);
     OskArmorPiece full_h[4] = {{40.f, 1, 0, 0, 7}, {18.f, 1, 0, 1, 7}, {18.f, 1, 0, 0, 7}, {20.f, 1, 0, 0, 7}};
@@ -88,7 +88,7 @@ static void test_formulas(void) {
     CHECK(ao.full_heavy && ao.matching_heavy);
     NEAR(ao.stagger_resist, 0.50f, 1e-5f);
     NEAR(ao.reflect_chance, 0.10f, 1e-5f);
-    NEAR(ao.total_ar, 96.f * 1.4f * 2.0f * 1.25f * 1.25f, 1e-2f);
+    NEAR(ao.total_ar, (56.f + 26.f + 26.f + 28.f) * 2.0f * 1.25f * 1.25f, 1e-2f);
 }
 
 /* The player's skill and an NPC's go through different settings, for blows and for armour. */
@@ -113,15 +113,16 @@ static void test_skill_factors(void) {
     NEAR(out.total_ar, 12.f + 28.f, 1e-3f); /* 1 .. 1.4 */
     in.npc = 1;
     osk_combat_calc_armor(pc, 2, &in, &out);
-    NEAR(out.total_ar, 17.5f + 50.f, 1e-3f); /* 1 .. 2.5 */
+    NEAR(out.total_ar, 18.f + 50.f, 1e-3f); /* 1 .. 2.5, and 17.5 is 18 */
     in.gmst = &g;
     CHECK(osk_combat_gmst_set(&g, "fArmorRatingPCBase", 2.f) && osk_combat_gmst_set(&g, "fArmorRatingPCMax", 3.f));
     osk_combat_calc_armor(pc, 2, &in, &out);
-    NEAR(out.total_ar, 67.5f, 1e-3f);
+    NEAR(out.total_ar, 68.f, 1e-3f);
     in.npc = 0;
     osk_combat_calc_armor(pc, 2, &in, &out);
     NEAR(out.total_ar, 25.f + 60.f, 1e-3f);
 
+    CHECK(osk_combat_armor_piece(20.f, 1.2f) == 24.f && osk_combat_armor_piece(21.f, 1.2f) == 26.f && osk_combat_armor_piece(0.f, 1.2f) == 0.f);
     /* no regeneration delay is longer than its maximum */
     osk_combat_gmst_set(&g, "fDamagedMagickaRegenDelay", 9.f), osk_combat_gmst_set(&g, "fDamagedHealthRegenDelay", 9.f);
     osk_combat_gmst_set(&g, "fDamagedStaminaRegenDelay", 9.f);

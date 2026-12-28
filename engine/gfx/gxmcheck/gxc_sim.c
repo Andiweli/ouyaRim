@@ -149,7 +149,7 @@ void gxs_start(const char *data) {
     if (!s_on) return;
     u32 n = 0;
     osk_gfx_set_actor_lod(osk_app_actor_lod_px());
-    const f32(*ramps)[2] = osk_world_snow_ramps(&n);
+    const f32(*ramps)[4] = osk_world_snow_ramps(&n);
     osk_gfx_set_snow(ramps, n);
     const struct OskEffPal *fits = osk_app_effect_palettes(&n);
     osk_gfx_set_effect_palettes(fits, n);
@@ -225,6 +225,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
                           (hidden & OSK_APP_HIDE_TREE_LOD ? OSK_GFX_DBG_SKIP_TREELOD : 0u) | (hidden & OSK_APP_HIDE_SKY ? OSK_GFX_DBG_SKIP_SKY : 0u));
     }
     osk_gfx_set_snow_noise(osk_app_snow_noise());
+    osk_gfx_set_snow_glow(osk_app_snow_glow());
     check_list(&F->view, F->draws.items, F->draws.count);
     if (F->draws.shadow_casters) check_list(&F->view, F->draws.shadow_casters, F->draws.shadow_caster_count);
     /* now and then the renderer's other ways: the local map's picture, a menu's blurred backdrop */

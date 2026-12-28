@@ -6,6 +6,7 @@
 #include "common/pak_writer.h"
 
 #include <osk/hash.h>
+#include <osk/mesh.h>
 #include <osk/pak.h>
 
 #include <algorithm>
@@ -78,6 +79,22 @@ TexBatchSummary convert_textures(const BsaSet &bsa, std::vector<std::string> pat
                 if (!bsa.extract(part, src, &it.err)) return;
                 it.src = src.size();
                 if (!build_weapon_blood_dds(src.data(), src.size(), d, it.err)) return;
+            } else if (Layered l; layered_parse(it.path, l)) {
+                std::vector<u8> src[4];
+                const std::string *part[4] = {&l.outer, &l.inner, &l.cube, &l.normal};
+                for (int k = 0; k < 4; k++) {
+                    if (k >= 2 && !bsa.find(*part[k])) continue;
+                    if (!bsa.find(*part[k])) { it.missing = true; return; }
+                    if (!bsa.extract(*part[k], src[k], &it.err)) return;
+                    it.src += src[k].size();
+                }
+                if (!build_layered_dds(l, src[0], src[1], src[2], src[3], d, it.err)) return;
+            } else if (Glowing g; glowing_parse(it.path, g)) {
+                std::vector<u8> src;
+                if (!bsa.find(g.base)) { it.missing = true; return; }
+                if (!bsa.extract(g.base, src, &it.err)) return;
+                it.src += src.size();
+                if (!build_glowing_dds(g, src, d, it.err)) return;
             } else if (bar != std::string::npos) {
                 // T-CHARS2 [v1.8] derived skin texture "<sk>|<s>" (osk/mesh.h "[v1.8] skin subsurface / specular")
                 std::string part[2] = {it.path.substr(0, bar), it.path.substr(bar + 1)};
@@ -106,7 +123,10 @@ TexBatchSummary convert_textures(const BsaSet &bsa, std::vector<std::string> pat
             if (it.missing) { sum.missing++; missing.push_back(it.path); continue; }
             if (!it.ok) { sum.failed++; failed.push_back(it.path + ": " + it.err); continue; }
             const OskTextureHeader &h = it.res.hdr;
-            pak.add(osk_path_key(it.path.c_str()), OSK_ASSET_TEXTURE, it.res.payload.data(), it.res.payload.size(), it.path);
+            Layered l;
+            const u64 key = layered_parse(it.path, l) && !l.normal.empty()
+                                ? osk_layers_key(osk_path_key(l.outer.c_str()), osk_path_key(l.normal.c_str())) : osk_path_key(it.path.c_str());
+            pak.add(key, OSK_ASSET_TEXTURE, it.res.payload.data(), it.res.payload.size(), it.path);
             sum.converted++;
             sum.src_bytes += it.src;
             sum.out_bytes += it.res.payload.size();

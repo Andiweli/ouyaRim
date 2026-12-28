@@ -28,6 +28,7 @@ typedef struct OskRecLookup {
     const u8 *res;      /* T-P3: resident bytes [res_off, res_off + res_size) of the payload (NULL = none) */
     u32 res_off, res_size;
     int keys_shared;    /* keys point into the resident payload (not malloc'd) */
+    u64 again;          /* osk_rec_lookup_need: not asked for before this time (us) */
 } OskRecLookup;
 
 #define OSK_REC_RESIDENT_FULL_KB 1536u
@@ -37,6 +38,9 @@ u32 osk_rec_lookup_resident_bytes(void);
 
 /* fourcc of a table in the mounted paks (last mounted wins via osk_assets_find). Returns 1 when found. */
 int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc);
+/* For a table opened at its first use: opens `t` (zeroed before the first call) unless it is open. One that did not come (no
+ * memory, a card that could not be read) is asked for again a second later, not given up for the session. */
+int osk_rec_lookup_need(OskRecLookup *t, u32 fourcc);
 void osk_rec_lookup_close(OskRecLookup *t);
 /* Copies the row for `key` into out (row_size bytes, at most cap). Returns 1 when found. */
 /* `out` is zeroed first: without a row, and past the end of an older pak's shorter one, it holds zeros. */

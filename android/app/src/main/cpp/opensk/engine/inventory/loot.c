@@ -247,6 +247,7 @@ u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
 typedef struct ContSlot {
     u32 ref, base;
     u8 kind, modified, used;
+    u8 robbed;           /* osk_loot_rob */
     u8 safe;             /* a container that never fills up again by itself (CONT, no "respawns"): where people keep things */
     u32 lru;
     u32 level, zone;     /* rolled for */
@@ -393,7 +394,7 @@ OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zon
         if (!s) return NULL; /* (does not happen: containers are given up for it) */
         C.ref[s - C.s] = s->ref = ref;
         s->base = base;
-        s->kind = (u8)kind;
+        s->kind = (u8)kind, s->robbed = 0;
         s->safe = safe_cont(base, kind);
         u32 seed = inv_merchant_begin(ref, osk_loot_seed(ref) ^ s_anew);
         u32 lv = osk_zone_level_form(zone, level ? level : osk_loot_level());
@@ -455,6 +456,40 @@ void osk_loot_touch(u32 ref) {
     if (s) s->modified = 1, inv_fallen_sync(ref, &s->inv);
 }
 
+void osk_loot_give(u32 ref, u32 form, s32 n, int dead) {
+    ContSlot *s = ref ? find(ref) : NULL;
+    for (u32 i = 0; s && s->kind == OSK_CONT_KIND_CORPSE && i < s->inv.n; i++)
+        if (osk_item_base(s->inv.s[i].form) == osk_item_base(form) && (!dead || s->inv.s[i].count <= n)) /* (a body that has one on already keeps it on) */
+            s->inv.s[i].flags |= dead ? OSK_INVF_LAID : OSK_INVF_GIVEN;
+}
+int osk_loot_laid(u32 ref, u32 form) {
+    const ContSlot *s = ref ? find(ref) : NULL;
+    for (u32 i = 0; s && i < s->inv.n; i++)
+        if (osk_item_base(s->inv.s[i].form) == form && s->inv.s[i].flags & OSK_INVF_LAID && !(s->inv.s[i].flags & OSK_INVF_GIVEN)) return 1;
+    return 0;
+}
+u32 osk_loot_given(u32 ref, u32 *form, u32 cap) {
+    const ContSlot *s = ref ? find(ref) : NULL;
+    u32 n = 0;
+    for (u32 i = 0; s && s->kind == OSK_CONT_KIND_CORPSE && i < s->inv.n && n < cap; i++)
+        if (s->inv.s[i].flags & OSK_INVF_GIVEN && s->inv.s[i].count > 0) form[n++] = osk_item_base(s->inv.s[i].form);
+    return n;
+}
+
+void osk_loot_rob(u32 ref) {
+    ContSlot *s = ref ? find(ref) : NULL;
+    if (s && s->kind == OSK_CONT_KIND_CORPSE) s->robbed = 1, osk_loot_touch(ref);
+}
+int osk_loot_robbed(u32 ref) {
+    const ContSlot *s = ref ? find(ref) : NULL;
+    return s && s->kind == OSK_CONT_KIND_CORPSE ? s->robbed ? 2 : s->modified : 0;
+}
+int osk_loot_has(u32 ref, u32 form) {
+    const ContSlot *s = ref ? find(ref) : NULL;
+    for (u32 i = 0; s && i < s->inv.n; i++) if (osk_item_base(s->inv.s[i].form) == form && s->inv.s[i].count > 0) return 1;
+    return !s;
+}
+
 u32 osk_loot_stored(void) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_CONT_MAX; i++) n += C.s[i].used && C.s[i].modified;
@@ -477,6 +512,7 @@ u32 osk_loot_drop_hidden(void) {
     return n;
 }
 
+#define KIND_ROBBED 0x100u /* with the kind, in a save */
 #define LOOT_MAGIC OSK_FOURCC('O', 'S', 'L', 'T')
 u32 osk_loot_save(void *dst, u32 cap) {
     u8 *p = (u8 *)dst, *end = p + cap;
@@ -487,7 +523,7 @@ u32 osk_loot_save(void *dst, u32 cap) {
         const ContSlot *s = &C.s[i];
         if (!s->used || !s->modified) continue;
         const u32 n = s->inv.n, nx = inv_xd_save(s->inv.s, n, NULL);
-        const u32 h[7] = {s->ref, s->base, s->kind, n, s->level, s->zone, nx};
+        const u32 h[7] = {s->ref, s->base, s->kind | (s->robbed ? KIND_ROBBED : 0u), n, s->level, s->zone, nx};
         if ((size_t)(end - p) < sizeof h + n * sizeof(OskInvStack) + nx * INV_XD_SAVED) return 0;
         INV_PUT(p, h);
         inv_stacks_put(p, s->inv.s, n);
@@ -527,7 +563,8 @@ OskResult osk_loot_load(const void *src, u32 size) {
         ContSlot *s = new_slot(h[3]);
         if (!s) return OSK_ERR_FORMAT; /* (they were counted) */
         C.ref[s - C.s] = s->ref = h[0], s->base = h[1], s->kind = (u8)h[2], s->level = h[4], s->zone = h[5];
-        s->safe = safe_cont(h[1], h[2]);
+        s->robbed = (h[2] & KIND_ROBBED) != 0;
+        s->safe = safe_cont(h[1], s->kind);
         s->modified = 1;
         memcpy(s->inv.s, p, h[3] * sizeof(OskInvStack));
         p += h[3] * sizeof(OskInvStack);

@@ -395,24 +395,28 @@ int osk_hud_subtitle(OskHudList *o, const char *s) {
  *   the letters are gone, either shows the "LEVEL UP" title (player levelled; level number + 1) or plays FadeOut
  *   (frames 17..32). */
 #define LETTER_FRAMES 65.f
+#define DRAGON_FRAMES 100.f /* AnimatedLetterDragon: FadeOut at frame 85 */
 #define OBJ_FRAMES 126.f
 
-static f32 letter_alpha(f32 f) {
-    if (f < 0.f || f >= LETTER_FRAMES - 1.f) return 0.f;
+static f32 letter_alpha(f32 f, f32 frames) {
+    if (f < 0.f || f >= frames - 1.f) return 0.f;
     if (f < 15.f) return f / 15.f;
-    if (f < 49.f) return 1.f;
-    return 1.f - (f - 49.f) / 15.f;
+    if (f < frames - 16.f) return 1.f;
+    return 1.f - (f - frames + 16.f) / 15.f;
 }
 
-static f32 title_frames(const char *t) {
+static f32 letters_frames(const char *t, f32 frames) {
     u32 n = 0;
     while (*t) osk_utf8_next(&t), n++;
-    return n ? (f32)n - 1.f + LETTER_FRAMES : 0.f;
+    return n ? (f32)n - 1.f + frames : 0.f;
 }
+static f32 title_frames(const char *t) { return letters_frames(t, LETTER_FRAMES); }
 
-static void note_title(OskHudList *o, const char *title, f32 frame) {
-    const OskHudSprite *L = sprite("text_quest_letter");
-    const OskHudFont *f = L ? font(MEDIUM, L->aux[2]) : NULL;
+/* AnimatedLetter.ShowQuestUpdate / ShowLetter: `px` the letter field's size, `end` its EndPosition, `at` the authored clip's
+ * place, stage px */
+static void note_letters(OskHudList *o, const char *anchor, const char *face, f32 px, f32 end, f32 at, f32 frames, const char *title, f32 frame) {
+    const OskHudSprite *L = sprite(anchor);
+    const OskHudFont *f = L ? font(face, L->aux[2]) : NULL;
     if (!f) return;
     const f32 sc = stage_scale();
     u32 n = 0, up[OSK_HUD_TEXT_LEN * 2];
@@ -420,19 +424,22 @@ static void note_title(OskHudList *o, const char *title, f32 frame) {
     f32 w[OSK_HUD_TEXT_LEN * 2], total = 0.f;
     for (u32 k = 0; k < n; k++) {
         HudGlyph g;
-        f32 adv = glyph(f, up[k], &g) && f->size_px > 0.f ? g.advance * 55.f / f->size_px : 0.f; /* at the field's 55 px */
+        f32 adv = glyph(f, up[k], &g) && f->size_px > 0.f ? g.advance * px / f->size_px : 0.f; /* at the field's size */
         w[k] = (up[k] == ' ' || adv <= 0.f) ? 15.f : adv - 5.f;
         total += w[k];
     }
-    f32 cx = -0.5f * total - 104.f; /* stage px in QuestUpdateBaseInstance; the authored clip sits at x -23 */
+    f32 cx = -0.5f * total - end; /* stage px in QuestUpdateBaseInstance */
     for (u32 k = 0; k < n; k++) {
         if (k) cx += 0.5f * (w[k - 1] + w[k]);
-        f32 a = letter_alpha(frame - (f32)k);
+        f32 a = letter_alpha(frame - (f32)k, frames);
         if (a <= 0.f || up[k] == ' ') continue;
         char one[5];
         one[osk_utf8_put(one, up[k])] = 0;
-        text_box(o, MEDIUM, L->aux[2], L->x + (cx + 23.f) * sc, L->y, L->aux[0], 2, alpha_mul(0xFFFFFFFFu, a), one);
+        text_box(o, face, L->aux[2], L->x + (cx - at) * sc, L->y, L->aux[0], (int)L->aux[3], alpha_mul(0xFFFFFFFFu, a), one);
     }
+}
+static void note_title(OskHudList *o, const char *title, f32 frame) {
+    note_letters(o, "text_quest_letter", MEDIUM, 55.f, 104.f, -23.f, LETTER_FRAMES, title, frame);
 }
 
 static void note_objectives(OskHudList *o, const OskHudNote *nt, f32 frame) {
@@ -487,7 +494,10 @@ static void quest_notes(OskHud *h, f32 dt, OskHudList *o) {
         if (nt->kind == 1) {
             live = skill_note(o, nt, frame);
         } else {
-            f32 tf = title_frames(nt->title), end = tf + (nt->obj_count ? OBJ_FRAMES : 0.f);
+            const f32 tf = title_frames(nt->title);
+            const f32 df = letters_frames(nt->dragon, DRAGON_FRAMES);
+            if (frame < df) note_letters(o, "text_dragon_letter", "$DragonFont", 64.f, 128.f, -42.7f, DRAGON_FRAMES, nt->dragon, frame);
+            const f32 end = (df > tf ? df : tf) + (nt->obj_count ? OBJ_FRAMES : 0.f);
             live = frame < end;
             if (live) {
                 if (frame < tf) note_title(o, nt->title, frame);
@@ -526,6 +536,12 @@ int osk_hud_quest_update(OskHud *h, const char *quest_name, const char *status, 
     for (u32 k = 0; k < objective_count && nt->obj_count < OSK_HUD_NOTE_OBJ; k++)
         if (objectives[k] && *objectives[k]) snprintf(nt->obj[nt->obj_count++], sizeof nt->obj[0], "%s", objectives[k]);
     return 0;
+}
+
+int osk_hud_shout_update(OskHud *h, const char *shout, const char *word) {
+    const int r = osk_hud_quest_update(h, shout, NULL, NULL, 0);
+    if (!r && h->note_count && word) snprintf(h->notes[h->note_count - 1].dragon, sizeof h->notes[0].dragon, "%s", word);
+    return r;
 }
 
 int osk_hud_skill_update(OskHud *h, const char *title, u32 level, f32 start, f32 end) {

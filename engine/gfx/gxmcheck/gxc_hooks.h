@@ -5,6 +5,7 @@
 #define OSK_GXC_HOOKS_H
 #define gfx_range_alloc gxc_hook_range_alloc
 #define gfx_range_free gxc_hook_range_free
+#define gfx_range_trim gxc_hook_range_trim
 #define sceGxmBeginScene gxc_hook_begin_scene /* a scene belongs to the renderer's frame */
 #ifndef GXC_OWNS_FRAME_RING /* gfx_gxm.c, which defines it */
 #define gfx_frame_alloc gxc_hook_frame_alloc

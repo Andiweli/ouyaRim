@@ -252,6 +252,15 @@ static inline int osk_material_shines(const OskMaterial *m) {
            !(m->flags & (OSK_MAT_EFFECT | OSK_MAT_TREE_ANIM | OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_LAYER_PARALLAX));
 }
 
+/* Skyrim's multi-layer parallax (shader type 11: ice walls, glaciers, windows) without its cost: both layers in one texture, made
+ * by osk-tex under this key (tools/oskc/subspec.h Layered). A material that stands still, mirrors nothing and does not glow takes it
+ * for its diffuse texture where there is one: outer texture and normal map together tell these from the plain ones. */
+static inline u64 osk_layers_key(u64 outer, u64 normal) { return (outer ^ (normal * 0x9e3779b97f4a7c15ull) ^ 0x6c61796572730000ull) & 0x7FFFFFFFFFFFFFFFull; }
+static inline int osk_material_layered(const OskMaterial *m) {
+    return m->diffuse_key && m->normal_key && !m->glow_key && (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) &&
+           !(m->flags & (OSK_MAT_ENV_MAP | OSK_MAT_EFFECT | OSK_MAT_TREE_ANIM | OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_LAYER_PARALLAX));
+}
+
 /* [v1.11] multi-layer parallax parameters of an OSK_MAT_LAYER_PARALLAX material: inner thickness (Skyrim units of
  * 1/1024 uv per unit of view slope), refraction scale, inner layer uv scale (x, y). */
 static inline void osk_material_layer_parallax(const OskMaterial *m, f32 out[4]) {

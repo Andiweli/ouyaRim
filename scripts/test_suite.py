@@ -32,7 +32,10 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKY_DATA = Path.home() / "Library" / "Application Support" / "Steam" / "steamapps" / "common" / "Skyrim" / "Data"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import convert_all  # noqa: E402  (Steam lookup for macOS, Windows and Linux, and $SKYRIM_DATA)
+
+SKY_DATA = Path(convert_all.default_data())
 OSK_DATA = Path(os.environ.get("OSK_DATA", Path.home() / "OpenSK-Vita-data"))
 
 ASAN_TARGETS = [

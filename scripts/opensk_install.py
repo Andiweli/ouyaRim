@@ -300,9 +300,13 @@ def vita_target(vol):
 
 def same_file(a, b, size):
     """Cheap equality test as scripts/stage_vita_hw.sh: same size, and the small files in full, big ones first + last MB
-    (the pak index is at the end; re-laid-out paks keep their size)."""
+    (the pak index is at the end; re-laid-out paks keep their size). A big file whose source is newer than the copy on the
+    card counts as changed without being read: a pak converted again can keep its size and both ends while its middle
+    differs, and a copy is always written after the source it was made from (2026-12-25: two stale paks were kept)."""
     try:
         if os.path.getsize(b) != size:
+            return False
+        if size >= 16 << 20 and os.path.getmtime(a) > os.path.getmtime(b) + 2:  # exFAT times run to the even second
             return False
         with open(a, "rb") as fa, open(b, "rb") as fb:
             if size < 16 << 20:
@@ -361,6 +365,19 @@ class UncachedReaderWin:
         self.k32.VirtualFree(self.buf, 0, 0x8000)  # MEM_RELEASE
 
 
+def pread_exact(fd, n, off):
+    """The n bytes at off, or what is left of the file. A read of a card can come back short without the file ending, and
+    comparing a short read against a full one reports a difference that is not there (2026-12-25: two good paks called
+    bad, each at a chunk boundary)."""
+    out = b""
+    while len(out) < n:
+        part = os.pread(fd, n - len(out), off + len(out))
+        if not part:
+            break
+        out += part
+    return out
+
+
 def compare_uncached_win(card, src):
     try:
         a = UncachedReaderWin(card)
@@ -377,7 +394,7 @@ def compare_uncached_win(card, src):
                     x = a.read(off)
                 except OSError as e:
                     return f"read error near byte {off}: {e.strerror}"
-                y = b.read(CHUNK)
+                y = b.read(len(x)) if x else b""
                 if x != y:
                     return f"differs near byte {off}"
                 if not x:
@@ -414,10 +431,10 @@ def compare_uncached(card, src):
         off = 0
         while off < size:
             try:
-                x = os.pread(a, CHUNK, off)
+                x = pread_exact(a, CHUNK, off)
             except OSError as e:
                 return f"read error near byte {off}: {e.strerror}"
-            y = os.pread(b, CHUNK, off)
+            y = pread_exact(b, CHUNK, off)
             if x != y:
                 return f"differs near byte {off}"
             if not x:

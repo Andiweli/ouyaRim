@@ -109,7 +109,8 @@ int main() {
     const auto *x = (const OskRecPropText *)(lists + c[0].texts);
     CHECK(x[0].at == 0.f && str(x[0].text) == "start" && x[1].at == 2.f && str(x[1].text) == "end");
     const auto *n = (const OskRecPropNode *)(lists + c[0].nodes); // by name
-    CHECK(str(n[0].name) == "Glow" && n[0].flags == (OSK_PROPN_STILL | OSK_PROPN_VISIBILITY | OSK_PROPN_SHOWN_FIRST));
+    CHECK(str(n[0].name) == "Glow" && (n[0].flags & 0xFFFFu) == (OSK_PROPN_STILL | OSK_PROPN_VISIBILITY | OSK_PROPN_SHOWN_FIRST));
+    CHECK(n[0].flags >> OSK_PROPN_WHEN == 32768u); // it goes in the middle
     CHECK(str(n[1].name) == "Lever" && n[1].flags == 0);
     static const f32 id[7] = {0, 0, 0, 0, 0, 0, 1};
     for (int i = 0; i < 7; i++) {

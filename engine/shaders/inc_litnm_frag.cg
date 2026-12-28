@@ -22,6 +22,8 @@
  * T-INTROVIS:
  *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant).
+ * OSK_DITHER, OSK_VEIL (skinned only: there vFog.a is the fog's transmittance): a person who fades in, or is seen through, in
+ *                his own colours; as in inc_lit_frag.cg.
  * C6 (mesh.h [v1.11], with OSK_SPEC):
  *   OSK_MLP      Skyrim's multi-layer parallax (shader type 11; formula from the Community Shaders reconstruction,
  *                Lighting.hlsl MULTI_LAYER_PARALLAX): the inner layer uGlow (unit 2) replaces the diffuse colour by
@@ -95,6 +97,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
            uniform samplerCUBE uEnv : TEXUNIT2,
            uniform sampler2D uEnvMask : TEXUNIT3,
 #endif
+#ifdef OSK_DITHER
+           float4 vWPos : WPOS, uniform float uFade, uniform float4 uVeil,
+#endif
 #ifdef OSK_FACEGEN
            uniform sampler2D uFaceTint : TEXUNIT2,
            uniform sampler2D uDetail : TEXUNIT3,
@@ -134,6 +139,16 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #else
     half2 sh_m = (half2)tex2D(uShadowMap, vShPos.xy).rg;
 #endif
+#endif
+#if defined(OSK_DITHER) && !defined(OSK_VEIL)
+    {
+        float ign = frac(52.9829189 * frac(dot(vWPos.xy, float2(0.06711056, 0.00583715))));
+        if (uFade >= 0.0) {
+            if (uFade < ign) discard;
+        } else {
+            if (-uFade < (1.0 - ign)) discard;
+        }
+    }
 #endif
 #ifdef OSK_ALPHA_TEST
     /* Issue 4: NiAlphaProperty GREATER test, as lit_at_f (Khajiit heads: the fur fringe of the diffuse alpha) */
@@ -275,12 +290,20 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         c += env_t * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
+#ifdef OSK_DITHER
+    half3 film = (half3)uVeil.rgb * (dot(c, half3(0.45, 0.9, 0.15)) + (half)0.6 * vFog.a);
+    c = lerp(c, film, (half)uVeil.w);
+#endif
 #ifdef OSK_PL2_PACKFOG
     c = osk_grade(c + half3(vAmb.w, vVC.w, vL0.w));
     return OSK_OUT(c, d.a);
 #elif defined(OSK_LITNM_PREFOG)
     c = osk_grade(osk_add_fog(c, vFog));
+#ifdef OSK_VEIL
+    return OSK_OUT(c, (half)uFade);
+#else
     return OSK_OUT(c, d.a * vAmb.a);
+#endif
 #else
     c = osk_grade(osk_apply_fog(c, vFog));
     return OSK_OUT(c, d.a * vAmb.a);

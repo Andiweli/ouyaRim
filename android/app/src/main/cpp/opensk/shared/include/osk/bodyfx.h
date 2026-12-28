@@ -32,7 +32,7 @@ typedef struct OskBodyFxHeader {
 } OskBodyFxHeader; /* 48 B */
 OSK_STATIC_ASSERT(sizeof(OskBodyFxHeader) == 48, "OskBodyFxHeader size");
 
-#define OSK_BODYFX_NODE_NONE 0xFFFFFFFFu /* its art does not hang on one bone */
+#define OSK_BODYFX_NODE_NONE 0xFFFFFFFFu /* its art does not hang on one bone: its parts "MODEL@0", "@1" .. do, or it is a skin */
 typedef struct OskBodyFxModel {
     u64 key;                    /* osk_path_key of the model */
     u32 node;                   /* osk_anim_name_hash of the bone its art hangs on ("NamedNode&..."), 0 = the root, or OSK_BODYFX_NODE_NONE */

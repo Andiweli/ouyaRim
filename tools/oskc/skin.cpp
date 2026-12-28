@@ -1,6 +1,7 @@
 #include "skin.h"
 
 #include "util.h"
+#include "subspec.h"
 
 #include <osk/skin.h>
 #include <osk/anim.h>
@@ -395,6 +396,12 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         // material
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), false, mo, tex, mst);
+        if (const std::string outer = norm_texture_path(g.mat.textures[0]), inner = norm_texture_path(g.mat.textures[6]);
+            g.mat.shader_type == 11 && !outer.empty() && !inner.empty()) {  // both layers in one texture (subspec.h)
+            const NifMaterial &n = g.mat;
+            tex.push_back(layered_path({outer, inner, norm_texture_path(n.textures[4]), n.parallax[2], n.parallax[3], n.env_scale}));
+            m.diffuse_key = osk_path_key(tex.back().c_str());
+        }
         for (auto &t : tex) out.textures.insert(t);
         u32 anim_flags = 0;
         MatAnimStats anim_st;
