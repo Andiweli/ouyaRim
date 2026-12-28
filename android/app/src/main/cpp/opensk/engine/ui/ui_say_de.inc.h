@@ -66,6 +66,7 @@
     {"Autosave %d", "=Automatisches Speichern %d"},
     {"Field of View", "=Sichtfeld"},
     {"Shadows", "=Schatten"},
+    {"Clouds", "=Wolken"},
     {"HUD Size", "=HUD-Größe"},
     {"Subtitle Size", "=Untertitelgröße"},
     {"Dialogue Text Size", "=Größe der Dialogtexte"},

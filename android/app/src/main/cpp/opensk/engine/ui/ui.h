@@ -121,6 +121,7 @@ typedef struct OskUiSettings {
     f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
     s32 no_shadows;              /* the sun's shadows switched off (0 = on, as before the setting) */
     s32 mode;                    /* 0 = Performance (60 fps), 1 = Visuals (30 fps, seen much farther), 2 = Battery (Performance at 30 fps): osk_quality_mode */
+    s32 no_clouds;               /* ouyaRim: the clouds around the mountains switched off (they fill much of the picture); 0 = drawn */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };

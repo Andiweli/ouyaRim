@@ -702,6 +702,7 @@ static void apply_settings(void) {
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
     osk_mover_shadows_set(!st->no_shadows || file_present("ux0:data/opensk/body_shadows.txt")); /* (no shadow map here: bodies alone) */
+    g_osk_app_leave_out = st->no_clouds ? g_osk_app_leave_out | OSK_LEAVE_CLOUDS : g_osk_app_leave_out & ~OSK_LEAVE_CLOUDS;
 }
 
 static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
@@ -1643,9 +1644,6 @@ int osk_android_main(void) {
             osk_quality_apply_drawdist(&Q, dd);
         }
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
-        FILE *cf = fopen("ux0:data/opensk/clouds.txt", "r"); /* "0": no clouds around the mountains (they fill much of the picture) */
-        if (cf && fgetc(cf) == '0') g_osk_app_leave_out |= OSK_LEAVE_CLOUDS;
-        if (cf) fclose(cf);
     }
     { /* T-CPU60 job workers (INTERFACES.md "T-CPU60"): ux0:data/opensk/jobs.txt = "<workers> [nopin]", default "2".
        * Workers run on cores 1 / 2 (submit prep, actor animation); with workers the game thread is pinned to core 0 so

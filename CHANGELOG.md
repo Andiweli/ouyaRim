@@ -14,7 +14,7 @@
 - Claw doors: the crosshair no longer offers the door once it is open.
 - Everything ouyaRim 1.2.0a corrected is still in it.
 - Your saves carry on, and game data made for 1.1.0 or later still works; the game says once that it is older. New data from the [converter of OpenSK-Vita 1.3.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.3.0) adds what needs it: clouds around the mountains, ice, moss and glowing lichen on rocks, old blood, burns and painted signs, falling leaves and drifting snow, creatures' own spell movements and spell sounds. The converter does only the changed parts again.
-- The clouds around the mountains are drawn in one go and with a simpler shader, as they cover much of the picture. Looking straight at the mountains they still take some of the frame rate: a file `clouds.txt` with a `0` in the `ouyaRim` folder switches them off.
+- The clouds around the mountains are drawn in one go and with a simpler shader, as they cover much of the picture. Looking straight at the mountains they still take some of the frame rate: Settings, Display has a new switch for them below Shadows.
 - The lock and the claw of a claw door are always both there. Read from the drive at the same moment, one could take the place of the other.
 - Not included: the eye that adapts to the measured picture and the Graphics Mode of the Vita version, which are too slow for the OUYA.
 
