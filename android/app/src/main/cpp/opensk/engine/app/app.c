@@ -2054,6 +2054,8 @@ static void door_loading_check(void) {
     if (DR.phase == OSK_APP_TRANSITION_LOADING) {
         u64 now = osk_time_us();
         int timeout = (now - DR.load_start_us) > (u64)(DOOR_LOAD_TIMEOUT_S * 1e6f); /* wall clock */
+        /* a slow card: while the floor is still being read he would fall through it (OUYA, USB drive: 42 meshes missing) */
+        if (timeout && (scol_pending_cells() || SC.waiting || SC.inflight)) timeout = (now - DR.load_start_us) > (u64)(3.f * DOOR_LOAD_TIMEOUT_S * 1e6f);
         int solid = arrival_ready();
         if (!solid) DR.solid_us = 0, DR.visual_frames = 0, DR.horse_frames = 0;
         else if (!DR.solid_us) DR.solid_us = now;
@@ -2067,7 +2069,7 @@ static void door_loading_check(void) {
             DR.last_load_ms = (u32)((now - DR.load_start_us) / 1000u);
             if (timeout)
                 OSK_LOGW("app: arrival not fully loaded after %.0f s (collision: %u cells, %u meshes waiting, %u being read, %u times no room, %u KB in blocks of their own)",
-                         (double)DOOR_LOAD_TIMEOUT_S, scol_pending_cells(), SC.waiting, SC.inflight, SC.budget_stalls, s_scol_own >> 10);
+                         (double)(now - DR.load_start_us) * 1e-6, scol_pending_cells(), SC.waiting, SC.inflight, SC.budget_stalls, s_scol_own >> 10);
             else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid (%u objects, %u far blocks, %u without texture)", (double)DOOR_VISUAL_TIMEOUT_S, osk_world_stats()->refs_pending, osk_world_stats()->lod_waiting, osk_world_stats()->refs_wait_tex);
             OSK_LOGI("app: arrival ready in %u ms (solid after %u ms, static collision %u instances)", (unsigned)DR.last_load_ms,
                      (unsigned)(DR.solid_us ? (DR.solid_us - DR.load_start_us) / 1000u : DR.last_load_ms), (unsigned)SC.instances);
@@ -3037,6 +3039,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
     if (app_skills()) osk_actors_set_player_level((u32)app_skills()->level);
     const f32 *about = A.camera.mode == OSK_CAMERA_FREE ? A.camera.pos : A.player.pos;
     osk_actors_set_solid(solid_about(about) ? about : NULL);
+    osk_actors_set_curtain(DR.phase == OSK_APP_TRANSITION_LOADING);
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
         static f32 t;

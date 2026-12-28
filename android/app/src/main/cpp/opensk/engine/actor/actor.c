@@ -70,7 +70,10 @@
 #define FRESH_S 3.f           /* who came with the place is put where he belongs within this time */
 #define SNAP_FAR 3500.f       /* nobody is put anywhere, or taken from anywhere, nearer the player than this */
 #define RAG_RUSH 2            /* bodies laid out unseen at once (kept low so loading corpse-heavy cells never spikes CPU) */
-#define RAG_RUSH_STEPS 1      /* 1/30 s steps per frame for an unseen pre-placed corpse (settles in <1 s inside 6 s hide window) */
+#define RAG_RUSH_STEPS 1      /* 1/30 s steps per frame for an unseen pre-placed corpse */
+#define RAG_CURTAIN_STEPS 6   /* the same behind a loading screen, where MAX_RAGS of them fall at once */
+#define RAG_HIDE_S 30.f       /* a corpse not laid out by then is shown as it is (each takes about 90 frames, two at a time) */
+#define RAG_NEAR 3000.f       /* the loading screen waits for the corpses within this */
 #define ACTOR_PAL_CACHE_CAP 256u /* cached skin matrices per actor slot (12 KB); reused on LOD-staggered/idle/dead frames */
 #define RAG_HIST 32           /* ragdoll bodies whose bone's last pose is kept (the speed each has when it goes limp) */
 #define SEVER_MAX 2           /* severed heads at once */
@@ -711,6 +714,7 @@ static struct {
     void *rag_data;                /* osk/ragdoll.h */
     OskRagdoll *rags;              /* [MAX_RAGS] */
     u8 rag_used[MAX_RAGS];
+    u8 curtain;                    /* a loading screen hides everything */
     f32 (*rag_hist_mem)[12];       /* RAG_HIST per actor slot */
     u32 (*killer_fn)(u32 victim);  /* who killed it (quest kills), for the blow */
     struct Sever {                 /* a severed head: the head's meshes drawn rigidly where its physics ball is */
@@ -5132,7 +5136,7 @@ static int rag_begin_ex(Actor *a, int lay) { /* lay: it lay still (its pose is w
     for (u32 i = 0; i < G.cfg.max_actors; i++)
         if (G.actors[i].rag_slot && G.actors[i].knocked_down) alive |= 1u << (G.actors[i].rag_slot - 1u);
     for (u32 i = 0; i < MAX_RAGS; i++) used += G.rag_used[i];
-    if (a->rag_placed && used >= RAG_RUSH) return 0;
+    if (a->rag_placed && used >= (G.curtain ? MAX_RAGS : RAG_RUSH)) return 0;
     for (u32 i = 0; i < MAX_RAGS; i++) {
         if (!G.rag_used[i]) { slot = i; break; }
         const f32 age = G.rags[i].t + (alive >> i & 1u ? 0.f : 1e6f);
@@ -6271,7 +6275,7 @@ static void anim_job(void *arg) {
             if (timed < 0) timed = getenv("OSK_RAG_TRACE") != NULL;
             const u64 rt0 = timed ? osk_time_us() : 0;
             const f32 rdt = a->rag_placed ? (1.f / 30.f) : ((!a->visible || a->draw_culled) && a->dist > 1200.f ? G.dt * 2.f : G.dt);
-            for (u32 n = a->rag_placed ? RAG_RUSH_STEPS : 1; n && a->rag == RAG_FALLS; n--) {
+            for (u32 n = !a->rag_placed ? 1 : G.curtain ? RAG_CURTAIN_STEPS : RAG_RUSH_STEPS; n && a->rag == RAG_FALLS; n--) {
                 /* a dragon digs in: with a body's friction (it slides from 21 degrees on) one shot down over Kynesgrove went down
                  * the mountain for 20 s, up to 4000 units, and Delphine and its soul with it */
                 r->grip = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) && r->t > 1.f ? 0.4f * (r->t - 1.f) : 0.f;
@@ -6895,11 +6899,13 @@ void osk_actors_shutdown(void) {
 }
 
 /* People who came with the place and wait for the clips of the seat or bed they are in: the loading screen waits with them. */
+void osk_actors_set_curtain(int down) { G.curtain = down != 0; }
 u32 osk_actors_arriving(void) {
     u32 n = 0;
     for (u32 i = 0; G.ok && i < G.cfg.max_actors; i++) {
         const Actor *a = &G.actors[i];
         n += a->active && a->fresh_t > 0.f && a->fresh_tried & 8 && a->furn_state == FS_NONE;
+        n += a->active && a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < RAG_HIDE_S && a->dist < RAG_NEAR;
     }
     return n;
 }
@@ -7787,7 +7793,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 }
             if (loading) a->visible = 0;
         }
-        if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
+        if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < RAG_HIDE_S) a->visible = 0, a->rag_wait += dt;
         if (G.sets[a->set].set_flags & OSK_ASET_DRAGON) dragon_trace(a, player, dt);
         sun_probe(a, v, col, i, dt);
         foot_probe(a, col, dt);
@@ -7799,7 +7805,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         const u32 every = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? 1u : 0u;
         u32 interval = every ? every : seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u :
                        seen < G.cfg.lod_dist[2] ? 4u : seen < 6000.f ? 8u : 16u;
-        a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1800.f &&
+        a->shadow_near = (u8)(!v->interior && !(a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < RAG_HIDE_S) && v->sun_dir[2] > 0.05f && a->dist < 1800.f &&
                               !in_vehicle(a));
         /* Cull non-visible actors (tight pose OBB, interior room/portal scissor, far-px cutoff, Hi-Z occlusion)
          * BEFORE setting anim_due or allocating skin palettes so unseen NPCs never waste animation/skinning CPU.

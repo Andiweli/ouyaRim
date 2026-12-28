@@ -8,6 +8,9 @@
 - The crosshair no longer lies over loading screens and black pictures.
 - Claw doors: the claw is put into the keyhole, turned and taken out again, as in the original. It stuck in the lock and sank into the ground with the door.
 - Jarl Balgruuf no longer turns up in Bleak Falls Barrow when you stand there for a while.
+- Skills menu: the starry sky behind the constellations is there. It was black.
+- The dead lie on the ground when you enter a room. Some stood there for a moment and fell over.
+- The loading screen waits longer for a slow drive, so you no longer fall through a floor that is still being read.
 - Your game data and your saves can stay as they are.
 
 ## 1.2.0

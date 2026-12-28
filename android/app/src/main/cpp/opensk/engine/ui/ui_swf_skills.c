@@ -60,7 +60,11 @@ static struct {
     u32 size;
     OskSkillArt art[SKILLS];
     int img[OSK_SKILLSKY_IMAGES];
+    int sky[3]; /* the sky, 4096 wide, as strips no wider than 2048: Tegra 3 takes nothing wider (GL error 0x501, no sky) */
 } F;
+/* Swizzled, the picture is squares of its height one after the other, so a strip is just a run of it. They overlap: every
+ * patch of the sky lies in one of them. first, count: in squares */
+static const u8 k_strip[3][2] = {{0, 4}, {3, 4}, {6, 2}};
 static int sky_reader(void *arg) {
     u32 at = 0;
     (void)arg;
@@ -97,6 +101,14 @@ static void sky_poll(void) {
     for (u32 i = 0; ok && i < OSK_SKILLSKY_IMAGES; i++) {
         const u32 bytes = h->image[i].w * h->image[i].h; /* BC3 */
         ok = h->image[i].w <= 4096 && h->image[i].h <= 4096 && h->image[i].at <= F.size && bytes <= F.size - h->image[i].at;
+        if (ok && i == OSK_SKILLSKY_SKY && h->image[i].w == 8u * h->image[i].h) {
+            const u32 side = h->image[i].h;
+            for (int k = 0; ok && k < 3; k++) {
+                SwfImage im = {k_strip[k][1] * side, side, 2, F.px + h->image[i].at + k_strip[k][0] * side * side};
+                ok = (F.sky[k] = ui_swf_image(&im)) > 0;
+            }
+            continue;
+        }
         SwfImage im = {h->image[i].w, h->image[i].h, 2, F.px + (ok ? h->image[i].at : 0)};
         ok = ok && (F.img[i] = ui_swf_image(&im)) > 0;
     }
@@ -110,6 +122,8 @@ static void sky_close(void) {
     sky_end_read();
     for (int i = 0; i < OSK_SKILLSKY_IMAGES; i++)
         if (F.img[i] > 0) ui_swf_image_free(F.img[i]);
+    for (int k = 0; k < 3; k++)
+        if (F.sky[k] > 0) ui_swf_image_free(F.sky[k]);
     free(F.px);
     memset(&F, 0, sizeof F);
 }
@@ -453,10 +467,16 @@ static void draw_sky(void) {
         const f32 th[2] = {(f32)i * step, (f32)(i + 1) * step};
         f32 turn = th[0] / (2.f * 3.14159265f);
         turn -= floorf(turn);
-        const f32 u0 = turn * OSK_SKILLSKY_TURN / 4096.f, u1 = u0 + step / (2.f * 3.14159265f) * OSK_SKILLSKY_TURN / 4096.f;
+        f32 u0 = turn * OSK_SKILLSKY_TURN / 4096.f, u1 = u0 + step / (2.f * 3.14159265f) * OSK_SKILLSKY_TURN / 4096.f;
+        int img = F.img[OSK_SKILLSKY_SKY];
+        if (F.sky[0] > 0) {
+            const int k = u0 < 0.45f ? 0 : u0 < 0.8f ? 1 : 2;
+            const f32 from = k_strip[k][0] / 8.f, wide = k_strip[k][1] / 8.f;
+            img = F.sky[k], u0 = (u0 - from) / wide, u1 = (u1 - from) / wide;
+        }
         for (int j = 0; j < ROWS; j++) {
             const f32 a = (f32)j / ROWS, b = (f32)(j + 1) / ROWS;
-            sky_patch(&c, F.img[OSK_SKILLSKY_SKY], th, (f32[2]){high + (low - high) * b, high + (low - high) * a}, (f32[4]){u0, a, u1, b}, 0xffffffffu);
+            sky_patch(&c, img, th, (f32[2]){high + (low - high) * b, high + (low - high) * a}, (f32[4]){u0, a, u1, b}, 0xffffffffu);
         }
     }
     /* the drawing of the skill in front */
