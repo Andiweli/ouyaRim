@@ -691,7 +691,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         mb = (const f32(*)[4])blk;
     }
     if (d->sheer && mb[OSK_M_EMIT][3] <= 0.f) return;
-    if (fold) fold_uniforms(p, M, sun, fog, fold == 2 ? slope : NULL, mb, !(key & (PF_SKIN | PF_TREE)), (key & (PF_SKIN | PF_TREE | PF_PL2 | PF_PL4 | PF_CUT)) != 0);
+    if (fold) fold_uniforms(p, M, sun, fog, fold == 2 ? slope : NULL, mb, !(key & (PF_SKIN | PF_TREE)), (key & (PF_SKIN | PF_TREE | PF_PL2 | PF_PL4 | PF_CUT)) || (d->kind == K_LIT && (key & PF_EDGE)));
     else {
         draw_uniforms(p, M, sun, d->kind == K_GRASS ? 2 : d->kind == K_WATER || d->kind == K_TREELOD || d->kind == K_MAPCLOUD || d->kind == K_PARTICLE);
         if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
