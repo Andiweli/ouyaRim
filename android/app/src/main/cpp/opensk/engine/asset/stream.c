@@ -221,6 +221,16 @@ static u64 sep_cost_us(u32 size) {
     return t > S.cfg.cost_fixed_us ? t : S.cfg.cost_fixed_us;
 }
 
+/* A hook changes the bytes it is shown: what another request of the run wants of them has to be read again for that one (the
+ * lock and the claw of a claw door are one entry of the pak, and so is a body in two skins). */
+static int hook_clash(const StreamReq *c, const u16 *members, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+        const StreamReq *m = &S.reqs[members[i]];
+        if ((c->io_hook || m->io_hook) && c->offset < m->offset + m->size && m->offset < c->offset + c->size) return 1;
+    }
+    return 0;
+}
+
 /* T-R2: with the head request already removed from the heap, add queued requests of the same file whose ranges lie
  * near [*lo, *hi). Greedy: each step takes the candidate with the smallest gap (then the smallest extension) as long
  * as the merged span stays <= coalesce_max, the gap <= coalesce_gap, and reading the bytes the run grows by (gap +
@@ -251,7 +261,7 @@ static u32 gather_members(u16 *members, u64 *lo, u64 *hi, u64 *gap_bytes) {
             else if (c1 <= *lo) g = *lo - c1, ext = *lo - c0;
             else g = 0, ext = (c1 > *hi ? c1 - *hi : 0) + (c0 < *lo ? *lo - c0 : 0);
             u64 n0 = c0 < *lo ? c0 : *lo, n1 = c1 > *hi ? c1 : *hi;
-            if (g > S.cfg.coalesce_gap || n1 - n0 > cmax) continue;
+            if (g > S.cfg.coalesce_gap || n1 - n0 > cmax || hook_clash(c, members, n)) continue;
             if (((ext * S.cfg.cost_us_per_kib) >> 10) >= sep_cost_us(c->size)) continue;
             if (g < best_gap || (g == best_gap && ext < best_ext)) best = k, best_gap = g, best_ext = ext;
         }
