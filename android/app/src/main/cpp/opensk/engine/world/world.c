@@ -3754,6 +3754,71 @@ int w_horizon_occluded(const f32 mn[3], const f32 mx[3]) {
     return top_el < min_h;
 }
 
+/* The same for the cloud banks round the mountains, of which most stand behind a hill: finer (512 directions, single cells
+ * besides the squares of four), and with three horizons, of the land up to 5, 9 and 15.5 cells away, for banks behind each. A
+ * bank is a soft sheet, so a sliver of it that shows beside a ridge of the simpler distant land is not missed; what is solid
+ * keeps to the one above. */
+#define RIDGE_BINS 512
+#define RIDGE_NEAR 3
+static const f32 k_ridge_cells[RIDGE_NEAR] = {5.0f, 9.0f, 15.5f};
+static struct { f32 el[RIDGE_NEAR][RIDGE_BINS]; f32 cam[3]; u32 world; int ok; } s_ridge;
+
+/* The directions in which a rectangle lies, in bins (not wrapped); 0 = all round. */
+static int ridge_span(f32 x0, f32 y0, f32 x1, f32 y1, f32 *b0, f32 *b1) {
+    const f32 ang[4] = {atan2f(y0, x0), atan2f(y0, x1), atan2f(y1, x0), atan2f(y1, x1)};
+    f32 a0 = ang[0], a1 = ang[0];
+    for (int c = 1; c < 4; c++) {
+        f32 a = ang[c];
+        if (a - ang[0] > 3.14159265f) a -= HORIZ_TWO_PI;
+        else if (a - ang[0] < -3.14159265f) a += HORIZ_TWO_PI;
+        if (a < a0) a0 = a;
+        if (a > a1) a1 = a;
+    }
+    *b0 = (a0 + 3.14159265f) * ((f32)RIDGE_BINS / HORIZ_TWO_PI), *b1 = (a1 + 3.14159265f) * ((f32)RIDGE_BINS / HORIZ_TWO_PI);
+    return a1 - a0 < 3.0f;
+}
+static void ridge_build(const f32 cam[3]) {
+    const f32 mx = cam[0] - s_ridge.cam[0], my = cam[1] - s_ridge.cam[1], mz = cam[2] - s_ridge.cam[2];
+    if (s_ridge.ok && s_ridge.world == W.world_form && mx * mx + my * my + mz * mz < 32.0f * 32.0f) return;
+    s_ridge.ok = 0;
+    if (W.mode != MODE_EXTERIOR || !W.hdr || !W.cells_idx) return;
+    for (u32 k = 0; k < RIDGE_NEAR; k++) for (u32 b = 0; b < RIDGE_BINS; b++) s_ridge.el[k][b] = -1e9f;
+    memcpy(s_ridge.cam, cam, sizeof s_ridge.cam);
+    const s32 cgx = (s32)floorf(cam[0] / OSK_CELL_SIZE), cgy = (s32)floorf(cam[1] / OSK_CELL_SIZE);
+    for (s32 step = 2; step; step--)
+        for (s32 gy = (cgy - 14) & ~1; gy <= cgy + 14; gy += step)
+            for (s32 gx = (cgx - 14) & ~1; gx <= cgx + 14; gx += step) {
+                const f32 x0 = (f32)gx * OSK_CELL_SIZE - cam[0], y0 = (f32)gy * OSK_CELL_SIZE - cam[1], w = (f32)step * OSK_CELL_SIZE;
+                f32 d_near, d_far, z = 1e30f, a0, a1;
+                osk_rect_dist_range(x0, y0, x0 + w, y0 + w, &d_near, &d_far);
+                if (d_near < OSK_CELL_SIZE || d_far > k_ridge_cells[RIDGE_NEAR - 1] * OSK_CELL_SIZE) continue;
+                for (s32 i = 0; i < step * step && z > -1e29f; i++) {
+                    const u32 e = grid_entry(gx + i % step, gy + i / step);
+                    if (e == NONE || !(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) z = -1e30f;
+                    else if (W.cells_idx[e].z_min < z) z = W.cells_idx[e].z_min;
+                }
+                if (z < cam[2] - 6000.0f) continue;
+                const f32 el = osk_horiz_elev_floor(z - 256.0f - cam[2], d_near, d_far);
+                if (!ridge_span(x0, y0, x0 + w, y0 + w, &a0, &a1)) continue;
+                for (s32 b = (s32)ceilf(a0); b < (s32)floorf(a1); b++) /* only those it fills */
+                    for (u32 k = RIDGE_NEAR; k-- && d_far <= k_ridge_cells[k] * OSK_CELL_SIZE;)
+                        if (el > s_ridge.el[k][b & (RIDGE_BINS - 1)]) s_ridge.el[k][b & (RIDGE_BINS - 1)] = el;
+            }
+    s_ridge.world = W.world_form, s_ridge.ok = 1;
+}
+static int ridge_hides(const f32 lo[3], const f32 hi[3]) {
+    const f32 x0 = lo[0] - s_ridge.cam[0], y0 = lo[1] - s_ridge.cam[1], x1 = hi[0] - s_ridge.cam[0], y1 = hi[1] - s_ridge.cam[1];
+    f32 d_near, d_far, a0, a1;
+    osk_rect_dist_range(x0, y0, x1, y1, &d_near, &d_far);
+    s32 k = RIDGE_NEAR - 1;
+    while (k >= 0 && d_near < (k_ridge_cells[k] + 0.5f) * OSK_CELL_SIZE) k--;
+    if (!s_ridge.ok || k < 0 || !ridge_span(x0, y0, x1, y1, &a0, &a1)) return 0;
+    const f32 top = osk_horiz_elev_top(hi[2] + 512.0f - s_ridge.cam[2], d_near, d_far);
+    for (s32 b = (s32)floorf(a0) - 1; b <= (s32)floorf(a1) + 1; b++)
+        if (top >= s_ridge.el[k][b & (RIDGE_BINS - 1)]) return 0;
+    return 1;
+}
+
 u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!W.initialized || W.mode == MODE_CLOSED || !out) return 0;
     u64 t0 = oskshim_time_us();
@@ -5477,7 +5542,9 @@ static void clouds_emit(const OskFrameView *v, OskDrawList *out) {
     static WCloudDraw d[512];
     if (W.mode != MODE_EXTERIOR || v->world_map || v->local_map) return;
     const u32 n = w_clouds_draws(W.world_form, v->cam_pos, v->z_far, &W.frustum, d, 512u);
+    if (n) ridge_build(v->cam_pos);
     for (u32 i = 0; i < n; i++) {
+        if (ridge_hides(d[i].lo, d[i].hi)) continue; /* (often most of them, and it is their many triangles that cost) */
         osk_res_touch(d[i].mesh, osk_res_priority(d[i].dist, d[i].radius, W.proj_scale, 1.0f));
         W.stats.draws_cloud += (u32)emit_mesh(out, d[i].mesh, d[i].world, d[i].dist, v, 0, d[i].tint, 0, 0, 0);
     }

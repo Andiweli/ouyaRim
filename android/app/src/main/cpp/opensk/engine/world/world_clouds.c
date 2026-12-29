@@ -23,7 +23,7 @@ static struct {
     u32 base_count, weather_count, ref_count, kinds, sets[KINDS];
     u8 cur[KINDS + 1u][4]; /* the sky statics colour, [3] = how much of it there is; the last one: never */
     u32 world, first, n, frame;
-    struct { u64 key; OskResMesh mesh; u32 used; f32 c[3], r; } m[MODELS];
+    struct { u64 key; OskResMesh mesh; u32 used; f32 h[3], c[3], r; } m[MODELS];
     u32 nm;
 } C;
 
@@ -146,7 +146,7 @@ u32 w_clouds_draws(u32 world, const f32 cam[3], f32 far_plane, const OskFrustum 
             f32 lo[3], hi[3];
             if (!osk_res_mesh_bounds(C.m[k].mesh, lo, hi)) continue;
             f32 q = 0.f;
-            for (int a = 0; a < 3; a++) C.m[k].c[a] = 0.5f * (lo[a] + hi[a]), q += 0.25f * (hi[a] - lo[a]) * (hi[a] - lo[a]);
+            for (int a = 0; a < 3; a++) C.m[k].h[a] = 0.5f * (hi[a] - lo[a]), C.m[k].c[a] = 0.5f * (lo[a] + hi[a]), q += 0.25f * (hi[a] - lo[a]) * (hi[a] - lo[a]);
             C.m[k].r = sqrtf(q);
         }
         const f32 *w = r->world, *c = C.m[k].c;
@@ -156,6 +156,10 @@ u32 w_clouds_draws(u32 world, const f32 cam[3], f32 far_plane, const OskFrustum 
         const f32 dx = p[0] - cam[0], dy = p[1] - cam[1], dz = p[2] - cam[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (dist - rad > far_plane || osk_frustum_sphere(fr, p, rad) == OSK_CULL_OUT) continue;
         out[n].mesh = C.m[k].mesh, out[n].world = w, out[n].tint = tint, out[n].dist = dist, out[n].radius = rad;
+        for (int a = 0; a < 3; a++) {
+            const f32 e = fabsf(w[a * 4]) * C.m[k].h[0] + fabsf(w[a * 4 + 1]) * C.m[k].h[1] + fabsf(w[a * 4 + 2]) * C.m[k].h[2];
+            out[n].lo[a] = p[a] - e, out[n].hi[a] = p[a] + e;
+        }
         n++;
     }
     for (u32 i = 0; i < C.nm;) { /* what this weather does not show */

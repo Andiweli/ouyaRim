@@ -67,7 +67,7 @@
     {"Field of View", "=Sichtfeld"},
     {"Performance", "=Performance"},
     {"FPS Counter", "=FPS-Anzeige"},
-    {"Far View", "=Sichtweite"},
+    {"Far View", "=Hohe Sichtweite"},
     {"Clouds and Fog", "=Wolken und Nebel"},
     {"Particles", "=Partikel"},
     {"Character Shadows", "=Personenschatten"},

@@ -34,6 +34,17 @@ const OskRecLookup *ui_tab(const char type[5]) {
 }
 static struct { const char *name; char text[384]; } s_text[112];
 #include "ui/ui_say.inc.h"
+#include "ui/ui_say_lang.inc.h"
+/* What the language of the data calls it, NULL = nothing: the game has no name for its language, but a word for "Yes". */
+static const char *say_own(const char *en) {
+    const char *yes = ui_text("sYesText", "");
+    for (u32 l = 0; l < SAY_LANGS; l++) {
+        if (strcmp(yes, k_say_yes[l])) continue;
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_say_lang); i++)
+            if (!strcmp(k_say_lang[i].en, en)) return k_say_lang[i].in[l];
+    }
+    return NULL;
+}
 static char *s_said[OSK_ARRAY_COUNT(k_say)]; /* "" = as in the code */
 static u16 s_say_head[64], s_say_next[OSK_ARRAY_COUNT(k_say)]; /* 1 + index, by length and first letter */
 static int s_say_ready;
@@ -67,6 +78,7 @@ const char *ui_say(const char *en) {
             if (!ui_tab("GMST")) return en;
             if (k_say[k - 1u].gmst[0] == '=') { /* our own words (ui_say_de.inc.h) */
                 const char *own = strcmp(ui_text("sYesText", ""), "Ja") ? "" : k_say[k - 1u].gmst + 1;
+                if (!own[0] && say_own(en)) own = say_own(en);
                 if (!(s_said[k - 1u] = strdup(same_values(en, own) ? own : ""))) return en;
                 return s_said[k - 1u][0] ? s_said[k - 1u] : en;
             }

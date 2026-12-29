@@ -10,6 +10,7 @@ typedef struct WCloudDraw {
     const f32 *world; /* 3x4 */
     const u8 *tint;   /* the sky statics colour, [3] = how much of it is there */
     f32 dist, radius;
+    f32 lo[3], hi[3]; /* the box round it, in the world */
 } WCloudDraw;
 
 /* Those of worldspace `world` in sight in this weather, up to `max`. */

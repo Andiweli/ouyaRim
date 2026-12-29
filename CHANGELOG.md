@@ -6,7 +6,9 @@
 - Distant foam, spray and other see-through effects are drawn sorted by program, so the graphics chip changes its state half as often. This was the biggest brake near rivers and waterfalls.
 - Houses and rocks are drawn before the land they hide.
 - Object Shadows are worked out by a processor core of their own: after travelling they are there within half a second instead of several seconds later. Distant things no longer pay for them.
+- Clouds and fog cost less: the banks of clouds that stand behind a mountain are no longer drawn, up to four fifths of them. In Ivarstead that gives about 3 frames a second and is nearly as fast as with the clouds switched off, in Riverwood about 1. Where the clouds are in plain sight nothing changes.
 - Textures that arrive while you play are loaded a few at a time instead of one in every picture, which slows the game down less after entering a new area.
+- The switch "Far View" has a clearer name in German ("Hohe Sichtweite"). The switches of the Performance page and the other new settings now also speak French, Italian, Spanish, Polish, Czech, Russian, Chinese and Japanese, following the language of the game data.
 
 ## 1.3.0a
 
