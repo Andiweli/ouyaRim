@@ -692,6 +692,25 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
 }
 
 static int s_scripted; /* script.txt plays */
+/* The switch "FPS Counter": the pictures of the last half second, below the place's name in the top right corner. Green from
+ * FPS_GOOD on, else red. Not on loading screens (away), where the number tells nothing. */
+#define FPS_GOOD 12u
+static void fps_draw(int away) {
+    static u64 t0;
+    static u32 n, fps, known;
+    const u64 now = osk_time_us();
+    if (away || !t0 || now - t0 > 3000000u) {
+        t0 = now, n = known = 0;
+        return;
+    }
+    n++;
+    const u32 us = (u32)(now - t0);
+    if (us >= 500000u) fps = (u32)(((u64)n * 1000000u + us / 2u) / us), t0 = now, n = 0, known = 1;
+    if (!known) return;
+    char b[16];
+    const int len = snprintf(b, sizeof b, "%u FPS", (unsigned)fps);
+    osk_gfx_debug_text(944 - len * 12, 42, fps < FPS_GOOD ? 0xff3030ffu : 0xff30ff30u, "%s", b);
+}
 static const OskQuality *s_quality; /* as quality.txt has it */
 /* The switch "Far View": every draw costs the processor here. Off, small things, people and bushes go sooner; mountains and houses
  * stay (sooner than this, houses lose their walls). */
@@ -1026,10 +1045,11 @@ static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, 
                ga.pool_largest_free_kb[1], ga.textures, ga.meshes, ga.terrains, ga.ui_kb, ga.frame_ring_peak_kb, ga.frame_ring_fail);
         return 1;
     }
-    if (!strcmp(cmd, "switch")) { /* far|people|things|clouds|particles 0|1: those of the page "Performance", until the game ends */
+    if (!strcmp(cmd, "switch")) { /* fps|far|people|things|clouds|particles 0|1: those of the page "Performance", until the game ends */
         OskUiSettings *st = osk_ui_settings();
         const int on = strchr(arg, '1') != NULL;
-        if (!strncmp(arg, "far", 3)) st->near_view = !on;
+        if (!strncmp(arg, "fps", 3)) st->show_fps = on;
+        else if (!strncmp(arg, "far", 3)) st->near_view = !on;
         else if (!strncmp(arg, "people", 6)) st->no_shadows = !on;
         else if (!strncmp(arg, "things", 6)) st->thing_shadows = on;
         else if (!strncmp(arg, "clouds", 6)) st->no_clouds = !on;
@@ -2537,6 +2557,7 @@ int osk_android_main(void) {
             osk_ui_draw_status(&ud);
         }
         if (s_backdrop != 1) osk_ui_swf_draw_box();
+        if (osk_ui_settings()->show_fps && s_backdrop != 1 && !quiet) fps_draw(F->transition != OSK_APP_TRANSITION_NONE); /* (not into a menu's backdrop) */
         if (rt_frame) osk_gfx_rt_kick(&F->view, &F->draws);
         else osk_gfx_end_frame();
         OSK_ZONE_END();

@@ -66,6 +66,7 @@
     {"Autosave %d", "=Automatisches Speichern %d"},
     {"Field of View", "=Sichtfeld"},
     {"Performance", "=Performance"},
+    {"FPS Counter", "=FPS-Anzeige"},
     {"Far View", "=Sichtweite"},
     {"Clouds and Fog", "=Wolken und Nebel"},
     {"Particles", "=Partikel"},
