@@ -109,6 +109,41 @@ static const char k_lit_vs[] =
     "#ifdef FALLOFF\nal=dot(sl*kk,vec3(0.3333));\n#elif defined(LODSNOW)\nvFg+=sl*mSP.rgb*kk*sw;kk*=1.0-sw;\n#endif\n"
     "#ifdef AT\nvRef=mPA.x;\n#endif\n#ifdef TINT\nvTi=2.0*uTint.rgb;\n#endif\n"
     "vL=vec4(li*kk,al);}\n";
+/* PF_SHADE: the same with the shadows of things (gles_shade.c). uQ turns a place into where its ray of the sun is in the plan, and
+ * how high it is there; the higher the plan is than that, the darker. What the sun's light loses there goes off all the light, by
+ * its share in it: one read and one factor. uQ[3]: how dark at most, how far away. Changed here and not above, so that the texts
+ * of all the others stay as they are. */
+typedef struct TextEdit { const char *at, *with; } TextEdit;
+#define SHADE_VS "varying vec4 vQ;uniform vec4 uQ[4];\nvoid main()"
+#define SHADE_AT(sun) "vec4 qv=vec4(p+n*16.0,1.0);vQ=vec4(dot(uQ[0],qv),dot(uQ[1],qv),dot(uQ[2],qv),clamp((uQ[3].y-gl_Position.w)*uQ[3].z,0.0,1.0)*uQ[3].x*dot(" sun ",vec3(1.0))/(dot(li,vec3(1.0))+0.001));"
+#define SHADE_FS "varying vec4 vQ;uniform sampler2D uT5;uniform vec4 uQp;\nfloat sunny(){return 1.0-clamp(texture2D(uT5,vQ.xy).r*uQp.x-vQ.z,0.0,1.0)*vQ.w;}\nvoid main()"
+static const TextEdit k_shade_vs[] = { /* the land */
+    {"void main()", SHADE_VS},
+    {"vL=li*aCol.rgb*fg.a;", SHADE_AT("SUN*(clamp(dot(n,uD[4].xyz),0.0,1.0)*uD[4].w)") "vL=li*aCol.rgb*fg.a;"}};
+static const TextEdit k_shade_fs[] = {
+    {"void main()", SHADE_FS},
+    {"c*vL+vFg", "c*vL*sunny()+vFg"}};
+static const TextEdit k_shade_lit_vs[] = { /* things */
+    {"void main()", "\n#ifdef SNOW\nvarying vec3 vSf;\n#endif\n" SHADE_VS},
+    {"vFg+=li*vec3(0.445", "vSf=li*vec3(0.445"},
+    {"vL=vec4(li*kk,al);", SHADE_AT("sun") "vL=vec4(li*kk,al);"}};
+static const TextEdit k_shade_lit_fs[] = {
+    {"void main()", "\n#ifdef SNOW\nvarying vec3 vSf;\n#endif\n" SHADE_FS},
+    {"vec3 c=t.rgb*vL.rgb+vFg;", "\n#ifdef SNOW\nvec3 c=(t.rgb*vL.rgb+vSf)*sunny()+vFg;\n#else\nvec3 c=t.rgb*vL.rgb*sunny()+vFg;\n#endif"}};
+/* PF_SNOWPX with holes: its vL.a is the light on the snow, not how solid the thing is */
+static const TextEdit k_snow_cut_fs[] = {{"float a=t.a*vL.a;", "float a=t.a;"}};
+static const char *edited(char *out, size_t cap, const char *in, const TextEdit *e, u32 n) {
+    if (in != out) snprintf(out, cap, "%s", in);
+    for (u32 i = 0; i < n; i++) {
+        char *const at = strstr(out, e[i].at);
+        const size_t was = strlen(e[i].at), now = strlen(e[i].with);
+        if (!at || strlen(out) + now >= cap) continue;
+        memmove(at + now, at + was, strlen(at + was) + 1);
+        memcpy(at, e[i].with, now);
+    }
+    return out;
+}
+
 static const char k_cut_fs[] =
     "#ifdef CUT\nvarying vec2 vCell;varying vec4 vRows;\n"
     "void cut(){vec2 q=clamp(floor(vCell),0.0,3.0);float r=q.y<1.0?vRows.x:q.y<2.0?vRows.y:q.y<3.0?vRows.z:vRows.w;"
@@ -424,8 +459,18 @@ GlProg *gl_prog(u32 key) {
     snprintf(def + n, sizeof def - (size_t)n, "#define LAYERS %u\n", (unsigned)(key >> 23 & 7));
     const u32 k = key & 15;
     const int ui = k == K_UI || k == K_BLOOD, lichen = k == K_EFFECT && (key & PF_LICHEN);
-    const GLuint v = compile(GL_VERTEX_SHADER, def, ui ? "" : k_vs_head, "", lichen ? k_lichen_vs : k_src[k].vs, key);
-    const GLuint f = compile(GL_FRAGMENT_SHADER, def, ui ? "" : k_fs_head, ui ? "" : k_cut_fs, lichen ? k_lichen_fs : k_src[k].fs, key);
+    static char text[sizeof k_lit_vs + 2048], ftext[sizeof k_lit_fs + 2048];
+    const char *vs = lichen ? k_lichen_vs : k_src[k].vs, *fs = lichen ? k_lichen_fs : k_src[k].fs;
+    if (k == K_TERRAIN && (key & PF_SHADE)) {
+        vs = edited(text, sizeof text, vs, k_shade_vs, OSK_ARRAY_COUNT(k_shade_vs));
+        fs = edited(ftext, sizeof ftext, fs, k_shade_fs, OSK_ARRAY_COUNT(k_shade_fs));
+    } else if (k == K_LIT && (key & PF_SHADE)) {
+        vs = edited(text, sizeof text, vs, k_shade_lit_vs, OSK_ARRAY_COUNT(k_shade_lit_vs));
+        fs = edited(ftext, sizeof ftext, fs, k_shade_lit_fs, OSK_ARRAY_COUNT(k_shade_lit_fs));
+    } else if (k == K_LIT && (key & (PF_LODSNOW | PF_SNOWPX | PF_AT)) == (PF_LODSNOW | PF_SNOWPX | PF_AT))
+        fs = edited(ftext, sizeof ftext, fs, k_snow_cut_fs, OSK_ARRAY_COUNT(k_snow_cut_fs));
+    const GLuint v = compile(GL_VERTEX_SHADER, def, ui ? "" : k_vs_head, "", vs, key);
+    const GLuint f = compile(GL_FRAGMENT_SHADER, def, ui ? "" : k_fs_head, ui ? "" : k_cut_fs, fs, key);
     p->id = glCreateProgram();
     glAttachShader(p->id, v);
     glAttachShader(p->id, f);
@@ -445,7 +490,7 @@ GlProg *gl_prog(u32 key) {
         if (glGetAttribLocation(p->id, k_at[i]) >= 0) p->attribs |= (u8)(1u << i);
     glUseProgram(p->id);
     g_gl.prog = p;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         char s[4] = {'u', 'T', (char)('0' + i), 0};
         const GLint l = glGetUniformLocation(p->id, s);
         if (l >= 0) glUniform1i(l, i);
@@ -453,7 +498,7 @@ GlProg *gl_prog(u32 key) {
 #define U(m, name) p->m = glGetUniformLocation(p->id, name)
     U(uD, "uD"); U(uMt, "uMt"); U(uF, "uF"); U(uL, "uL"); U(uB, "uB"); U(uW, "uW"); U(uEye, "uEye"); U(uV, "uV"); U(uTint, "uTint");
     U(uCut, "uCut"); U(uSn, "uSn"); U(uUp, "uUp"); U(uRows, "uRows"); U(uRef, "uRef"); U(uSun, "uSun"); U(uDisc, "uDisc"); U(uX, "uX");
-    U(uOff, "uOff"); U(uEd, "uEd");
+    U(uOff, "uOff"); U(uEd, "uEd"); U(uQ, "uQ"); U(uQp, "uQp");
 #undef U
     p->frame = g_gl.block_gen - 1;
     g_gl.ex.programs_created++;

@@ -34,9 +34,10 @@ The engine runs natively on the OUYA, with a new OpenGL ES 2.0 renderer in place
 | The OUYA's O, U, Y and A in the menus | Works |
 | Rain, snow, blood | Built in, little tested |
 | Horses, finishing moves, werewolves, effects of spells on bodies (new in 1.1.0) | Built in, little tested |
-| Shadows of people and animals | Works, off by default: Settings > Display. About 4 frames a second slower in Riverwood |
-| Clouds around the mountains (new in 1.3.0, need its game data) | Work. Looking at the mountains they cost about 4 frames a second: Settings > Display switches them off |
-| Shadows of buildings and trees, shiny surfaces, the picture of the local map | Missing |
+| Shadows of people and animals | Work, off by default: Settings > Performance. About 2 frames a second slower in Riverwood |
+| Clouds around the mountains (new in 1.3.0, need its game data) | Work. They cost 2 to 4 frames a second: Settings > Performance switches them off |
+| Shadows of buildings, trees and rocks (new in 1.3.0a) | Work, off by default: Settings > Performance. About 3 frames a second slower in Riverwood |
+| Shiny surfaces, the picture of the local map | Missing |
 | Fighting, quests, playing for hours | Little tested on the OUYA |
 
 ## Speed

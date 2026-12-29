@@ -184,7 +184,7 @@ static void fog_at(f32 d, f32 o[4]) {
     o[3] = F[F_GRADE1][3] * (1.f - q);
 }
 /* 1 when the fog hardly changes over the draw: it then costs nothing per vertex (Tegra 3 has one vertex unit) */
-static int fog_flat(const f32 c[3], f32 r, f32 o[4], f32 slope[4]) { /* 2: linear in the distance, 0: neither fits */
+static int fog_flat(const f32 c[3], f32 r, f32 o[4], f32 slope[4], int always) { /* 2: linear in the distance, 0: neither fits (always: linear then, too) */
     f32 d2 = 0.f, a[4], b[4], m[4];
     for (int i = 0; i < 3; i++) {
         const f32 *q = g_gl.vp[i], x = q[0] * c[0] + q[1] * c[1] + q[2] * c[2] + q[3];
@@ -196,7 +196,7 @@ static int fog_flat(const f32 c[3], f32 r, f32 o[4], f32 slope[4]) { /* 2: linea
     fog_at(d1, b);
     if (a[3] - b[3] > .06f * al) {
         fog_at(.5f * (d0 + d1), m);
-        if (fabsf(m[3] - .5f * (a[3] + b[3])) > .06f * al) return 0;
+        if (!always && fabsf(m[3] - .5f * (a[3] + b[3])) > .06f * al) return 0;
         for (int i = 0; i < 4; i++) slope[i] = (b[i] - a[i]) / (d1 - d0), o[i] = a[i] - slope[i] * d0;
         return 2;
     }
@@ -579,7 +579,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         } else key |= d->palette <= 8 ? PF_BONE8 : d->palette <= 24 ? PF_BONE24 : 0;
     }
     if (d->kind == K_LIT && it->snow && it->snow != OSK_DRAW_BODY && it->snow <= s_snow_n && s_snow[it->snow - 1][3] == 0.f /* (else draw_lichen) */ && !(key & (PF_GLOW | PF_SKIN | PF_LODSNOW))) key |= PF_SNOW;
-    if ((key & (PF_LODSNOW | PF_AT)) == PF_LODSNOW && gl_tex_get(d->normal)) key |= PF_SNOWPX;
+    if ((key & PF_LODSNOW) && gl_tex_get(d->normal)) key |= PF_SNOWPX;
     if (d->solid && !look) key &= ~PF_AT;
     if (d->kind == K_LIT && g_gl.fb.v[F_SUN][0] + g_gl.fb.v[F_SUN][1] + g_gl.fb.v[F_SUN][2] < .02f) key &= ~PF_EDGE;
     if (look && look->holes && d->kind == K_LIT && gl_tex_get(look->holes)) key |= PF_HOLES;
@@ -655,9 +655,12 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         !(key & (PF_SKIN | PF_PL2 | PF_PL4 | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_SNOW | PF_CUT | PF_FAR)) &&
         gl_batch_add(it, d, g, key, runs, nr, c0, r0, 0.f)) return;
     f32 slope[4];
-    const int fold = d->kind == K_LIT && !(key & (PF_FAR | PF_GLOW)) ? fog_flat(c0, r0, fog, slope) : 0;
+    const int shaded = gl_shade_on() && !it->lod && !far_plane && c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2] < (SHADE_FAR + r0) * (SHADE_FAR + r0); /* only the folded programs have the shadows of things */
+    const int fold = d->kind == K_LIT && !(key & (PF_FAR | PF_GLOW)) ? fog_flat(c0, r0, fog, slope, shaded) : 0;
     if (fold == 2) key |= PF_LINFOG;
     if (fold) key |= PF_FOLD;
+    const int shade = shaded && !s_fp_now && !(d->smflags & OSK_SUBMESH_NO_SUN) && gl_shade_on_it(key);
+    if (shade) key |= PF_SHADE;
     PROF(1);
 #ifdef OSK_PROF
     if (s_stat_on) stat_draw(it, d, g, key, count);
@@ -691,6 +694,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         mb = (const f32(*)[4])blk;
     }
     if (d->sheer && mb[OSK_M_EMIT][3] <= 0.f) return;
+    if (shade) gl_shade_bind(p, M);
     if (fold) fold_uniforms(p, M, sun, fog, fold == 2 ? slope : NULL, mb, !(key & (PF_SKIN | PF_TREE)), (key & (PF_SKIN | PF_TREE | PF_PL2 | PF_PL4 | PF_CUT)) || (d->kind == K_LIT && (key & PF_EDGE)));
     else {
         draw_uniforms(p, M, sun, d->kind == K_GRASS ? 2 : d->kind == K_WATER || d->kind == K_TREELOD || d->kind == K_MAPCLOUD || d->kind == K_PARTICLE);
@@ -925,44 +929,47 @@ static void draw_shadows(const OskShadowDraw *sh) {
         for (int k = 0; k < 3; k++) D[r][k] = g_gl.vp[r][0] * sh->axis[k][0] + g_gl.vp[r][1] * sh->axis[k][1] + g_gl.vp[r][2] * sh->axis[k][2];
         D[r][3] = g_gl.vp[r][3];
     }
-    glUniform4fv(p->uD, 4, D[0]);
     gl_attribs(1u << A_POS);
     gl_vbo(vb[turn = (turn + 1) % 3]);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sh->n * 2 * OSK_SHADOW_RING * 12), sh->verts, GL_STREAM_DRAW);
-    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)0);
     gl_ibo(s_shadow_ib);
-    gl_blend(-1);
-    gl_depth(1, 0);
     gl_cull(0);
     gl_poly_offset(0);
-    glColorMask(0, 0, 0, 0);
     glStencilMask(0x7f);
-    glStencilFunc(GL_EQUAL, 0, 0x80);
-    for (int in = 0; in < 2; in++) {
-        const u32 first = in ? sh->n - sh->inside : 0, n = in ? sh->inside : sh->n - sh->inside;
-        if (!n) continue;
-        if (in) { /* the camera is in the shadow: what lies behind the surfaces is counted */
-            glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_DECR_WRAP, GL_KEEP);
-            glStencilOpSeparate(GL_BACK, GL_KEEP, GL_INCR_WRAP, GL_KEEP);
-        } else {
-            glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
-            glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
+    for (u32 g = 0; g < sh->groups; g++) { /* those that come or go have a tint of their own */
+        glUniform4fv(p->uD, 4, D[0]);
+        gl_vbo(vb[turn]);
+        glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)0);
+        gl_blend(-1);
+        gl_depth(1, 0);
+        glColorMask(0, 0, 0, 0);
+        glStencilFunc(GL_EQUAL, 0, 0x80);
+        for (int in = 0; in < 2; in++) {
+            const u32 out = sh->group[g].n - sh->group[g].inside, first = sh->group[g].first + (in ? out : 0), n = in ? sh->group[g].inside : out;
+            if (!n) continue;
+            if (in) { /* the camera is in the shadow: what lies behind the surfaces is counted */
+                glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_DECR_WRAP, GL_KEEP);
+                glStencilOpSeparate(GL_BACK, GL_KEEP, GL_INCR_WRAP, GL_KEEP);
+            } else {
+                glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
+                glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
+            }
+            glDrawElements(GL_TRIANGLES, (GLsizei)(n * OSK_SHADOW_TRIS * 3), GL_UNSIGNED_SHORT, (void *)(uintptr_t)(first * OSK_SHADOW_TRIS * 6));
+            gl_count_draw(n * OSK_SHADOW_TRIS);
         }
-        glDrawElements(GL_TRIANGLES, (GLsizei)(n * OSK_SHADOW_TRIS * 3), GL_UNSIGNED_SHORT, (void *)(uintptr_t)(first * OSK_SHADOW_TRIS * 6));
-        gl_count_draw(n * OSK_SHADOW_TRIS);
+        glColorMask(1, 1, 1, 1);
+        glStencilFunc(GL_NOTEQUAL, 0, 0x7f);
+        glStencilOp(GL_KEEP, GL_KEEP, g + 1 < sh->groups ? GL_ZERO : GL_KEEP); /* (the next ones count from nothing) */
+        const f32 flat[4] = {0.f, 0.f, 0.f, 1e9f}, *t = sh->group[g].tint, tint[4] = {t[0], t[1], t[2], 1.f};
+        glUniform4fv(p->uD, 1, flat);
+        glUniform4fv(p->uX, 1, tint);
+        gl_blend(BL(4, 1)); /* what is there times the tint */
+        gl_depth(0, 0);
+        gl_vbo(s_shadow_full);
+        glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        gl_count_draw(1);
     }
-    glColorMask(1, 1, 1, 1);
-    glStencilFunc(GL_NOTEQUAL, 0, 0x7f);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-    const f32 flat[4] = {0.f, 0.f, 0.f, 1e9f}, tint[4] = {sh->tint[0], sh->tint[1], sh->tint[2], 1.f};
-    glUniform4fv(p->uD, 1, flat);
-    glUniform4fv(p->uX, 1, tint);
-    gl_blend(BL(4, 1)); /* what is there times the tint */
-    gl_depth(0, 0);
-    gl_vbo(s_shadow_full);
-    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)0);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    gl_count_draw(1);
     glStencilMask(0xff);
     glDisable(GL_STENCIL_TEST);
 }
@@ -1045,8 +1052,12 @@ void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 fi
     for (int i = 0; i < 3; i++) mb[OSK_M_POS_SCALE][i] = 1.f, mb[OSK_M_POS_BIAS][i] = 0.f;
     if (key & PF_SNOWPX) map_snow(mb);
     const int fold = !(key & (PF_GLOW));
-    GlProg *p = gl_prog(key | PF_BATCH | (fold ? PF_FOLD : 0));
+    key |= PF_BATCH | (fold ? PF_FOLD : 0);
+    const int shade = gl_shade_on() && d0 < SHADE_FAR && gl_shade_on_it(key);
+    if (shade) key |= PF_SHADE;
+    GlProg *p = gl_prog(key);
     gl_use(p);
+    if (shade) gl_shade_bind(p, M);
     if (fold) batch_uniforms(p, M, (const f32(*)[4])mb, d0, d1);
     else draw_uniforms(p, M, 1.f, 0);
     if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
@@ -1166,6 +1177,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
     V = view, s_list = list, s_veil = 0;
     s_proj_scale = UI_H * .5f / tanf(.5f * (view->fov_y > .01f ? view->fov_y : 1.134f));
     gl_frame_block(view);
+    gl_shade_frame(view, list);
     osk_run_sides(&s_sides, view->view_proj);
     lights_gather(view);
     { /* indoors nothing covers the far fog's colour (from the next frame's clear on) */

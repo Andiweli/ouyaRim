@@ -92,6 +92,7 @@ typedef struct CellSlot {
      * build_draws counter of the last build that drew it at full scale */
     u32 occ_first, occ_count;
     u32 *ref_stamp;        /* ref_count entries (inside soa) */
+    u8 *mesh_fx;           /* mesh_count entries (inside soa): OSK_WORLD_FOG, OSK_WORLD_BLOWN or 0 (fx_kind) */
     u16 *mesh_occ;         /* T-NEON2 (occ_neon): mesh_count entries -> OskOccMeshEntry index, 0xFFFF = none */
     u32 *occ_hid;          /* T-CORE3 per SoA entry: (result id << 2) | hidden class of the last result that hid it; NULL = off */
     s32 occ_terr;          /* T-NEON2 (occ_neon): OskOccTerrainCell index, -1 = none */
@@ -637,6 +638,36 @@ static void stand_in_bounds(u32 idx) {
     }
 }
 
+/* What a switch leaves out (osk_world_leave_out): models that are nothing but a sheet of fog, or snow and dust in the wind. */
+static u32 s_leave_out;
+static u8 fx_kind(u64 key) {
+    static const struct { const char *path; u8 kind; } k[] = {
+#define FOG(name) {"meshes/effects/" name ".nif", OSK_WORLD_FOG}
+#define MIST(name) FOG("ambient/fxmist" name), FOG("ambient/fxmist" name "adjust"), FOG("ambient/fxmist" name "halfvis"), FOG("ambient/fxmist" name "halfvisadjust")
+        MIST("low01"), MIST("low01long"), MIST("low02"), FOG("ambient/fxmistlow01long_inverted"),
+        MIST("lowswirls01"), MIST("lowswirls01long"), MIST("lowswirls02"), MIST("lowsmokey01"), MIST("lowsmokey01long"), MIST("lowsmokey02"),
+        MIST("lowwet01"), MIST("lowwet01long"), MIST("lowwet02"), FOG("ambient/fxmistlowswirls01dark"),
+        FOG("ambient/fxmistlowswirls01longdark"), FOG("ambient/fxmistlowswirls02dark"),
+        FOG("ambient/fxsmokewispslg1x1"), FOG("ambient/fxsmokewispslg1x1adjust"), FOG("ambient/fxsmokewispslg2x1"),
+        FOG("ambient/fxsmokewispslg2x1adjust"), FOG("ambient/fxsmokewispslgvol01"), FOG("ambient/fxsmokewispslgvoladjust"),
+        FOG("ambient/fxsmokewetmistlg2x1"), FOG("ambient/fxsmokewetmistlgvol01"), FOG("ambient/fxsmokesmokelg2x1"),
+        FOG("ambient/fxsmokesmokelgvol"), FOG("fxfog01"), FOG("fxfogfacing01"), FOG("fxfogrollingfacing01"), FOG("fxslowdustmist"),
+#undef MIST
+#undef FOG
+#define BLOWN(name) {"meshes/effects/" name ".nif", OSK_WORLD_BLOWN}
+        BLOWN("fxambsnowblowingdrifttip"), BLOWN("fxambsnowblowingplane"), BLOWN("fxambsnowblowingplaneheavy"),
+        BLOWN("fxambsnowblowingsm"), BLOWN("fxambsnowblowingsmint"), BLOWN("fxambsnowblowingskylight"),
+#undef BLOWN
+    };
+    static u64 keys[OSK_ARRAY_COUNT(k)];
+    if (!keys[0])
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) keys[i] = osk_path_key(k[i].path);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++)
+        if (keys[i] == key) return k[i].kind;
+    return 0;
+}
+void osk_world_leave_out(u32 kinds) { s_leave_out = kinds; }
+
 static int parse_cell(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskCellHeader *h = (const OskCellHeader *)s->payload;
@@ -719,6 +750,7 @@ static int parse_cell(u32 idx) {
     bytes += (size_t)nhid * sizeof(u32);
     if (want_look) bytes += (size_t)n4 * sizeof(u32) + 4;
     if (want_emit) bytes += (size_t)n4 * sizeof(u16) + 2;
+    bytes += h->mesh_count;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -755,7 +787,9 @@ static int parse_cell(u32 idx) {
         uintptr_t tail = want_look ? (uintptr_t)(s->ref_look + n4)
                                    : (uintptr_t)((u16 *)(s->range_in + n4 + nhid) + (want_occ ? h->mesh_count : 0u));
         s->ref_emit = want_emit ? (u16 *)OSK_ALIGN_UP(tail, (uintptr_t)2) : NULL;
-        if (want_emit) memset(s->ref_emit, 0xFF, (size_t)n4 * sizeof(u16));
+        if (want_emit) memset(s->ref_emit, 0xFF, (size_t)n4 * sizeof(u16)), tail = (uintptr_t)(s->ref_emit + n4);
+        s->mesh_fx = (u8 *)tail;
+        for (u32 m = 0; m < h->mesh_count; m++) s->mesh_fx[m] = fx_kind(mesh_keys[m]);
     }
     s->halo_done = 0;
     s->occ_terr = -1;
@@ -3945,6 +3979,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             continue;
                         }
                         const u32 mi = s->ref_mesh[i];
+                        if (s->mesh_fx[mi] & s_leave_out) continue;
                         const OskResMesh m = s->mesh_res[mi];
                         const f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
                         const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -5634,9 +5669,11 @@ static void emit_shadow_mesh(OskDrawList *out, OskResMesh m, const f32 *world) {
         it->mesh = g;
         it->submesh = subs[i].submesh;
         it->pass = subs[i].pass;
+        it->snow = subs[i].idle; /* it turns or sways (world/idle_motion.h); `world` is its rest */
         it->world = world;
     }
 }
+double osk_world_idle_time(void) { return W.lod_sim_time; }
 
 /* 4-wide NEON + portable light-space shadow prism sphere culler.
  * Padding lanes in s->sr[] hold OSK_CULL_PAD_RADIUS (-1e30f) < 48.0f so they are always rejected. */

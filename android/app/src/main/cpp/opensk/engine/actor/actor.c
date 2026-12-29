@@ -555,6 +555,7 @@ typedef struct Actor {
      * upward-facing part (neck base, collar, shoulders) stayed sunlit while the vertical face, facing away from a high
      * sun, took ambient only: the dark-face / bright-neck seam. Probed with collision rays (head + chest), eased. */
     f32 sun_vis, sun_target;
+    f32 casts;                     /* how much of its shadow there is: it comes and goes */
     u8 sun_probe_n, sun_hits, sun_was_vis, pad_c3;
     /* T-CHARS4: dragon fight (OSK_ASET_DRAGON sets, dragon_behave) */
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
@@ -8436,12 +8437,14 @@ static f32 mesh_size(OskResMesh m) { /* half its longest way across; unknown: la
     for (int i = 0; i < 3; i++) d = fmaxf(d, mx[i] - mn[i]);
     return 0.5f * d;
 }
+#define CAST_MAX 12u  /* so many throw one */
+#define CAST_ALL 18u  /* .. and so many more may still be about to lose theirs */
 typedef struct Cast {
-    const Actor *a;
+    Actor *a;
     const f32 *w;
     f32 dist;
 } Cast;
-static void cast_add(Cast *c, u32 *n, u32 max, const Actor *a, const f32 *w) { /* the nearest, in order */
+static void cast_add(Cast *c, u32 *n, u32 max, Actor *a, const f32 *w) { /* the nearest, in order */
     u32 at = *n;
     while (at && c[at - 1].dist > a->dist) at--;
     if (at >= max) return;
@@ -8449,9 +8452,10 @@ static void cast_add(Cast *c, u32 *n, u32 max, const Actor *a, const f32 *w) { /
     for (u32 k = *n - 1; k > at; k--) c[k] = c[k - 1];
     c[at] = (Cast){a, w, a->dist};
 }
+#define CAST_FAR 2200.f
 /* (who rides in a cart throws none: the cart has none for theirs to go with) */
 static int casts(const Actor *a, const OskFrameView *v) {
-    return s_shadows_on && !v->interior && !(a->sun_vis >= 0.f && a->sun_vis <= 0.5f) && !in_vehicle(a) && a->dist < 2200.f &&
+    return s_shadows_on && !v->interior && !in_vehicle(a) && a->dist < CAST_FAR &&
            !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate);
 }
 /* A body one does not see throws its shadow into the picture: some of the way from it to the ground there is in view. */
@@ -8472,7 +8476,7 @@ static int shadow_seen(const OskFrameView *v, const Actor *a) {
 
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
-    Cast cast[12];
+    Cast cast[CAST_ALL];
     u32 cast_n = 0;
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
@@ -8671,22 +8675,42 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
         }
         if (!s_emit_fade && casts(a, v)) cast_add(cast, &cast_n, OSK_ARRAY_COUNT(cast), a, w);
+        else a->casts = 0.f;
     }
 done:
     s_emit_fade = 0, s_emit_clip = NULL;
     memset(s_emit_layers, 0, sizeof s_emit_layers);
     for (u32 i = 0; s_shadows_on && i < G.cfg.max_actors; i++) {
-        const Actor *a = &G.actors[i];
-        if (!a->active || a->shadow_near != 2 || !a->model_valid || !casts(a, v) || (s_veil_n && osk_actors_opacity(a->ref_id, NULL) < 0.995f)) continue;
+        Actor *a = &G.actors[i];
+        if (!a->active || !a->model_valid || (a->visible && !a->draw_culled && a->shadow_near != 2)) continue;
+        if (!casts(a, v) || (s_veil_n && osk_actors_opacity(a->ref_id, NULL) < 0.995f)) {
+            a->casts = 0.f;
+            continue;
+        }
+        if (a->shadow_near != 2) { /* nothing of it is in the picture: it has one when it gets there */
+            a->casts = 1.f;
+            continue;
+        }
         f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
         if (!w) break;
         actor_world(a, w);
         cast_add(cast, &cast_n, OSK_ARRAY_COUNT(cast), a, w);
     }
     s_shadow_n = 0;
-    for (u32 k = 0; k < cast_n; k++)
-        s_shadow_n += osk_shadow_rig_parts(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
+    static u64 cast_t;
+    const f32 step = cast_t ? fminf((f32)(t0 - cast_t) * 2.5e-6f, 0.5f) : 0.f; /* none is there or gone at once */
+    cast_t = t0;
+    for (u32 k = 0; k < cast_n; k++) {
+        Actor *a = cast[k].a;
+        a->casts = approach(a->casts, k < CAST_MAX ? 1.f : 0.f, step);
+        f32 much = a->casts * fminf((CAST_FAR - a->dist) * (1.f / 400.f), 1.f);
+        if (a->sun_vis >= 0.f) much *= osk_shadow_in_sun(a->sun_vis);
+        if (much <= 0.02f) continue;
+        const u32 n = osk_shadow_rig_parts(&G.sets[a->set].shadow, &G.sets[a->set].skel, (const f32(*)[12])a->model,
                                            cast[k].w, cast[k].dist > 600.f, k + 1u, s_shadow + s_shadow_n, OSK_ACTOR_SHADOWS - s_shadow_n);
+        for (u32 j = 0; j < n; j++) s_shadow[s_shadow_n + j].much = much;
+        s_shadow_n += n;
+    }
     G.stats.draws = out->count - start;
     G.stats.attachments = attach;
     G.stats.build_us = (u32)(osk_time_us() - t0);

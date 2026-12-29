@@ -121,7 +121,10 @@ typedef struct OskUiSettings {
     f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
     s32 no_shadows;              /* the sun's shadows switched off (0 = on, as before the setting) */
     s32 mode;                    /* 0 = Performance (60 fps), 1 = Visuals (30 fps, seen much farther), 2 = Battery (Performance at 30 fps): osk_quality_mode */
-    s32 no_clouds;               /* ouyaRim: the clouds around the mountains switched off (they fill much of the picture); 0 = drawn */
+    s32 no_clouds;               /* ouyaRim: the clouds around the mountains and the sheets of mist switched off (they fill much of the picture); 0 = drawn */
+    s32 near_view;               /* the switch "Far View" is off: small things and people in the distance go sooner */
+    s32 thing_shadows;           /* the switch "Object Shadows": what stands around throws shadows on the ground (0 = off) */
+    s32 no_particles;            /* the switch "Particles" is off: no sparks, smoke, spray and snow in the wind (flames stay) */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
@@ -332,6 +335,9 @@ int osk_ui_map_off(const OskUiMarker *m);
 /* place: the interior cell or the world. Lifts the fog of war around the player.
  * Discovers markers within the radius (Skyrim-like: walking near a location reveals it). Cheap (call per frame). */
 void osk_ui_map_update(const f32 player_pos[3], u32 place, int interior);
+const OskUiMarker *osk_ui_map_take_found(void); /* a place discovered since the last call, NULL = none */
+/* The places within reach on the same map, nearest first, discovered or not (at most 32). */
+u32 osk_ui_map_near(const f32 pos[3], u32 world, f32 reach, const OskUiMarker **out, u32 cap);
 u32 osk_ui_map_markers(const OskUiMarker **out);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
 void osk_ui_map_travel(u32 ref, int on); /* can one travel there fast (as after having been there)? */

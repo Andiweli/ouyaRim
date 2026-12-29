@@ -5,6 +5,7 @@
 #include "fx/ptc_budget.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,6 +50,7 @@ typedef struct Cand {
     u8 enabled;
     u8 fx;             /* issue #4: started by gameplay (osk_particles_fx_start), not a ref of a cell */
     u8 fx_stop;        /* births stopped; removed once its particles are gone */
+    u8 loose;          /* all it has are those osk_particles_flames_only leaves out */
     u32 fx_id;
     f32 fx_left;       /* seconds until the births stop (<= 0 with fx_stop 0: until osk_particles_fx_stop) */
     u32 clip;          /* osk_particles_fx_clip: the clip it is in (0: its model's own) and for how long */
@@ -380,6 +382,41 @@ void osk_particles_set_enabled(int on) {
 }
 int osk_particles_enabled(void) { return P.ok && P.enabled; }
 
+static int s_flames_only;
+/* Is this one of those osk_particles_flames_only leaves out? By its texture, since the game has some of them on fires and
+ * waterfalls alike. */
+static int is_loose(const OskPsysSet *set, const OskPsysEmitter *e) {
+    static const char *const path[] = { /* textures/effects/ .dds */
+        "smokeparticles01", "fxsmokesoftsub", "fxsmokepuffanim04", "fxsteamthinanim", "fxsteamthickanim", "fxsplash01sub",
+        "fxsplash02sub_whiteralpha", "fxfluidsub01", "fxfluidtile_sub", "fluidsubsplatfilm", "fluiddrops", "fluiddrops02",
+        "fxsnowsub", "fxsparkfieldgreysmall", "fxglowysparksmoving", "torchembers01", "fxspark", "iceshards01", "fxsawdust01",
+        "fxpinedroppingssm", "fxfireanim04loop",
+    };
+    static u64 keys[OSK_ARRAY_COUNT(path)];
+    if (set->flags & OSK_PSYS_SETF_EVENT) return 0; /* part of what happens */
+    if (!keys[0])
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(path); i++) {
+            char name[64];
+            snprintf(name, sizeof name, "textures/effects/%s.dds", path[i]);
+            keys[i] = osk_path_key(name);
+        }
+    const OskMaterial *m = &P.mats[e->material];
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(path); i++)
+        if (m->diffuse_key == keys[i]) return i + 1u < OSK_ARRAY_COUNT(path) || m->blend_dst != 0; /* the last: foam, but added to the picture it is fire */
+    return 0;
+}
+void osk_particles_flames_only(int on) {
+    on = on != 0;
+    if (on == s_flames_only) return;
+    s_flames_only = on;
+    if (!P.ok) return;
+    for (u32 i = 0; i < P.cfg.max_emitters; i++) { /* the rest is started anew, with or without them */
+        Slot *s = &P.slot[i];
+        if (s->cand >= 0 && !P.cand[s->cand].fx && !(P.sets[P.cand[s->cand].set].flags & OSK_PSYS_SETF_EVENT)) free_slot(s);
+    }
+    P.rescan = 1;
+}
+
 void osk_particles_set_config(const OskParticlesConfig *c) {
     if (!P.ok || !c) return;
     u32 ne = P.cfg.max_emitters, npe = P.cfg.max_per_emitter, nc = P.cfg.max_candidates;
@@ -447,6 +484,8 @@ void osk_particles_cell_event(int event, const OskWorldCell *c) {
         k->radius = s->sphere[3] * k->scale;
         k->dist = 1e30f;
         k->enabled = 1;
+        k->loose = 1;
+        for (u32 e = 0; e < s->emitter_count && k->loose; e++) k->loose = (u8)is_loose(s, &P.em[s->emitter_first + e]);
     }
     if (dropped) OSK_LOGW("particles: candidate table full (%u refs of cell %u dropped)", dropped, c->form_id);
     P.rescan = 1;
@@ -674,6 +713,7 @@ static void activate(u32 ci, u32 rng_seed) {
         const u32 cl = P.more ? more_first(P.clips, P.more->clip_count, sizeof *P.clips, set->emitter_first + j) : 0u;
         const int started = P.more && cl < P.more->clip_count && P.clips[cl].emitter == set->emitter_first + j && P.clips[cl].name == OSK_PSYS_CLIP_REST && (P.clips[cl].rate_count || !(e->flags & OSK_PSYS_F_BURST));
         if (!k->fx && !started && ((e->flags & OSK_PSYS_F_BURST) || (!MENU && set->flags & OSK_PSYS_SETF_EVENT))) continue; /* one-shot effects need their gameplay trigger */
+        if (s_flames_only && !k->fx && !MENU && is_loose(set, e)) continue;
         Slot *s = NULL;
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand < 0) { s = &P.slot[i]; break; }
@@ -793,7 +833,7 @@ static void scan(const f32 cam[3]) {
             for (u32 s = 0; s < P.cfg.max_emitters; s++)
                 if (P.slot[s].cand == (s32)i) free_slot(&P.slot[s]);
         }
-        if (!k->slots && k->enabled && k->dist < R) order[n++] = i;
+        if (!k->slots && k->enabled && k->dist < R && !(s_flames_only && k->loose)) order[n++] = i;
     }
     if (!n) return;
     qsort(order, n, sizeof *order, cand_cmp_dist);

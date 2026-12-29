@@ -17,6 +17,7 @@ typedef struct OskShadowPart {
     f32 p[3][3], r[3];
     f32 low; /* of the whole body's: its feet */
     u32 who; /* the same for all parts of a body */
+    f32 much; /* 0..1: how much of the sun it takes; whoever asked for the parts sets it */
 } OskShadowPart;
 #define OSK_SHADOW_PARTS 6u /* a person's */
 
@@ -44,5 +45,8 @@ static inline f32 osk_shadow_floor(f32 feet, f32 sun_z) {
     const f32 far = 64.f * sqrtf(1.f - sun_z * sun_z) / (sun_z > 0.05f ? sun_z : 0.05f);
     return feet - 30.f - (far < 250.f ? far : 250.f);
 }
+/* In the shade of a house a body throws none: how much of one there is in so much sun (0..1). It comes and goes while the body
+ * itself gets brighter or darker. */
+static inline f32 osk_shadow_in_sun(f32 sun) { return sun > 0.8f ? 1.f : sun < 0.2f ? 0.f : (sun - 0.2f) * (1.f / 0.6f); }
 
 #endif

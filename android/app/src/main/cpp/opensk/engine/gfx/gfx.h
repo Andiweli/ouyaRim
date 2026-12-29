@@ -302,6 +302,11 @@ void osk_gfx_set_water_types(const OskWaterHeader *table);
 void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span, f32 strength, u32 gen);
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list);
 int osk_gfx_shadow_wants_casters(void); /* bitmask: OSK_SH_WANT_MOVERS | OSK_SH_WANT_STATIC */
+/* The OpenGL renderers have no shadow map. They draw a picture of the land's shade now and then (android/gles_shade.c): where it
+ * wants the casters from, and how much sun (0..1) there is at a place. */
+void osk_gfx_shadow_area(OskFrameView *view);
+f32 osk_gfx_sun_at(const f32 p[3]);
+void osk_gfx_set_thing_shadows(int on);
 void osk_gfx_set_shadow_quality(u32 quality);
 void osk_gfx_set_shadows(int on); /* the settings menu's switch: off, or the quality it started with */
 

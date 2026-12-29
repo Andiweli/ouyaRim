@@ -132,7 +132,7 @@ u32 osk_shadow_rig_parts(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*
             o->r[j] = (person ? k_part[k].r[j] : g->r[k]) * scale;
             low = fminf(low, o->p[j][2] - o->r[j]);
         }
-        o->who = who;
+        o->who = who, o->much = 1.f;
     }
     for (u32 k = 0; k < n; k++) out[k].low = low;
     return n;

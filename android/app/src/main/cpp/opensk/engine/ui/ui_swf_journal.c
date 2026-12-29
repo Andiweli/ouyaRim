@@ -278,7 +278,7 @@ enum {
     OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE,
     OPT_SAVE_REST, OPT_SAVE_WAIT, OPT_SAVE_TRAVEL, OPT_SAVE_CHAR,
     OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT, OPT_TALK_SIZE, OPT_FOV,
-    OPT_SHADOWS, OPT_MODE, OPT_CLOUDS
+    OPT_SHADOWS, OPT_MODE, OPT_CLOUDS, OPT_FAR, OPT_THINGS, OPT_PARTICLES
 };
 /* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
 static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
@@ -325,6 +325,9 @@ static double opt_get(int id) {
     case OPT_FADE_OBJECT: return (double)s->fade_object;
     case OPT_SHADOWS: return !s->no_shadows;
     case OPT_CLOUDS: return !s->no_clouds;
+    case OPT_FAR: return !s->near_view;
+    case OPT_THINGS: return s->thing_shadows != 0;
+    case OPT_PARTICLES: return !s->no_particles;
     case OPT_MODE: return s->mode == 1 ? 0 : s->mode == 2 ? 2 : 1; /* the row's order */
     default: return 0;
     }
@@ -361,6 +364,9 @@ static void opt_set(int id, double v) {
     case OPT_FADE_OBJECT: s->fade_object = f; break;
     case OPT_SHADOWS: s->no_shadows = v == 0; break;
     case OPT_CLOUDS: s->no_clouds = v == 0; break;
+    case OPT_FAR: s->near_view = v == 0; break;
+    case OPT_THINGS: s->thing_shadows = v != 0; break;
+    case OPT_PARTICLES: s->no_particles = v == 0; break;
     case OPT_MODE: s->mode = v < 0.5 ? 1 : v < 1.5 ? 0 : 2; break;
     default: return;
     }
@@ -442,8 +448,6 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "$Item Fade", 0, OPT_FADE_ITEM, 1);
     ensure_opt(list, "$Object Fade", 0, OPT_FADE_OBJECT, 1);
     ensure_opt(list, "Field of View", 0, OPT_FOV, 0);
-    ensure_opt(list, "Shadows", 2, OPT_SHADOWS, 0);
-    ensure_opt(list, "Clouds", 2, OPT_CLOUDS, 1);
 #ifndef OSK_ANDROID /* here quality.txt says how far one sees; frames come as fast as they can */
     static const char *const mode[] = {"Visuals", "Performance", "Battery"};
     ensure_steps(list, "Graphics Mode", mode, OSK_ARRAY_COUNT(mode), OPT_MODE, 1);
@@ -453,6 +457,44 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "Dialogue Text Size", 0, OPT_TALK_SIZE,
                (double)((OSK_DIALOGUE_FONT_SCALE_DEFAULT - OSK_DIALOGUE_FONT_SCALE_MIN) / TALK_SIZE_RANGE));
 }
+#ifdef OSK_ANDROID
+/* A page of settings below the movie's three, with what costs frame rate. The movie goes by the number of the chosen page: with
+ * one it does not know it shows the rows that are there. */
+#define SYSTEM J ".SystemFader.Page_mc"
+#define PAGES SYSTEM ".SettingsPanel.List_mc"
+#define ROWS SYSTEM ".OptionsListsPanel.OptionsLists.List_mc"
+enum { MOVIE_PAGES = 3 };
+static SwfVal page_chosen(SwfPlayer *p, SwfVal self, int argc, const SwfVal *argv) {
+    if ((int)swf_tonum(p, swf_get(p, swf_path(p, PAGES), "iSelectedIndex")) == MOVIE_PAGES) {
+        SwfVal list = swf_array(p);
+        ensure_opt(list, "Far View", 2, OPT_FAR, 1);
+        ensure_opt(list, "Character Shadows", 2, OPT_SHADOWS, 0);
+        ensure_opt(list, "Object Shadows", 2, OPT_THINGS, 0);
+        ensure_opt(list, "Clouds and Fog", 2, OPT_CLOUDS, 1);
+        ensure_opt(list, "Particles", 2, OPT_PARTICLES, 1);
+        swf_set(p, swf_path(p, ROWS), "entryList", list);
+    }
+    return swf_method(p, self, "movieSettingsPress", argc, argv);
+}
+static void performance_page(void) {
+    SwfVal page = swf_path(W.p, SYSTEM), list = swf_path(W.p, PAGES ".entryList");
+    SwfVal press = page.t == SWF_OBJ ? swf_get(W.p, page, "onSettingsCategoryPress") : swf_undef();
+    if (press.t != SWF_OBJ || list.t != SWF_OBJ || (int)swf_tonum(W.p, swf_get(W.p, list, "length")) != MOVIE_PAGES) return;
+    swf_set(W.p, page, "movieSettingsPress", press);
+    swf_set(W.p, page, "onSettingsCategoryPress", swf_func(W.p, page_chosen));
+    SwfVal e = swf_object(W.p);
+    swfm_sets(e, "text", "Performance");
+    swf_push(W.p, list, e);
+    SwfVal pages = swf_path(W.p, PAGES), line[2] = {swfm_str("Entry3"), swf_num(1000)}; /* it has room and lines for three */
+    if (swf_get(W.p, pages, "Entry3").t == SWF_UNDEF) {
+        swfm_call(PAGES ".Entry2.duplicateMovieClip", 2, line);
+        swf_set(W.p, swf_get(W.p, pages, "Entry3"), "clipIndex", swf_num(3));
+        swf_set(W.p, pages, "iMaxItemsShown", swf_num(4));
+        swf_set(W.p, swf_get(W.p, pages, "border"), "_height", swf_num(swfm_getn(PAGES ".border._height") * 4 / 3));
+    }
+    swfm_call(PAGES ".InvalidateData", 0, NULL);
+}
+#endif
 static void mappings(SwfVal list) {
     const OskUiSettings *st = osk_ui_settings();
     /* the sticks first: they stay what they are. (The movie looks "$Move" up; the game has no word for it: swfi_translate.) */
@@ -486,6 +528,9 @@ static void journal_open(void) {
     SwfVal plat[2] = {swf_num(3), swf_bool(0)};
     swfm_call(J ".SetPlatform", 2, plat);
     swfm_call(J ".InitExtensions", 0, NULL);
+#ifdef OSK_ANDROID
+    performance_page();
+#endif
     SwfVal a[2] = {swf_num(J_.tab), swf_bool(0)};
     swf_delegate(W.p, "RestoreSavedSettings", 2, a);
 }

@@ -1,5 +1,15 @@
 # ouyaRim changelog
 
+## 1.3.0a
+
+- New settings page "Performance" with switches for Far View, Character Shadows, Object Shadows, Clouds and Fog, and Particles. The switches for shadows and clouds moved there from Display.
+- New: houses, trees, rocks and windmills throw shadows, and the sails turn in theirs. Off by default; about 3 frames a second slower in Riverwood.
+- Discovering a place shows its name, and the compass shows places near you. Undiscovered ones are black, discovered ones white.
+- Distant houses no longer have black plates at the ends of their roofs.
+- Character shadows have soft edges, are cheaper to draw, and stay while the character itself is outside the picture.
+- Shields, weapons, heads and hair of distant characters no longer vanish before the body does.
+- Corrected the soft edge light on body parts that hang on a single bone.
+
 ## 1.3.0
 
 - Engine updated to OpenSK-Vita 1.3.0. The most noticeable of it:

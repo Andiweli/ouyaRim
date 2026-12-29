@@ -53,6 +53,7 @@ enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PAR
 #define PF_BONE24 (1u << 29)
 #define PF_BATCH (1u << 30)  /* gles_batch.c: vertices in the world, share of the sun in aNrm.w */
 #define PF_HOLES (1u << 31)  /* a second texture eats holes into it (OskBodyLook.holes) */
+#define PF_SHADE PF_ADD      /* K_TERRAIN, K_LIT: the shadows of things lie on it (gles_shade.c) */
 #define PF_EDGE PF_PALC      /* K_LIT, bodies: soft, rim and back light (shaders/inc_common.cg osk_edge_light) */
 #define PF_LICHEN PF_GLOW    /* K_EFFECT: lichen_v.cg / lichen_f.cg */
 #define PF_VEIL PF_LODSNOW   /* K_EFFECT: the clouds around the mountains, with a formula for their palette */
@@ -61,7 +62,7 @@ enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PAR
 typedef struct GlProg {
     u32 key;
     GLuint id;
-    GLint uD, uMt, uF, uL, uB, uW, uEye, uV, uTint, uCut, uSn, uUp, uRows, uRef, uSun, uDisc, uX, uOff, uEd;
+    GLint uD, uMt, uF, uL, uB, uW, uEye, uV, uTint, uCut, uSn, uUp, uRows, uRef, uSun, uDisc, uX, uOff, uEd, uQ, uQp;
     u32 frame; /* frame block uploaded (g_gl.block_gen) */
     u8 attribs;
     f32 fv[5][4]; u8 fv_set[5];   /* last fragment constants (gl_frag4) */
@@ -208,4 +209,14 @@ void gl_submit_time(u32 us);
 #define BL_ADD_A BL(6, 0)
 #define BL_CONST BL(11, 12) /* by glBlendColor's alpha */
 #define BL_MUL BL(4, 1)
+const f32 *gl_land(int gx, int gy); /* a cell's 33 x 33 heights, or NULL */
+void gl_shade_frame(const OskFrameView *v, const OskDrawList *list); /* gles_shade.c */
+int gl_shade_on(void);
+void gl_shade_bind(GlProg *p, const f32 M[12]);
+#define SHADE_FAR 3400.f /* how far away they end; what begins farther off does without */
+/* what has a program for it: not leaves (they would only get darker), bodies (osk_gfx_sun_at) or distant mountains */
+static inline int gl_shade_on_it(u32 key) {
+    const u32 k = key & 15u;
+    return k == K_TERRAIN || (k == K_LIT && (key & PF_FOLD) && !(key & (PF_SKIN | PF_TREE | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_GLOW | PF_LODSNOW | PF_CUT | PF_EDGE | PF_FAR | PF_FALLOFF | PF_HOLES)));
+}
 #endif

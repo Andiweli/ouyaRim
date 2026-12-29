@@ -354,6 +354,8 @@ void osk_world_unseen(void);
 #define OSK_WORLD_SH_MOVERS 1u
 #define OSK_WORLD_SH_STATIC 2u
 u32 osk_world_build_shadow_casters(const OskFrameView *view, f32 radius, OskDrawList *out);
+/* Casters come at rest, with the class of their motion in OskDrawItem.snow; osk_idle_world turns them, at this time. */
+double osk_world_idle_time(void);
 u32 osk_world_build_shadow_casters_ex(const OskFrameView *view, f32 radius, OskDrawList *out, u32 flags);
 const OskWorldStats *osk_world_stats(void);
 
@@ -556,6 +558,9 @@ const u8 *osk_world_emit_curve_color(u32 curve);
 int osk_world_clouds_set(const void *payload, u32 size);
 void osk_world_clouds_update(u32 weather, u32 previous, f32 share, const f32 rgb[3]);
 u32 osk_world_cloud_count(void);
+/* Which placed models are not drawn from now on: sheets of fog, snow blown by the wind (0 = all are). */
+enum { OSK_WORLD_FOG = 1, OSK_WORLD_BLOWN = 2 };
+void osk_world_leave_out(u32 kinds);
 /* A placed reference: its kind (_color: what tints it now, [3] = 0: not drawn), -1 = no cloud. Those drawn by the layer
  * itself get a kind that is never drawn. */
 s32 osk_world_cloud_kind(u32 base_form_id, u16 ref_flags);

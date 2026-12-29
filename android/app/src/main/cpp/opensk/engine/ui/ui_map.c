@@ -26,6 +26,8 @@ static struct {
     f32 scan_at[3];
     u32 scan_world;
     int scan_valid;
+    u16 found[4]; /* discovered and not told yet (osk_ui_map_take_found) */
+    u32 nfound;
     int (*off)(u32 ref);
 } M;
 #define MOVE_RESCAN 128.f
@@ -103,9 +105,35 @@ void osk_ui_map_update(const f32 p[3], u32 world, int interior) {
         const f32 dx = m->at.pos[0] - p[0], dy = m->at.pos[1] - p[1], dz = m->at.pos[2] - p[2];
         if (dx * dx + dy * dy + dz * dz < m->reveal * m->reveal && !osk_ui_map_off(m)) {
             m->discovered = m->heard = 1;
+            if (M.nfound < OSK_ARRAY_COUNT(M.found)) M.found[M.nfound++] = (u16)i;
             OSK_LOGI("ui: discovered %s", m->at.name);
         }
     }
+}
+
+const OskUiMarker *osk_ui_map_take_found(void) {
+    if (!M.nfound) return NULL;
+    const OskUiMarker *m = &M.m[M.found[0]];
+    memmove(M.found, M.found + 1, --M.nfound * sizeof M.found[0]);
+    return m;
+}
+
+u32 osk_ui_map_near(const f32 p[3], u32 world, f32 reach, const OskUiMarker **out, u32 cap) {
+    f32 at[32];
+    u32 n = 0;
+    if (cap > OSK_ARRAY_COUNT(at)) cap = OSK_ARRAY_COUNT(at);
+    const int map = ui_map_covers(world);
+    for (u32 i = 0; i < M.n && cap; i++) {
+        const OskUiMarker *m = &M.m[i];
+        const f32 dx = m->at.pos[0] - p[0], dy = m->at.pos[1] - p[1], d = dx * dx + dy * dy;
+        if (d > reach * reach || (n == cap && d >= at[n - 1])) continue;
+        if (m->at.world != world && !(map && ui_map_covers(m->at.world))) continue; /* (a walled city has the coordinates of the land around it) */
+        if (osk_ui_map_off(m)) continue;
+        u32 k = n < cap ? n++ : cap - 1;
+        for (; k && at[k - 1] > d; k--) at[k] = at[k - 1], out[k] = out[k - 1];
+        at[k] = d, out[k] = m;
+    }
+    return n;
 }
 
 u32 osk_ui_map_markers(const OskUiMarker **out) {
@@ -148,7 +176,7 @@ int osk_ui_map_hear_of(u32 ref) {
 void osk_ui_map_reset_discovered(void) {
     ui_fog_reset();
     M.marked = 0;
-    M.nsaved = 0;
+    M.nsaved = M.nfound = 0;
     for (u32 i = 0; i < M.n; i++) fresh(&M.m[i]);
     scan_dirty();
 }

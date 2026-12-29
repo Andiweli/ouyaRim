@@ -728,10 +728,25 @@ static OskGpuMesh terrain_create(void *user, void *cookie, const OskGpuTexture l
         d->mat[OSK_M_EXTRA0][2] = -h->pos_scale[1] * uvs;
         d->mat[OSK_M_EXTRA0][3] = -(h->pos_bias[1] - y0) * uvs + ((q >> 1) ? 18.f : 6.f);
     }
+    /* its heights, for gl_land */
+    f32 *land = (f32 *)malloc(33u * 33u * 4u);
+    for (int q = 0; land && q < 4; q++)
+        for (u32 i = 0; i < nv; i++) {
+            const s16 *v = (const s16 *)(const void *)(p + h->quad[q].vertex_offset + i * 16u);
+            const int x = (int)((v[0] * g->pos_scale[0] + g->pos_bias[0] - x0) / 128.f + .5f), y = (int)((v[1] * g->pos_scale[1] + g->pos_bias[1] - y0) / 128.f + .5f);
+            if (x >= 0 && y >= 0 && x < 33 && y < 33) land[y * 33 + x] = v[2] * g->pos_scale[2] + g->pos_bias[2];
+        }
+    g->cpu = (u8 *)land, g->bmin[0] = x0, g->bmin[1] = y0;
     terrain_tex(g, layer_tex);
     mesh_buffers(g, p, c->size, p + h->index_offset, h->index_count * 2);
     pend_free(user, cookie);
     return hd;
+}
+const f32 *gl_land(int gx, int gy) {
+    const f32 x = (f32)gx * OSK_CELL_SIZE, y = (f32)gy * OSK_CELL_SIZE;
+    for (u32 i = 0; i < MAX_MESH; i++)
+        if (s_mesh[i].used && s_mesh[i].terrain && s_mesh[i].cpu && s_mesh[i].bmin[0] == x && s_mesh[i].bmin[1] == y) return (const f32 *)(const void *)s_mesh[i].cpu;
+    return NULL;
 }
 static void terrain_set_textures(void *user, OskGpuMesh h, const OskGpuTexture t[4][5]) {
     (void)user;

@@ -7,8 +7,9 @@
 #include "common/draw.h"
 
 void osk_mover_shadows_set(int on);
-/* After the actors' and the player's draws were built: sets list->shadow (frame memory), or NULL. */
-void osk_mover_shadows_build(const OskFrameView *v, const f32 player_pos[3], int player_casts, OskDrawList *list);
+/* After the actors' and the player's draws were built: sets list->shadow (frame memory), or NULL. player_sun: how much sun there
+ * is where the player stands, 0..1. */
+void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList *list);
 /* Of the last build: parts, triangles, microseconds. */
 void osk_mover_shadows_stats(u32 *caps, u32 *tris, u32 *us);
 

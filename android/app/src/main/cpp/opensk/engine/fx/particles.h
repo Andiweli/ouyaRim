@@ -93,6 +93,9 @@ void osk_particles_shutdown(void);
 /* 0 = no simulation, no draws, every emitter slot freed (A/B switch); 1 = on. */
 void osk_particles_set_enabled(int on);
 int osk_particles_enabled(void);
+/* 1 = of what is placed in the world only flames, candles and magic are left: no sparks, smoke, steam, spray, blown snow
+ * or dust. Spells and whatever else the game itself starts stay as they are. */
+void osk_particles_flames_only(int on);
 /* Changes the quality knobs (radius, birth_scale, fill_budget_px, max_px, max_particles <= the init value, ...).
  * Pool sizes (max_emitters, max_per_emitter, max_candidates) keep their init values. */
 void osk_particles_set_config(const OskParticlesConfig *cfg);

@@ -16,7 +16,7 @@ extern "C" {
 #define OSK_HUD_H 544
 #define OSK_HUD_MAX_RECTS 96
 #define OSK_HUD_MAX_TEXTS 24
-#define OSK_HUD_MAX_MARKERS 16
+#define OSK_HUD_MAX_MARKERS 24
 #define OSK_HUD_TEXT_LEN 128 /* bytes: a Cyrillic letter takes two */
 #define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
 #define OSK_HUD_GLYPH_H 16
@@ -39,6 +39,7 @@ typedef struct OskHudMarker {
     u8 type;       /* OSK_HUD_MARK_LOCATION: map marker type (location art index) */
     u8 undiscovered;
     u8 alpha;      /* 0 = opaque (default); else 1..255 opacity (SetCompassMarkers alpha) */
+    u8 scale;      /* 0 = full size (default); else percent (SetCompassMarkers scale) */
 } OskHudMarker;
 
 typedef struct OskHudInput {

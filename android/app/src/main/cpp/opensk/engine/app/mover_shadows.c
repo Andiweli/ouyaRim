@@ -16,6 +16,8 @@
 static struct {
     int on;
     u32 caps, tris, us;
+    u64 last;
+    f32 tint[3], dark; /* what is taken away; 0: nothing yet */
 } M;
 
 void osk_mover_shadows_set(int on) {
@@ -91,22 +93,59 @@ static void outline(const f32 q[3][3], const f32 r[3], f32 o[RING][3]) {
     }
 }
 
-void osk_mover_shadows_build(const OskFrameView *v, const f32 player_pos[3], int player_casts, OskDrawList *list) {
-    (void)player_pos;
+static f32 clamp01(f32 x) { return x < 0.f ? 0.f : x > 1.f ? 1.f : x; }
+
+void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList *list) {
     list->shadow = NULL;
     M.caps = M.tris = M.us = 0;
-    if (!M.on || v->interior || v->sun_dir[2] < MIN_SUN) return;
+    const u64 t0 = osk_time_us();
+    const f32 dt = M.last ? fminf((f32)(t0 - M.last) * 1e-6f, 0.2f) : 0.f;
+    M.last = t0;
+    if (!M.on || v->interior || v->sun_dir[2] < MIN_SUN) {
+        M.dark = 0.f;
+        return;
+    }
     f32 tint[3];
     ground_tint(v, 100.f, tint);
-    if (tint[1] > 0.93f) return; /* an overcast sky */
-    const u64 t0 = osk_time_us();
+    const f32 strong = clamp01((0.96f - tint[1]) * (1.f / 0.04f)); /* an overcast sky: none */
+    if (strong <= 0.f) return;
     OskShadowPart own[OSK_SHADOW_RIG_MAX];
-    const u32 no = player_casts ? osk_body_shadows(own, OSK_SHADOW_RIG_MAX) : 0;
+    player_sun = osk_shadow_in_sun(player_sun);
+    const u32 no = player_sun > 0.02f ? osk_body_shadows(own, OSK_SHADOW_RIG_MAX) : 0;
     u32 na = 0;
     const OskShadowPart *act = osk_actors_shadows(&na);
     if (!(no + na)) return;
+    const u32 max = no + na;
+    /* who throws how much of one: the whole ones together, the others by themselves, or with whoever is nearest */
+    u8 in_group[OSK_SHADOW_RIG_MAX + OSK_ACTOR_SHADOWS];
+    f32 much[OSK_SHADOW_GROUPS] = {1.f}, dist[OSK_SHADOW_RIG_MAX + OSK_ACTOR_SHADOWS], far = 0.f;
+    u32 groups = 1, count[OSK_SHADOW_GROUPS] = {0}, who = ~0u, g = 0, n = 0;
+    for (u32 i = 0; i < max; i++) {
+        const OskShadowPart *p = i < no ? &own[i] : &act[i - no];
+        f32 a[3];
+        for (int k = 0; k < 3; k++) a[k] = p->p[2][k] - v->cam_pos[k];
+        dist[i] = sqrtf(dot3(a, a));
+        if (p->who != who) {
+            who = p->who;
+            /* (one tint for all: those far off in the fog would be too dark) */
+            const f32 m = (i < no ? player_sun : p->much) * clamp01((0.45f - fog_at(v, dist[i])) * (1.f / 0.12f)) * clamp01((10000.f - dist[i]) * 0.001f);
+            g = m > 0.97f ? 0u : OSK_SHADOW_GROUPS;
+            if (m <= 0.02f) g = 255u;
+            if (g == OSK_SHADOW_GROUPS) {
+                if (groups < OSK_SHADOW_GROUPS) much[g = groups++] = m;
+                else {
+                    g = 1;
+                    for (u32 k = 2; k < groups; k++)
+                        if (fabsf(much[k] - m) < fabsf(much[g] - m)) g = k;
+                }
+            }
+        }
+        in_group[i] = (u8)g;
+        if (g != 255u) count[g]++, n++, far += dist[i];
+    }
+    if (!n) return;
     OskShadowDraw *d = (OskShadowDraw *)osk_frame_alloc(sizeof *d, 16);
-    f32 (*vb)[3] = d ? (f32(*)[3])osk_frame_alloc((size_t)(no + na) * 2u * RING * 12u, 16) : NULL;
+    f32 (*vb)[3] = d ? (f32(*)[3])osk_frame_alloc((size_t)n * 2u * RING * 12u, 16) : NULL;
     if (!vb) return;
     /* A space of the sun's own: right (level), up, and away from it. There a body's shadow is its outline, pulled along the
      * third axis, and the graphics chip turns it back into the world. */
@@ -121,44 +160,49 @@ void osk_mover_shadows_build(const OskFrameView *v, const f32 player_pos[3], int
     f32 eye[3], c[3];
     for (int k = 0; k < 3; k++) c[k] = f * v->view[8 + k] * v->z_near;
     for (int k = 0; k < 3; k++) eye[k] = dot3(c, ax[k]);
-    u32 n = 0, inside = 0, who = ~0u;
-    f32 far = 0.f;
-    int seen = 0;
-    const u32 max = no + na;
-    for (u32 i = 0; i < max; i++) {
-        const OskShadowPart *p = i < no ? &own[i] : &act[i - no];
-        f32 q[3][3], a[3];
-        for (int j = 0; j < 3; j++) {
-            for (int k = 0; k < 3; k++) a[k] = p->p[j][k] - v->cam_pos[k];
-            for (int k = 0; k < 3; k++) q[j][k] = dot3(a, ax[k]);
-        }
-        const f32 dist = sqrtf(dot3(a, a));
-        if (p->who != who) who = p->who, seen = dist < 10000.f && fog_at(v, dist) <= 0.45f; /* (one tint for all: those far off would be too dark) */
-        if (!seen) continue;
-        f32 o[RING][3], end[RING], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
-        outline((const f32(*)[3])q, p->r, o);
-        const f32 floor = osk_shadow_floor(p->low, v->sun_dir[2]) - v->cam_pos[2];
-        for (int k = 0; k < RING; k++) {
-            end[k] = (floor - o[k][1] * ax[1][2]) / ax[2][2];
-            if (!(end[k] < o[k][2] + OSK_SHADOW_REACH)) end[k] = o[k][2] + OSK_SHADOW_REACH;
-            if (end[k] < o[k][2] + 1.f) end[k] = o[k][2] + 1.f;
-            for (int e = 0; e < 3; e++) lo[e] = fminf(lo[e], o[k][e]), hi[e] = fmaxf(hi[e], o[k][e]);
-            hi[2] = fmaxf(hi[2], end[k]);
-        }
-        const int in = eye[0] > lo[0] - room && eye[0] < hi[0] + room && eye[1] > lo[1] - room && eye[1] < hi[1] + room &&
-                       eye[2] > lo[2] - room && eye[2] < hi[2] + room;
-        f32 (*w)[3] = vb + (in ? max - ++inside : n++) * 2u * RING;
-        for (int k = 0; k < RING; k++) {
-            memcpy(w[k], o[k], 12);
-            w[RING + k][0] = o[k][0], w[RING + k][1] = o[k][1], w[RING + k][2] = end[k];
-        }
-        far += dist;
+    ground_tint(v, far / (f32)n, tint);
+    for (int k = 0; k < 3; k++) { /* who comes or goes far off does not change the others' at once */
+        const f32 to = (1.f - tint[k]) * strong, most = M.dark > 0.f ? 0.5f * dt : 1.f;
+        M.tint[k] += fminf(fmaxf(to - M.tint[k], -most), most);
     }
-    if (!(n + inside)) return;
-    if (inside && n + inside < max) memmove(vb + n * 2u * RING, vb + (max - inside) * 2u * RING, (size_t)inside * 2u * RING * 12u);
-    n += inside;
-    ground_tint(v, far / (f32)n, d->tint);
-    d->verts = vb[0], d->n = n, d->inside = inside;
+    M.dark = 1.f;
+    u32 first = 0;
+    d->groups = 0;
+    for (g = 0; g < groups; g++) {
+        if (!count[g]) continue;
+        u32 out = 0, inside = 0;
+        for (u32 i = 0; i < max; i++) {
+            if (in_group[i] != g) continue;
+            const OskShadowPart *p = i < no ? &own[i] : &act[i - no];
+            f32 q[3][3], a[3];
+            for (int j = 0; j < 3; j++) {
+                for (int k = 0; k < 3; k++) a[k] = p->p[j][k] - v->cam_pos[k];
+                for (int k = 0; k < 3; k++) q[j][k] = dot3(a, ax[k]);
+            }
+            f32 o[RING][3], end[RING], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+            outline((const f32(*)[3])q, p->r, o);
+            const f32 floor = osk_shadow_floor(p->low, v->sun_dir[2]) - v->cam_pos[2];
+            for (int k = 0; k < RING; k++) {
+                end[k] = (floor - o[k][1] * ax[1][2]) / ax[2][2];
+                if (!(end[k] < o[k][2] + OSK_SHADOW_REACH)) end[k] = o[k][2] + OSK_SHADOW_REACH;
+                if (end[k] < o[k][2] + 1.f) end[k] = o[k][2] + 1.f;
+                for (int e = 0; e < 3; e++) lo[e] = fminf(lo[e], o[k][e]), hi[e] = fmaxf(hi[e], o[k][e]);
+                hi[2] = fmaxf(hi[2], end[k]);
+            }
+            const int in = eye[0] > lo[0] - room && eye[0] < hi[0] + room && eye[1] > lo[1] - room && eye[1] < hi[1] + room &&
+                           eye[2] > lo[2] - room && eye[2] < hi[2] + room;
+            f32 (*w)[3] = vb + (first + (in ? count[g] - ++inside : out++)) * 2u * RING;
+            for (int k = 0; k < RING; k++) {
+                memcpy(w[k], o[k], 12);
+                w[RING + k][0] = o[k][0], w[RING + k][1] = o[k][1], w[RING + k][2] = end[k];
+            }
+        }
+        const u32 to = d->groups++;
+        d->group[to].first = first, d->group[to].n = count[g], d->group[to].inside = inside;
+        for (int k = 0; k < 3; k++) d->group[to].tint[k] = 1.f - M.tint[k] * much[g];
+        first += count[g];
+    }
+    d->verts = vb[0], d->n = n;
     list->shadow = d;
     M.caps = n;
     M.tris = n * OSK_SHADOW_TRIS;

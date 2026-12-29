@@ -36,6 +36,7 @@
  * cell=CELL (interior, x y z cell-local) or world=WRLD (another exterior worldspace) travel there first, as the GPU
  * matrix poses do; "settled" then also waits for the arrival. */
 #include "osk_android.h"
+#include "actor/actor.h"
 #include "app/app.h"
 #include "app/app_script.h"
 #include "app/data_check.h"
@@ -690,6 +691,18 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->perks = osk_app_player_perks();
 }
 
+static int s_scripted; /* script.txt plays */
+static const OskQuality *s_quality; /* as quality.txt has it */
+/* The switch "Far View": every draw costs the processor here. Off, small things, people and bushes go sooner; mountains and houses
+ * stay (sooner than this, houses lose their walls). */
+static void far_view(int on) {
+    static int now = 1;
+    if (!s_quality || on == now) return;
+    now = on;
+    OskQuality q = *s_quality;
+    if (!on) q.fade_range_mult *= 0.5f, q.min_screen_px *= 2.f, q.lod_radius_cells /= 3.f, q.actor_far_cull_px = 40.f;
+    osk_app_set_quality(&q);
+}
 static void apply_settings(void) {
     const OskUiSettings *st = osk_ui_settings();
     OskAppOptions o = {.timescale = st->timescale, .invert_y = st->invert_y, .music_volume = st->music_volume, .effects_volume = st->effects_volume,
@@ -703,6 +716,10 @@ static void apply_settings(void) {
     osk_app_apply_options(&o);
     osk_mover_shadows_set(!st->no_shadows || file_present("ux0:data/opensk/body_shadows.txt")); /* (no shadow map here: bodies alone) */
     g_osk_app_leave_out = st->no_clouds ? g_osk_app_leave_out | OSK_LEAVE_CLOUDS : g_osk_app_leave_out & ~OSK_LEAVE_CLOUDS;
+    g_osk_app_leave_out = st->no_particles ? g_osk_app_leave_out | OSK_LEAVE_LOOSE : g_osk_app_leave_out & ~OSK_LEAVE_LOOSE;
+    far_view(!st->near_view);
+    osk_gfx_set_thing_shadows(st->thing_shadows);
+    osk_actors_set_sun_at(st->thing_shadows ? osk_gfx_sun_at : NULL);
 }
 
 static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
@@ -1007,6 +1024,18 @@ static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, 
         OSK_LOGI("script: MEM engine %u KB, heap %u KB, cdram %u of %u KB (largest gap %u), main %u of %u KB (gap %u), %u textures %u meshes %u terrains, ui %u KB, ring peak %u failed %u",
                (unsigned)(osk_mem_total_used() >> 10), (unsigned)(heap >> 10), ga.pool_used_kb[0], ga.pool_kb[0], ga.pool_largest_free_kb[0], ga.pool_used_kb[1], ga.pool_kb[1],
                ga.pool_largest_free_kb[1], ga.textures, ga.meshes, ga.terrains, ga.ui_kb, ga.frame_ring_peak_kb, ga.frame_ring_fail);
+        return 1;
+    }
+    if (!strcmp(cmd, "switch")) { /* far|people|things|clouds|particles 0|1: those of the page "Performance", until the game ends */
+        OskUiSettings *st = osk_ui_settings();
+        const int on = strchr(arg, '1') != NULL;
+        if (!strncmp(arg, "far", 3)) st->near_view = !on;
+        else if (!strncmp(arg, "people", 6)) st->no_shadows = !on;
+        else if (!strncmp(arg, "things", 6)) st->thing_shadows = on;
+        else if (!strncmp(arg, "clouds", 6)) st->no_clouds = !on;
+        else if (!strncmp(arg, "particles", 9)) st->no_particles = !on;
+        apply_settings();
+        OSK_LOGI("script: switch %s", arg);
         return 1;
     }
     if (strcmp(cmd, "reload")) return -1;
@@ -1644,6 +1673,7 @@ int osk_android_main(void) {
             osk_quality_apply_drawdist(&Q, dd);
         }
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
+        s_quality = &Q;
     }
     { /* T-CPU60 job workers (INTERFACES.md "T-CPU60"): ux0:data/opensk/jobs.txt = "<workers> [nopin]", default "2".
        * Workers run on cores 1 / 2 (submit prep, actor animation); with workers the game thread is pinned to core 0 so
@@ -1826,7 +1856,7 @@ int osk_android_main(void) {
     const int menus_demo = file_present("ux0:data/opensk/menus_demo.txt");
     MD.on = menus_demo;
     if (!menus_demo) autoui_load();
-    if (app_script_open("ux0:data/opensk/script.txt", script_other)) OSK_LOGI("script.txt: a scripted player");
+    if (app_script_open("ux0:data/opensk/script.txt", script_other)) s_scripted = 1, OSK_LOGI("script.txt: a scripted player");
     else osk_ui_help_enable(1);
     if (!menus_demo) capture_load();
     {
@@ -2168,6 +2198,7 @@ int osk_android_main(void) {
         }
         death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
         die_frame(F, dt > 0.1f ? 0.1f : dt);
+        if (S.settings_dirty && s_scripted) S.settings_dirty = 0; /* what a test chooses in the menu is not the player's choice */
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 cap;
             u8 *img = osk_app_saves_image(&cap);

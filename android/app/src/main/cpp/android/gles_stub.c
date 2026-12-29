@@ -8,7 +8,6 @@ int osk_gfx_mesh_check(OskGpuMesh m, char *b, u32 n) { (void)m; if (n) b[0] = 0;
 void osk_gfx_program_check(void) {}
 void osk_gfx_set_sunmap(const u8 *p, u32 w, u32 h, f32 x, f32 y, f32 s, f32 k, u32 g) { (void)p; (void)w; (void)h; (void)x; (void)y; (void)s; (void)k; (void)g; }
 void osk_gfx_shadow_prepare(const OskFrameView *v, const OskDrawList *l) { (void)v; (void)l; }
-int osk_gfx_shadow_wants_casters(void) { return 0; }
 int osk_gfx_local_map(const OskFrameView *v, OskDrawList *l, const u8 *f) { (void)v; (void)l; (void)f; return 0; }
 int osk_gfx_local_map_under(const OskFrameView *v, OskDrawList *l) { (void)v; (void)l; return 0; }
 void osk_gfx_local_map_close(void) {}

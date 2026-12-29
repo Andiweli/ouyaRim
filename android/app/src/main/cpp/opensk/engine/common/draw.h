@@ -120,11 +120,17 @@ OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
 #define OSK_SHADOW_RING 8                        /* corners of a prism's outline */
 #define OSK_SHADOW_TRIS (4 * OSK_SHADOW_RING - 4) /* sides, and both ends */
 #define OSK_SHADOW_MAX 84u                       /* prisms */
+#define OSK_SHADOW_GROUPS 4
 typedef struct OskShadowDraw {
     const f32 *verts; /* per prism its outline near the sun, then the same away from it: along axis[0..2] */
     f32 axis[3][3];
-    u32 n, inside;    /* prisms; the camera may be inside the last so many of them */
-    f32 tint[3];
+    u32 n;
+    /* One after the other: the bodies whose shadows are whole, then those that come or go. */
+    u32 groups;
+    struct {
+        u32 first, n, inside; /* prisms; the camera may be inside the last so many of them */
+        f32 tint[3];
+    } group[OSK_SHADOW_GROUPS];
 } OskShadowDraw;
 
 /* Half extent of the sun's shadow map in units (gfx_shadow.c); the shadows fade out OSK_SHADOW_MARGIN short of it.
