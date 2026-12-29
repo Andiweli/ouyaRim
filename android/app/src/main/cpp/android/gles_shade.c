@@ -42,7 +42,7 @@
 #define TURN_US 60000u
 
 typedef struct Caster { OskGpuMesh mesh; u32 sub, idle; f32 w[12]; } Caster;
-typedef struct Rays { s16 *z, *leaf; f32 ox, oy, z0, sx, sy, span; int w, h; } Rays; /* the plan; leaf: what is see-through in places; span: how much height a byte has */
+typedef struct Rays { s16 *z, *leaf; f32 ox, oy, z0, sx, sy, span; int w, h; } Rays; /* the plan; leaf: what is see-through in places, see one_more; span: how much height a byte has */
 
 static struct {
     int hidden;              /* the map is open */
@@ -116,8 +116,16 @@ f32 osk_gfx_sun_at(const f32 p[3]) {
     return 1.f - (f32)hit * (1.f / 9.f) * S.strength;
 }
 
-/* One triangle, corners in texels of the plan. */
-static void tri(const Rays *r, const f32 *a, const f32 *b, const f32 *c) {
+/* What is see-through in places (twigs with needles or leaves): its height in steps of 8, and in the three lowest bits how many lie
+ * over each other there. One lets much of the sun through, five next to nothing. */
+#define LAYERS 7
+static inline s16 one_more(s16 q, s16 h) {
+    const int n = q & LAYERS, top = h > q ? h : q;
+    return (s16)((top & ~LAYERS) | (n < LAYERS ? n + 1 : n));
+}
+
+/* One triangle, corners in texels of the plan. under: it is see-through in places, and this is the plan of what is not. */
+static void tri(const Rays *r, const f32 *a, const f32 *b, const f32 *c, const s16 *under) {
     f32 x0 = a[0], x1 = a[0], y0 = a[1], y1 = a[1];
     if (b[0] < x0) x0 = b[0]; else x1 = b[0];
     if (c[0] < x0) x0 = c[0]; else if (c[0] > x1) x1 = c[0];
@@ -136,7 +144,9 @@ static void tri(const Rays *r, const f32 *a, const f32 *b, const f32 *c) {
         if (x >= r->w || y >= r->h) return;
         s16 *q = r->z + y * r->w + x;
         const s16 z = (s16)((a[2] + b[2] + c[2]) * (1.f / 3.f));
-        if (z > *q) *q = z;
+        if (under) { /* (many small ones are beside each other rather than over each other) */
+            if (z > under[y * r->w + x] + (int)LIFT && ((*q & LAYERS) < 3 || z > *q)) *q = (*q & LAYERS) < 3 ? one_more(*q, z) : (s16)((z & ~LAYERS) | (*q & LAYERS));
+        } else if (z > *q) *q = z;
         return;
     }
     const f32 k = 1.f / area, px = (f32)i0 + .5f - a[0], py = (f32)j0 + .5f - a[1];
@@ -145,12 +155,15 @@ static void tri(const Rays *r, const f32 *a, const f32 *b, const f32 *c) {
     const f32 zx = ux * zb + vx * zc, zy = uy * zb + vy * zc;
     f32 u = px * ux + py * uy, v = px * vx + py * vy, z = a[2] + px * zx + py * zy;
     s16 *row = r->z + j0 * r->w;
-    for (int j = j0; j < j1; j++, u += uy, v += vy, z += zy, row += r->w) {
+    if (under) under += j0 * r->w;
+    for (int j = j0; j < j1; j++, u += uy, v += vy, z += zy, row += r->w, under = under ? under + r->w : NULL) {
         f32 u1 = u, v1 = v, z1 = z;
         for (int i = i0; i < i1; i++, u1 += ux, v1 += vx, z1 += zx) {
             if (u1 < 0.f || v1 < 0.f || u1 + v1 > 1.f) continue;
             const s16 h = (s16)z1;
-            if (h > row[i]) row[i] = h;
+            if (under) {
+                if (h > under[i] + (int)LIFT) row[i] = one_more(row[i], h);
+            } else if (h > row[i]) row[i] = h;
         }
     }
 }
@@ -203,8 +216,9 @@ static u32 part(const Rays *r, const Caster *c) {
         for (int k = 0; k < 3; k++) S.v[i][k] = M[k][0] * x + M[k][1] * y + M[k][2] * z + M[k][3];
     }
     Rays to = *r;
-    if (r->leaf && (d->at || (d->pflags & PF_AT)) && !d->solid) to.z = r->leaf;
-    for (u32 i = 0; i + 2 < count; i += 3) tri(&to, S.v[ix[i] - lo], S.v[ix[i + 1] - lo], S.v[ix[i + 2] - lo]);
+    const s16 *under = NULL;
+    if (r->leaf && (d->at || (d->pflags & PF_AT)) && !d->solid) to.z = r->leaf, under = r->z;
+    for (u32 i = 0; i + 2 < count; i += 3) tri(&to, S.v[ix[i] - lo], S.v[ix[i + 1] - lo], S.v[ix[i + 2] - lo], under);
     return count / 3u;
 }
 
@@ -264,8 +278,8 @@ static void land_row(u32 row) {
             a[j][i][0] = (wx - r->sx * h - r->ox) * k, a[j][i][1] = (wy + (f32)j * GRID - r->sy * h - r->oy) * k, a[j][i][2] = h;
         }
         if (i && there[i] && there[i - 1]) {
-            tri(r, a[0][i - 1], a[0][i], a[1][i]);
-            tri(r, a[0][i - 1], a[1][i], a[1][i - 1]);
+            tri(r, a[0][i - 1], a[0][i], a[1][i], NULL);
+            tri(r, a[0][i - 1], a[1][i], a[1][i - 1], NULL);
         }
     }
 }
@@ -391,16 +405,22 @@ static void rims(u8 *restrict o, const u8 *restrict a, int w, int h, int most) {
 static void next_map(void) {
     const Rays *r = &S.r, *b = &S.now;
     const int w = r->w, h = r->h, k = (int)(255.f * 65536.f / r->span);
-    /* Under leaves it is dark in part, here more and there less: they are as high above what is below them as makes it so. */
-    s16 much[16];
-    for (int i = 0; i < 16; i++) much[i] = (s16)(LIFT + SOFT * (.35f + .035f * (f32)i));
+    /* Under leaves it is dark in part, the darker the more there are over each other, and here more and there less: they are as high
+     * above what is below them as makes it so. In hilly country a byte is up to 25 units of height: where it falls between two of
+     * them the places differ by that much, so that together they are as dark as they should be. */
+    static const f32 dark[LAYERS + 1] = {0.f, .5f, .7f, .82f, .9f, .95f, 1.f, 1.f};
+    s16 much[LAYERS + 1][16];
+    const f32 byte = r->span * (1.f / 255.f), differ = fmaxf(byte, .3f * SOFT);
+    for (int n = 0; n <= LAYERS; n++)
+        for (int i = 0; i < 16; i++) much[n][i] = (s16)(LIFT + SOFT * dark[n] + .5f * byte + differ * (((f32)i + .5f) * (1.f / 16.f) - .5f));
+    const u32 ax = (u32)(s32)floorf(r->ox / STEP + .5f), ay = (u32)(s32)floorf(r->oy / STEP + .5f); /* the same place looks the same in the next plan */
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             const int i = y * w + x, z = r->z[i], l = r->leaf[i];
             int top = z;
             if (l > z) {
-                const u32 g = ((u32)(x >> 1) * 0x9E3779B1u ^ (u32)(y >> 1) * 0x85EBCA6Bu) * 0xC2B2AE35u;
-                const int m = z + much[g >> 28];
+                const u32 g = (((u32)x + ax) / 2u * 0x9E3779B1u ^ ((u32)y + ay) / 2u * 0x85EBCA6Bu) * 0xC2B2AE35u;
+                const int m = z + much[l & LAYERS][g >> 28];
                 top = l < m ? l : m;
             }
             S.next[i] = byte_of(top, k);
