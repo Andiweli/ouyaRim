@@ -5,7 +5,7 @@
 - New settings page "Performance" with switches for an FPS Counter, Far View, Character Shadows, Object Shadows, Clouds and Fog, and Particles. The switches for shadows and clouds moved there from Display.
 - The FPS Counter stands in the top right corner: green from 12 frames a second on, red below. Off by default.
 - New: houses, trees, rocks and windmills throw shadows, and the sails turn in theirs. Off by default; about 3 frames a second slower in Riverwood.
-- The shadows of trees show their needles and leaves and not just the trunk: the more twigs lie over each other, the darker.
+- The shadows of trees show their needles and leaves and not just the trunk: the more twigs lie over each other, the darker, on slopes in low sun, too.
 - Discovering a place shows its name, and the compass shows places near you. Undiscovered ones are black, discovered ones white.
 - Distant houses no longer have black plates at the ends of their roofs.
 - Character shadows have soft edges, are cheaper to draw, and stay while the character itself is outside the picture.

@@ -401,26 +401,37 @@ static void rims(u8 *restrict o, const u8 *restrict a, int w, int h, int most) {
         }
     }
 }
+/* The programs look 16 units off the surface (SHADE_AT), or it would throw shadows on itself. How much higher than the surface
+ * that is on the same ray of the sun: 16 on flat land, two or three times that where the sun only grazes a slope. q: a place in
+ * the plan; its neighbours say how the land lies there (the nearer one of two, for beside it there may be a trunk). */
+#define OFF 16.f
+static inline int off_surface(const Rays *r, const s16 *q) {
+    const int z = *q, a = z - q[-1], b = q[1] - z, c = z - q[-r->w], d = q[r->w] - z;
+    const f32 x = (f32)(abs(a) < abs(b) ? a : b) * (1.f / STEP), y = (f32)(abs(c) < abs(d) ? c : d) * (1.f / STEP), s = 1.f + r->sx * x + r->sy * y, l = x * x + y * y + s * s;
+    return (int)(OFF * (l < 16.f ? sqrtf(l) : 4.f));
+}
 /* The heights as bytes, and the plan that is shown in the place and in the numbers of this one. */
 static void next_map(void) {
     const Rays *r = &S.r, *b = &S.now;
     const int w = r->w, h = r->h, k = (int)(255.f * 65536.f / r->span);
     /* Under leaves it is dark in part, the darker the more there are over each other, and here more and there less: they are as high
      * above what is below them as makes it so. In hilly country a byte is up to 25 units of height: where it falls between two of
-     * them the places differ by that much, so that together they are as dark as they should be. */
-    static const f32 dark[LAYERS + 1] = {0.f, .5f, .7f, .82f, .9f, .95f, 1.f, 1.f};
+     * them the places differ by that much, so that together they are as dark as they should be. What a Tegra 3 reads from a texture
+     * is rounded down to 256ths, though a byte is a 255th: half a byte more, and a 256th of the height. */
+    static const f32 dark[LAYERS + 1] = {0.f, .3f, .42f, .52f, .6f, .66f, .7f, .72f};
     s16 much[LAYERS + 1][16];
     const f32 byte = r->span * (1.f / 255.f), differ = fmaxf(byte, .3f * SOFT);
     for (int n = 0; n <= LAYERS; n++)
-        for (int i = 0; i < 16; i++) much[n][i] = (s16)(LIFT + SOFT * dark[n] + .5f * byte + differ * (((f32)i + .5f) * (1.f / 16.f) - .5f));
+        for (int i = 0; i < 16; i++) much[n][i] = (s16)(LIFT + SOFT * dark[n] + byte + differ * (((f32)i + .5f) * (1.f / 16.f) - .5f));
     const u32 ax = (u32)(s32)floorf(r->ox / STEP + .5f), ay = (u32)(s32)floorf(r->oy / STEP + .5f); /* the same place looks the same in the next plan */
     for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
+        for (int x = 0, off = 0, of = -2; x < w; x++) {
             const int i = y * w + x, z = r->z[i], l = r->leaf[i];
             int top = z;
-            if (l > z) {
+            if (l > z && x && y && x < w - 1 && y < h - 1) {
                 const u32 g = (((u32)x + ax) / 2u * 0x9E3779B1u ^ ((u32)y + ay) / 2u * 0x85EBCA6Bu) * 0xC2B2AE35u;
-                const int m = z + much[l & LAYERS][g >> 28];
+                if (x - of > 1) off = off_surface(r, r->z + i), of = x; /* it will do for the one beside it, too */
+                const int m = z + much[l & LAYERS][g >> 28] + (z >> 8) + off;
                 top = l < m ? l : m;
             }
             S.next[i] = byte_of(top, k);
