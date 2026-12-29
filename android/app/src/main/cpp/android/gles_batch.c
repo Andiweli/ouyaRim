@@ -17,10 +17,12 @@
 #define NPART 8192u
 #define PROBE 12u
 #define NBATCH 512u
+#define RING 12           /* index buffers by turns: up to four a frame, and the chip is up to three frames behind */
 #define STEADY 4u         /* frames a part must stand still */
 #define UNSEEN 1200u      /* frames until its vertices may go */
 
 typedef struct BVert { f32 p[3]; s8 n[4]; u16 uv[2]; u8 c[4]; } BVert; /* 24 B; n[3]: share of the sun */
+typedef struct List { u16 *ix; u32 n, cap, first; f32 d0, d1; } List; /* what to draw now, and between which distances it is */
 typedef struct Batch {
     u32 used, key, hash, seen;
     GlSub d;                 /* the look, taken from its first part */
@@ -28,9 +30,7 @@ typedef struct Batch {
     GLuint vbo;
     BVert *v;
     u32 nv, dead, want;
-    u16 *ix;
-    u32 nix, cix, first;
-    f32 d0, d1;              /* distances of what is in the list */
+    List l[2];               /* [1]: what is too far away for the shadows of things; its program is much cheaper */
     u32 anim, tinted;        /* see-through: hash of the material's motion; the frame `tint` is from */
     u8 tint[4];
     f32 mb[OSK_M_COUNT][4];  /* and the material as it is now */
@@ -49,7 +49,7 @@ typedef struct Part {
 static Part s_part[NPART];
 static Batch s_b[NBATCH];
 static u32 s_nb, s_frame = STEADY + UNSEEN;
-static GLuint s_ibo[3];
+static GLuint s_ibo[RING];
 static int s_ring, s_off = -1;
 static u16 *s_all;
 static u32 s_call;
@@ -80,7 +80,7 @@ static void batch_free(Batch *b) {
     }
     s_bytes -= b->nv * (u32)sizeof(BVert);
     free(b->v);
-    free(b->ix);
+    free(b->l[0].ix), free(b->l[1].ix);
     memset(b, 0, sizeof *b);
 }
 static void compact(Batch *b) { /* the CPU side only; the upload follows */
@@ -224,6 +224,9 @@ void gl_batch_begin(void) { /* a new frame */
     }
 }
 
+static int shaded(u32 key) { /* do the shadows of things fall on such a batch (gl_batch_draw folds all but the glowing ones) */
+    return gl_shade_on() && gl_shade_on_it(key | (key & PF_GLOW ? 0u : PF_FOLD));
+}
 int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key, const OskMeshLodRange *runs, u32 nr, const f32 c[3], f32 r, f32 now) {
     if (s_off || !g->cpu || !it->world || d->index_count > PART_IDX_MAX) return 0;
     const u32 v[2] = {it->mesh, (u32)it->submesh | (u32)it->sun_shade << 16};
@@ -278,20 +281,21 @@ int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key
         }
     }
     const f32 dist = gl_clip_dist(c), e = r * 1.3f, near = dist > e ? dist - e : 0.f;
-    if (!b->nix || near < b->d0) b->d0 = near;
-    if (!b->nix || dist + e > b->d1) b->d1 = dist + e;
+    List *l = &b->l[near >= SHADE_FAR && shaded(key)];
+    if (!l->n || near < l->d0) l->d0 = near;
+    if (!l->n || dist + e > l->d1) l->d1 = dist + e;
     u32 n = 0;
     for (u32 i = 0; i < nr; i++) n += runs[i].index_count;
-    if (b->nix + n > b->cix) {
-        const u32 c = (b->nix + n) * 3 / 2 + 1024;
-        u16 *x = (u16 *)realloc(b->ix, c * 2);
+    if (l->n + n > l->cap) {
+        const u32 c = (l->n + n) * 3 / 2 + 1024;
+        u16 *x = (u16 *)realloc(l->ix, c * 2);
         if (!x) return 0;
-        b->ix = x, b->cix = c;
+        l->ix = x, l->cap = c;
     }
     const u16 *ix = (const u16 *)(g->cpu + g->cpu_ib);
     for (u32 i = 0; i < nr; i++) {
-        osk_merge_rebase_u16(b->ix + b->nix, ix + runs[i].index_first, runs[i].index_count, (u16)p->base);
-        b->nix += runs[i].index_count;
+        osk_merge_rebase_u16(l->ix + l->n, ix + runs[i].index_first, runs[i].index_count, (u16)p->base);
+        l->n += runs[i].index_count;
     }
     b->seen = s_frame;
     return 1;
@@ -299,7 +303,10 @@ int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key
 
 void gl_batch_flush(void) {
     u32 n = 0;
-    for (u32 i = 0; i < s_nb; i++) s_b[i].first = n, n += s_b[i].nix;
+    for (u32 i = 0; i < s_nb * 2; i++) {
+        List *l = &s_b[i / 2].l[i & 1];
+        l->first = n, n += l->n;
+    }
     if (!n) return;
 #ifdef OSK_PROF
     extern void gl_prof(int);
@@ -310,20 +317,36 @@ void gl_batch_flush(void) {
         if (!x) return;
         s_all = x, s_call = n + n / 2;
     }
-    for (u32 i = 0; i < s_nb; i++) if (s_b[i].nix) memcpy(s_all + s_b[i].first, s_b[i].ix, s_b[i].nix * 2);
-    if (!s_ibo[0]) glGenBuffers(3, s_ibo);
-    s_ring = (s_ring + 1) % 3;
+    for (u32 i = 0; i < s_nb * 2; i++) {
+        const List *l = &s_b[i / 2].l[i & 1];
+        if (l->n) memcpy(s_all + l->first, l->ix, l->n * 2);
+    }
+    if (!s_ibo[0]) glGenBuffers(RING, s_ibo);
+    s_ring = (s_ring + 1) % RING;
     gl_ibo(s_ibo[s_ring]);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(n * 2), s_all, GL_STREAM_DRAW);
 #ifdef OSK_PROF
     gl_prof(7);
 #endif
-    for (u32 i = 0; i < s_nb; i++) {
-        Batch *b = &s_b[i];
-        if (!b->nix) continue;
-        if (gl_veil_kind(&b->d, b->key)) gl_batch_draw_veil(&b->d, b->key, (const f32(*)[4])b->mb, b->org, b->vbo, b->first, b->nix);
-        else gl_batch_draw(&b->d, b->key, b->org, b->vbo, b->first, b->nix, b->d0, b->d1);
-        b->nix = 0;
+    /* those of one program after another: a change of it costs a Tegra 3 more than a draw. (Cloud banks stay as they came.) */
+    static struct { u32 key; u16 at; } order[NBATCH * 2];
+    u32 used = 0;
+    for (u32 i = 0; i < s_nb * 2; i++) {
+        const Batch *b = &s_b[i / 2];
+        const List *l = &b->l[i & 1];
+        if (!l->n) continue;
+        const int veil = gl_veil_kind(&b->d, b->key);
+        const u32 key = veil ? 0u : b->key | (l->d0 < SHADE_FAR && shaded(b->key) ? PF_SHADE : 0u);
+        u32 j = used++;
+        for (; j && order[j - 1].key > key; j--) order[j] = order[j - 1];
+        order[j].key = key, order[j].at = (u16)i;
+    }
+    for (u32 q = 0; q < used; q++) {
+        Batch *b = &s_b[order[q].at / 2];
+        List *l = &b->l[order[q].at & 1];
+        if (gl_veil_kind(&b->d, b->key)) gl_batch_draw_veil(&b->d, b->key, (const f32(*)[4])b->mb, b->org, b->vbo, l->first, l->n);
+        else gl_batch_draw(&b->d, b->key, b->org, b->vbo, l->first, l->n, l->d0, l->d1, (order[q].key & PF_SHADE) != 0);
+        l->n = 0;
 #ifdef OSK_PROF
         gl_prof(8);
 #endif

@@ -1,5 +1,13 @@
 # ouyaRim changelog
 
+## 1.3.0b
+
+- Faster outdoors, with the same picture. Measured with Object Shadows on: the slope above the river near Riverwood 24 to 26 instead of 14 frames a second, Riverwood 29 instead of 25, the farms outside Whiterun 14 to 16 instead of 11 to 12.
+- Distant foam, spray and other see-through effects are drawn sorted by program, so the graphics chip changes its state half as often. This was the biggest brake near rivers and waterfalls.
+- Houses and rocks are drawn before the land they hide.
+- Object Shadows are worked out by a processor core of their own: after travelling they are there within half a second instead of several seconds later. Distant things no longer pay for them.
+- Textures that arrive while you play are loaded a few at a time instead of one in every picture, which slows the game down less after entering a new area.
+
 ## 1.3.0a
 
 - New settings page "Performance" with switches for an FPS Counter, Far View, Character Shadows, Object Shadows, Clouds and Fog, and Particles. The switches for shadows and clouds moved there from Display.

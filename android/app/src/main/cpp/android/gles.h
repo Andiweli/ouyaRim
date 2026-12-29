@@ -178,7 +178,7 @@ static inline int gl_veil_kind(const GlSub *d, u32 key) {
     return key == (K_EFFECT | PF_FALLOFF | PF_VEIL) && d->blend && d->bsrc == 6 && d->bdst == 7 && !d->no_test && !d->decal && !d->soft;
 }
 void gl_batch_draw_veil(const GlSub *d, u32 key, const f32 (*mb)[4], const f32 org[3], GLuint vbo, u32 first, u32 count);
-void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1);
+void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1, int shade);
 f32 gl_clip_dist(const f32 c[3]); /* gles_draw.c */
 void gl_batch_info(u32 *batches, u32 *parts, u32 *kb);
 void gl_fx_weather(const OskGfxWeather *w); /* gles_fx.c */
@@ -212,6 +212,7 @@ void gl_submit_time(u32 us);
 const f32 *gl_land(int gx, int gy); /* a cell's 33 x 33 heights, or NULL */
 void gl_shade_frame(const OskFrameView *v, const OskDrawList *list); /* gles_shade.c */
 int gl_shade_on(void);
+void gl_shade_hold(int on);
 void gl_shade_bind(GlProg *p, const f32 M[12]);
 #define SHADE_FAR 3400.f /* how far away they end; what begins farther off does without */
 /* what has a program for it: not leaves (they would only get darker), bodies (osk_gfx_sun_at) or distant mountains */

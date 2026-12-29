@@ -18787,6 +18787,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_idle();
         OSK_ZONE_END();
         OSK_ZONE_BEGIN("stream");
+#ifdef OSK_ANDROID /* a new texture holds up a Tegra 3 far longer than its copy takes, but several at once not much longer than one: so some of them in every fourth picture */
+        static u32 turn;
+        if (DR.phase == OSK_APP_TRANSITION_NONE) { if (++turn % 4u == 0) osk_stream_pump(12000u); }
+        else
+#endif
         osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 250u : 4000u);
         OSK_ZONE_END();
         OSK_ZONE_BEGIN("residency");

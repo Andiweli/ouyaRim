@@ -1,7 +1,7 @@
 /* The shadows of houses, trees and rocks (the switch "Object Shadows").
  *
  * A shadow map, but not one the graphics chip draws: a second picture of the whole scene costs the processor more than it has.
- * It draws the things' triangles by itself instead, a few thousand a frame, into a plan of the country as the sun sees it: each
+ * It draws the things' triangles by itself instead, in a thread of its own, into a plan of the country as the sun sees it: each
  * texel is one ray of the sun, numbered by where it meets the level z0, with the height of the highest thing on it, the land
  * among them. The programs of the land and of what stands on it look their places up there (gles_core.c, PF_SHADE), so there is
  * not one draw more.
@@ -12,8 +12,10 @@
  * so that no shadow jumps. The sails of a windmill and a mill's wheel are drawn into it again and again. */
 #include "gles.h"
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include "core/log.h"
 #include "gfx/gfx.h"
@@ -42,11 +44,12 @@
 #define TURN_US 60000u
 
 typedef struct Caster { OskGpuMesh mesh; u32 sub, idle; f32 w[12]; } Caster;
+typedef struct Corners { f32 (*v)[3]; u32 cap; } Corners; /* of one part */
 typedef struct Rays { s16 *z, *leaf; f32 ox, oy, z0, sx, sy, span; int w, h; } Rays; /* the plan; leaf: what is see-through in places, see one_more; span: how much height a byte has */
 
 static struct {
     int hidden;              /* the map is open */
-    int on, state, shown;    /* state: 0 idle, 1 wants the casters, 2 draws them, 3 is done with them, 4 turns the plan before into it */
+    int on, state, shown;    /* state: 0 idle, 1 wants the casters, 2 the thread draws them, 4 turns the plan before into it */
     Rays r, now;             /* the one that is drawn, the one that is shown (no z) */
     u8 *next, *old, *map;    /* a byte a texel: drawn, the one before in its place, what is shown (without what turns) */
     int step;                /* of the change */
@@ -57,9 +60,8 @@ static struct {
     f32 ox, oy, cx, cy, last_ox, last_oy, sun[3], map_sun[3], sx0, sy0, strength, next_strength, fade;
     u64 t_last, t_done, t_begin, t_step;
     u32 rest;                /* how long until the next plan */
-    u32 tris, spent, slices, worst, hash, next_hash;
-    f32 (*v)[3];             /* the corners of one part */
-    u32 vcap;
+    u32 tris, spent, hash, next_hash;
+    Corners v;
     f32 q[4][4], qp[4];      /* a place as seen from the eye -> its ray, as a share of the plan, and its height; how dark, from where to where */
     struct {
         Caster c[TURNING], next[TURNING];
@@ -72,6 +74,12 @@ static struct {
         u32 us, times;
     } T;
 } S;
+static struct { /* the thread; the picture's one only looks whether it is done */
+    pthread_mutex_t lock, mesh; /* mesh: while it reads any */
+    pthread_cond_t wake;
+    int there, go, busy, done, wanted;
+    Corners v;
+} W = {.lock = PTHREAD_MUTEX_INITIALIZER, .mesh = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
 
 static u64 now_us(void) {
     struct timespec t;
@@ -169,7 +177,7 @@ static void tri(const Rays *r, const f32 *a, const f32 *b, const f32 *c, const s
 }
 
 /* The triangles of one part of a thing; returns how many. */
-static u32 part(const Rays *r, const Caster *c) {
+static u32 part(const Rays *r, const Caster *c, Corners *to_v) {
     const GlMesh *g = gl_mesh_get(c->mesh);
     const f32 k1 = 1.f / STEP;
     if (!g || !g->cpu || g->terrain || c->sub >= g->sub_count) return 0;
@@ -202,23 +210,24 @@ static u32 part(const Rays *r, const Caster *c) {
         if (ix[i] > hi) hi = ix[i];
     }
     if (hi < lo) return 0;
-    if (hi - lo + 1u > S.vcap) {
+    if (hi - lo + 1u > to_v->cap) {
         const u32 cap = hi - lo + 1025u;
-        void *t = realloc(S.v, cap * sizeof *S.v);
+        void *t = realloc(to_v->v, cap * sizeof *to_v->v);
         if (!t) return 0;
-        S.v = (f32(*)[3])t, S.vcap = cap;
+        to_v->v = (f32(*)[3])t, to_v->cap = cap;
     }
+    f32(*const at)[3] = to_v->v;
     const u32 st = osk_vertex_stride(g->layout);
     const u8 *s = g->cpu + d->vertex_off + lo * st;
     for (u32 i = 0; i <= hi - lo; i++, s += st) {
         const s16 *q = (const s16 *)(const void *)s;
         const f32 x = q[0], y = q[1], z = q[2];
-        for (int k = 0; k < 3; k++) S.v[i][k] = M[k][0] * x + M[k][1] * y + M[k][2] * z + M[k][3];
+        for (int k = 0; k < 3; k++) at[i][k] = M[k][0] * x + M[k][1] * y + M[k][2] * z + M[k][3];
     }
     Rays to = *r;
     const s16 *under = NULL;
     if (r->leaf && (d->at || (d->pflags & PF_AT)) && !d->solid) to.z = r->leaf, under = r->z;
-    for (u32 i = 0; i + 2 < count; i += 3) tri(&to, S.v[ix[i] - lo], S.v[ix[i + 1] - lo], S.v[ix[i + 2] - lo], under);
+    for (u32 i = 0; i + 2 < count; i += 3) tri(&to, at[ix[i] - lo], at[ix[i + 1] - lo], at[ix[i + 2] - lo], under);
     return count / 3u;
 }
 
@@ -253,7 +262,6 @@ static int begin(const OskFrameView *v) {
     r->w = ((int)((x1 - r->ox) / STEP) + 5) & ~3, r->h = (int)((y1 - r->oy) / STEP) + 2;
     if (r->w > QN) r->w = QN;
     if (r->h > QN) r->h = QN;
-    for (int i = 0, n = r->w * r->h; i < n; i++) r->z[i] = r->leaf[i] = EMPTY;
     return 1;
 }
 /* One row of the land's squares; it is in the plan as well, so that a place is compared with what is there without any thing. */
@@ -366,7 +374,7 @@ static void show(const OskFrameView *v, u64 t0, int all) {
         if (c->w[3] != W[3] || c->w[7] != W[7] || c->w[11] != W[11]) continue;
         Caster m = *c;
         osk_idle_world(m.w, c->w, (u8)c->idle, time);
-        part(&t, &m);
+        part(&t, &m, &S.v);
     }
     const int k = (int)(255.f * 65536.f / p->span);
     for (int j = 0; j < t.h; j++)
@@ -462,6 +470,66 @@ static void mix(int t) { /* t of CHANGE steps from the old one to the next */
     for (int i = 0, n = S.r.w * S.r.h; i < n; i++) S.map[i] = (u8)((a[i] * (256 - m) + b[i] * m) >> 8);
 }
 
+/* Before a mesh goes, or new land comes: the thread may be reading there. It asks between two things whether anybody waits. */
+void gl_shade_hold(int on) {
+    if (!on) { pthread_mutex_unlock(&W.mesh); return; }
+    __atomic_add_fetch(&W.wanted, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&W.mesh);
+    __atomic_sub_fetch(&W.wanted, 1, __ATOMIC_SEQ_CST);
+}
+static int drawing(void) { return __atomic_load_n(&S.state, __ATOMIC_ACQUIRE) == 2; }
+static void draw_plan(void) {
+    const Rays *r = &S.r;
+    const u64 t0 = now_us();
+    for (int i = 0, n = r->w * r->h; i < n; i++) r->z[i] = r->leaf[i] = EMPTY;
+    pthread_mutex_lock(&W.mesh);
+    for (; S.at < LAND_ROWS + S.n && drawing(); S.at++) {
+        if (S.at < LAND_ROWS) land_row(S.at);
+        else S.tris += part(r, &S.c[S.at - LAND_ROWS], &W.v);
+        if (!__atomic_load_n(&W.wanted, __ATOMIC_SEQ_CST)) continue;
+        pthread_mutex_unlock(&W.mesh);
+        while (__atomic_load_n(&W.wanted, __ATOMIC_SEQ_CST)) nanosleep(&(struct timespec){0, 100000}, NULL);
+        pthread_mutex_lock(&W.mesh);
+    }
+    pthread_mutex_unlock(&W.mesh);
+    if (!drawing()) return;
+    next_map();
+    S.spent = (u32)(now_us() - t0);
+    W.done = 1;
+}
+static void *shade_main(void *a) {
+    (void)a;
+    setpriority(PRIO_PROCESS, 0, 5); /* (this thread) after the game, the picture and the sound */
+    for (;;) {
+        pthread_mutex_lock(&W.lock);
+        while (!W.go) pthread_cond_wait(&W.wake, &W.lock);
+        W.go = 0;
+        pthread_mutex_unlock(&W.lock);
+        draw_plan();
+        __atomic_store_n(&W.busy, 0, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static void draw_plan_there(void) {
+    if (!W.there) {
+        pthread_t th;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, 256u << 10);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        W.there = pthread_create(&th, &at, shade_main, NULL) == 0 ? 1 : -1;
+        pthread_attr_destroy(&at);
+        if (W.there < 0) OSK_LOGW("gles: no thread for the shadows of things");
+    }
+    W.done = 0;
+    if (W.there < 0) { draw_plan(); return; }
+    __atomic_store_n(&W.busy, 1, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&W.lock);
+    W.go = 1;
+    pthread_cond_signal(&W.wake);
+    pthread_mutex_unlock(&W.lock);
+}
+
 /* Called with every picture of the game, before anything is drawn. */
 void gl_shade_frame(const OskFrameView *v, const OskDrawList *list) {
     if (!S.on) return;
@@ -477,7 +545,7 @@ void gl_shade_frame(const OskFrameView *v, const OskDrawList *list) {
     const f32 mx = v->cam_pos[0], my = v->cam_pos[1];
     f32 far = S.shown ? fmaxf(fabsf(mx - (S.last_ox + .5f * SPAN)), fabsf(my - (S.last_oy + .5f * SPAN))) : 1e9f;
     if (far > GONE) S.shown = 0, far = 1e9f; /* another place */
-    if ((S.state == 2 || S.state == 3) && (fabsf(mx - S.cx) > FAR_OFF || fabsf(my - S.cy) > FAR_OFF)) S.state = 0;
+    if (S.state == 2 && (fabsf(mx - S.cx) > FAR_OFF || fabsf(my - S.cy) > FAR_OFF)) S.state = 0;
     if (S.state == 4) { /* (of what turns there may be another list) */
         if (!S.step || t0 - S.t_step >= CHANGE_US) {
             S.step = S.shown ? S.step + 1 : CHANGE;
@@ -498,9 +566,7 @@ void gl_shade_frame(const OskFrameView *v, const OskDrawList *list) {
         S.fade = fminf(S.fade + dt, 1.f);
         from_eye(v);
     }
-    /* more time a frame for who runs away from the plan, or the next one is not there before this one ends */
-    const u64 until = t0 + (S.shown ? 2000u + (u32)(4000.f * fminf(fmaxf((far - 900.f) * (1.f / 900.f), 0.f), 1.f)) : 6000u);
-    if (S.state == 4) return;
+    if (S.state == 4 || __atomic_load_n(&W.busy, __ATOMIC_ACQUIRE)) return; /* (also busy with one that is of no use any more) */
     if (S.state == 0) {
         if (!S.shown || far > 700.f || t0 - S.t_done > S.rest) {
             /* the middle on a corner of the land, a little ahead of who walks */
@@ -508,7 +574,7 @@ void gl_shade_frame(const OskFrameView *v, const OskDrawList *list) {
             S.ox = S.last_ox, S.oy = S.last_oy;
             if (far > 700.f) S.ox = floorf((mx + fx * k - .5f * SPAN) / GRID) * GRID, S.oy = floorf((my + fy * k - .5f * SPAN) / GRID) * GRID;
             S.cx = S.ox + .5f * SPAN, S.cy = S.oy + .5f * SPAN;
-            S.state = 1, S.t_begin = t0, S.spent = S.slices = S.worst = 0;
+            S.state = 1, S.t_begin = t0;
         }
         return;
     }
@@ -538,33 +604,17 @@ void gl_shade_frame(const OskFrameView *v, const OskDrawList *list) {
         S.next_hash = hash;
         S.at = S.tris = 0;
         S.state = begin(v) ? 2 : 0;
-    } else if (S.state == 2) {
-        u32 n = 0;
-        while (S.at < LAND_ROWS + S.n) {
-            if (S.at < LAND_ROWS) land_row(S.at), n += 300u;
-            else n += 60u + part(&S.r, &S.c[S.at - LAND_ROWS]);
-            S.at++;
-            if (n > 600u) {
-                S.tris += n, n = 0;
-                if (now_us() >= until) break;
-            }
-        }
-        S.tris += n;
-        if (S.at >= LAND_ROWS + S.n) S.state = 3;
-    } else {
-        next_map();
+        if (S.state == 2) draw_plan_there();
+    } else if (!W.done) S.state = 0;
+    else {
         S.last_ox = S.ox, S.last_oy = S.oy, S.hash = S.next_hash;
         memcpy(S.map_sun, S.sun, sizeof S.sun);
         S.sx0 = S.shown ? S.now.sx : S.r.sx, S.sy0 = S.shown ? S.now.sy : S.r.sy;
         S.state = 4, S.step = 0;
-    }
-    const u32 us = (u32)(now_us() - t0);
-    S.spent += us, S.slices++, S.worst = us > S.worst ? us : S.worst;
-    if (S.state == 4) {
         static u32 said;
         if (said++ < 6u || !(said & 31u))
-            OSK_LOGI("gles: shadows of %u things, %u triangles, plan %dx%d of %.0f: %u us in %u frames (at most %u), %u ms", (unsigned)S.n, (unsigned)S.tris, S.r.w, S.r.h, (double)S.r.span,
-                     (unsigned)S.spent, (unsigned)S.slices, (unsigned)S.worst, (unsigned)((t0 - S.t_begin) / 1000u));
+            OSK_LOGI("gles: shadows of %u things, %u triangles, plan %dx%d of %.0f: %u us in the thread, there after %u ms", (unsigned)S.n, (unsigned)S.tris, S.r.w, S.r.h, (double)S.r.span,
+                     (unsigned)S.spent, (unsigned)((t0 - S.t_begin) / 1000u));
     }
 }
 

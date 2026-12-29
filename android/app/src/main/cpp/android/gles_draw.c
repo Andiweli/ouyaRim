@@ -602,7 +602,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
             const int face = (key & PF_FACE) != 0;
             level = h > 200.f || (face && h > 45.f) ? 0u : osk_meshlod_select(g->lod_err, g->levels, k, px, ~0u);
             if (h >= 110.f && level > 1u) level = 1u;
-        } else level = osk_meshlod_select_cached(&s_lodc, it->world, it->mesh, g->lod_err, g->levels, k, it->lod ? LODBLK_PX : 3.f);
+        } else level = osk_meshlod_select_cached(&s_lodc, it->world, it->mesh, g->lod_err, g->levels, k, it->lod ? LODBLK_PX : 5.f);
         if (level) {
             first = d->lod_first[level - 1], count = d->lod_count[level - 1];
             g_gl.ex.mesh_lod_draws[level > 1]++;
@@ -1045,7 +1045,7 @@ static void batch_pointers(const GlProg *p, GLuint vbo) {
     if (p->attribs >> A_UV & 1) glVertexAttribPointer(A_UV, 2, GL_HALF_FLOAT_OES, GL_FALSE, 24, (void *)16);
     if (p->attribs >> A_COL & 1) glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, 24, (void *)20);
 }
-void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1) {
+void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1, int shade) {
     const f32 M[12] = {1, 0, 0, org[0] - V->cam_pos[0], 0, 1, 0, org[1] - V->cam_pos[1], 0, 0, 1, org[2] - V->cam_pos[2]};
     f32 mb[OSK_M_COUNT][4];
     memcpy(mb, d->mat, sizeof mb);
@@ -1053,7 +1053,6 @@ void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 fi
     if (key & PF_SNOWPX) map_snow(mb);
     const int fold = !(key & (PF_GLOW));
     key |= PF_BATCH | (fold ? PF_FOLD : 0);
-    const int shade = gl_shade_on() && d0 < SHADE_FAR && gl_shade_on_it(key);
     if (shade) key |= PF_SHADE;
     GlProg *p = gl_prog(key);
     gl_use(p);
@@ -1169,6 +1168,18 @@ static void draw_laid(const OskFrameView *view, const OskDrawList *list, const s
     gl_fx_decals(view);
     draw_membranes(list, 0, -1);
 }
+/* What is see-through goes back to front, and a river's foam, spray and water then changed the program for nearly every
+ * piece: 120 small draws took half the frame on a Tegra 3, which pays for each change. Beyond FX_NEAR nobody sees which of two
+ * thin layers lies on top: those go by program and texture, always in the same order (so nothing flickers), then the rest as before. */
+#define FX_NEAR 3000.f
+static u64 fx_key(const GlSub *d, const OskDrawItem *it, u32 near_depth) {
+    const u64 pass = (u64)OSK_PASS_TRANSLUCENT << 60;
+    const u32 depth = (u32)it->sort_key & 0xFFFFFFu; /* the larger the closer */
+    if (depth >= near_depth) return pass | 1ull << 59 | depth;
+    if (d->kind != K_EFFECT || it->lod || (it->dither_fade & OSK_FADE_VEIL)) return pass | 1ull << 58 | depth;
+    const u32 pal = gl_tex_get(d->env) ? (d->mflags & OSK_MAT_PALETTE_COLOR ? 1u : 0u) | (d->mflags & OSK_MAT_PALETTE_ALPHA ? 2u : 0u) : 0u;
+    return pass | (u64)(d->pflags >> 4 & 0xFFFFFFu) << 34 | (u64)pal << 32 | (u64)(BL(d->bsrc, d->bdst) & 0xFFu) << 24 | (u64)(d->tex & 0x3FFFFFu) << 2 | (d->two_sided ? 1u : 0u);
+}
 static void submit(const OskFrameView *view, OskDrawList *list) {
     static Key *k;
     static u32 cap;
@@ -1200,7 +1211,11 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         k = (Key *)malloc(cap * sizeof *k);
         if (!k) { cap = 0; return; }
     }
-    u32 n = 0;
+    u32 n = 0, fx_near = 0; /* in the terms of the engine's sort keys */
+    if (!view->local_map && !view->world_map && view->z_far > view->z_near) {
+        const f32 t = (FX_NEAR - view->z_near) / (view->z_far - view->z_near);
+        if (t > 0.f && t < 1.f) fx_near = 0xFFFFFFu - (u32)(t * 16777215.f);
+    }
     const int fp = s_fp_list == list && s_fp_count;
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
@@ -1212,7 +1227,8 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         if ((!d->index_count && g->synth != OSK_SYNTH_RIBBON) || dbg_skip(d, it)) continue;
         u64 key;
         const u32 pass = d->solid && it->pass == OSK_PASS_ALPHA_TEST ? OSK_PASS_OPAQUE : it->pass;
-        if (pass >= OSK_PASS_WATER) key = (u64)pass << 60 | (it->sort_key & 0x0FFFFFFFFFFFFFFFull);
+        if (pass == OSK_PASS_TRANSLUCENT && fx_near) key = fx_key(d, it, fx_near);
+        else if (pass >= OSK_PASS_WATER) key = (u64)pass << 60 | (it->sort_key & 0x0FFFFFFFFFFFFFFFull);
         else { /* front to back in bands that double, then by program and texture */
             const f32 *W = it->world, *s = d->sphere[3] > 0.f ? d->sphere : g->sphere;
             f32 q[3];
@@ -1250,7 +1266,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         glStencilFunc(GL_ALWAYS, 0, 0xff);
     }
-    int sky_done = !sky, batched = 0, fp_done = !fp, decals_done = 0, veils = 0;
+    int sky_done = !sky, batched = 0, land = 0, fp_done = !fp, decals_done = 0, veils = 0;
     if (fp) { /* the hands first: they hide what is behind them; their own slice of the depth range */
         f32 keep[4];
         fp_near(keep, 1);
@@ -1267,6 +1283,10 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
     for (u32 i = 0; i < n; i++) {
         /* what is laid on surfaces needs them drawn: the first of it in each pass, and the end of the solid passes */
         const u32 late = k[i].k >> 60 >= OSK_PASS_SKY ? 99u : k[i].k >> 59 & 1 ? 1u + (u32)(k[i].k >> 60) : 0u;
+        if (!land && k[i].k >> 60 >= OSK_PASS_TERRAIN) { /* houses and rocks before the land: they hide much of it, and its pixels cost the most */
+            land = 1;
+            gl_batch_flush();
+        }
         if (late && late != (u32)batched) gl_batch_flush(), batched = (int)late;
         if (s_stencil && k[i].k >> 60 >= OSK_PASS_SKY) draw_shadows(list->shadow);
         if (!decals_done && k[i].k >> 60 >= OSK_PASS_SKY) { draw_laid(view, list, k, n); decals_done = 1; }

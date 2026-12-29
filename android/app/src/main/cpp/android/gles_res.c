@@ -471,11 +471,13 @@ static void mesh_kill(GlMesh *g) {
         glDeleteBuffers(1, &g->ibo);
     }
     g_gl.mesh_bytes -= g->bytes;
+    gl_shade_hold(1);
     free(g->subs); free(g->mats); free(g->cells); free(g->anim); free(g->runs); free(g->cpu);
     g->cpu = NULL;
     g->runs = NULL;
     g->subs = NULL, g->mats = NULL, g->cells = NULL, g->anim = NULL;
     g->used = 0;
+    gl_shade_hold(0);
 }
 
 /* Simpler index lists for figures: they come without detail levels, and a crowd of 20 is 150000 triangles. Vertices closer
@@ -736,7 +738,9 @@ static OskGpuMesh terrain_create(void *user, void *cookie, const OskGpuTexture l
             const int x = (int)((v[0] * g->pos_scale[0] + g->pos_bias[0] - x0) / 128.f + .5f), y = (int)((v[1] * g->pos_scale[1] + g->pos_bias[1] - y0) / 128.f + .5f);
             if (x >= 0 && y >= 0 && x < 33 && y < 33) land[y * 33 + x] = v[2] * g->pos_scale[2] + g->pos_bias[2];
         }
+    gl_shade_hold(1);
     g->cpu = (u8 *)land, g->bmin[0] = x0, g->bmin[1] = y0;
+    gl_shade_hold(0);
     terrain_tex(g, layer_tex);
     mesh_buffers(g, p, c->size, p + h->index_offset, h->index_count * 2);
     pend_free(user, cookie);
