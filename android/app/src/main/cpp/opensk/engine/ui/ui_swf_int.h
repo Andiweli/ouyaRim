@@ -80,6 +80,8 @@ int ui_swf_numbers(SwfVal array, double *out, int cap);
 /* ui_swf_journal.c: save lists (the title screen has one too) */
 u32 ui_swf_save_list(SwfVal list, int *slots);
 void ui_swf_save_info(SwfVal entry, int slot);
+void ui_swf_save_picture(int slot); /* its picture goes into the frame beside the list; none: the frame stays empty */
+int ui_swf_save_shown(void);        /* the image of that, 0 = none */
 /* ui_swf_map.c */
 const f32 *ui_map_quest_at(const OskQuestTarget *t, u32 *door); /* on the world map, NULL = it is not */
 void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */

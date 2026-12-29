@@ -19292,6 +19292,8 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
 #define SAVE_LAP(i) do { const u64 tn = osk_time_us(); us[i] = (u32)(tn - tp); tp = tn; } while (0)
     OskSaveWriter w;
     osk_save_writer_init(&w, buf, cap);
+    if (meta_in && meta_in->picture) /* first: a save list finds it without walking the whole file */
+        osk_save_put_thumb(&w, meta_in->picture_w, meta_in->picture_h, OSK_SAVE_THUMB_FMT_RGB565, meta_in->picture);
     /* mid-door: save the destination (the switch has not happened yet) or the arrival */
     int to_dest = DR.phase == OSK_APP_TRANSITION_FADE_OUT;
     SavePlayer p;

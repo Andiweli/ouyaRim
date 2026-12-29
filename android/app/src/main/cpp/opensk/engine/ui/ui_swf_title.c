@@ -53,6 +53,7 @@ static void title_request(const char *n, SwfVal id, int argc, const SwfVal *argv
     } else if (!strcmp(n, "PrepSaveGameScreenshot") && argc > 1) {
         const int s = row_slot(argv);
         if (s >= 0) ui_swf_save_info(argv[1], s);
+        ui_swf_save_picture(s);
         swf_delegate(W.p, "ScreenshotReady", 0, NULL);
     } else if (!strcmp(n, "IsOKtoLoad")) {
         swf_delegate(W.p, "ConfirmOKToLoad", 0, NULL);

@@ -198,6 +198,7 @@ void gl_fill(const f32 rgba[4]);
 
 /* gles_rt.c: runs fn(arg) on the thread that owns the context and waits */
 void gl_call(void (*fn)(void *), void *arg);
+void gl_save_picture(int begins); /* gles_ui.c: the end of a frame, before anything lies over the world, and the beginning of the next */
 int gl_later_destroy(u32 handle, int tex);
 int gl_rt_recorded(void);
 

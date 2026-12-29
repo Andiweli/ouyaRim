@@ -716,6 +716,7 @@ static void begin_frame(void *a) {
     memset(&g_gl.st, 0, sizeof g_gl.st);
     g_gl.st.gpu_frame_ms = -1.f;
     s_t_begin = now_us();
+    gl_save_picture(1);
     gl_depth(1, 1);
     glClearColor(g_gl.clear[0], g_gl.clear[1], g_gl.clear[2], 1.f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -738,6 +739,7 @@ void osk_gfx_black(void) {
 
 static void end_frame(void *a) {
     (void)a;
+    gl_save_picture(0);
     gl_fx_blood();
     if (s_over[3] > .002f) gl_fill(s_over);
     if (s_fade > .002f) {

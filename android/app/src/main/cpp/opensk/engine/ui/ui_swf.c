@@ -416,6 +416,7 @@ static void emit(void *user, const SwfQuad *q) {
         if (s_picture > 0) L.host.poly(s_picture, q);
         return;
     }
+    if (q->img == SWF_SAVE_PICTURE) { if (ui_swf_save_shown() > 0) L.host.poly(ui_swf_save_shown(), q); return; }
     if (q->img == SWF_BUTTONS) { if (ui_swf_buttons()) L.host.poly(ui_swf_buttons(), q); return; }
     L.host.poly(ui_swf_quad_image(q, M.img, M.nimg), q);
 }

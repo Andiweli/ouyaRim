@@ -16,6 +16,14 @@ extern "C" {
  * place (up to 32 MB; the caller's own is left alone). extra: more chunks (the map). */
 void osk_app_saves_init(u8 *img, u32 cap, OskAppSaveExtraFn extra, void *user);
 
+/* ouyaRim: the picture of a save. want: keep the world of the next frame, without fade and HUD; take: the newest kept, RGB565,
+ * NULL = none that shows this moment. Without them saves have no picture. */
+typedef struct OskAppSavesPicture {
+    void (*want)(void);
+    const void *(*take)(u16 *w, u16 *h);
+} OskAppSavesPicture;
+void osk_app_saves_picture(const OskAppSavesPicture *p);
+
 typedef struct OskAppSavesFrame {
     const OskUiContext *ctx;
     f32 real_s;       /* since the last frame, loading screens and all: Skyrim's autosave clock never stops */

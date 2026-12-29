@@ -350,6 +350,12 @@ void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, fl
 void osk_gfx_backdrop_arm(int on);
 int osk_gfx_backdrop_grab(f32 z_near, f32 z_far);
 void osk_gfx_backdrop_draw(int soft);
+/* ouyaRim: a small picture of the world for a save, RGB565 from the top left. want: of the next frame, before fade and HUD.
+ * Returns the newest, *age = frames since; NULL = none yet. */
+#define OSK_SAVE_PICTURE_W 256
+#define OSK_SAVE_PICTURE_H 144
+void osk_gfx_save_picture_want(void);
+const u16 *osk_gfx_save_picture(u32 *age);
 /* The local map: the next frame first draws `list` seen through `view` into a picture; returns its UI image (0 = no
  * memory). It shows grey with outlines, where `fog` (OSK_LOCAL_MAP_FOG_W x H) lets it. _under: the same for a plain picture. */
 int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog);

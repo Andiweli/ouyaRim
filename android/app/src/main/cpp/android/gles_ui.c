@@ -1,4 +1,5 @@
 /* Text, HUD and menu quads (port of vita/gfx_text.c), overlays and the blurred menu backdrop. Coordinates: 960 x 544. */
+#include "core/profile.h"
 #include "gfx/gfx_texlayout.h"
 #include "gles.h"
 #include <stdarg.h>
@@ -354,6 +355,91 @@ static void blur(u32 *d, const u32 *s, int hz) {
             }
             d[y * BD_W + x] = 0xFF000000u | (rb >> 4 & 0xFF00FFu) | (g >> 4 & 0xFFu) << 8;
         }
+}
+/* ---- the picture of a save ----
+ * Read from the screen it costs 0.13 s: the driver waits for all that is still to be drawn. So the chip makes it small in two
+ * halvings (each the mean of 2 x 2), and it is read when the next frame begins: 0.03 and 0.015 s. (A pixel buffer of
+ * GL_NV_pixel_buffer_object waits just the same.) */
+static u16 s_pic[OSK_SAVE_PICTURE_W * OSK_SAVE_PICTURE_H];
+static u32 s_pic_frame;
+static int s_pic_want; /* 1 asked for, 2 on the chip */
+static OskGpuTexture s_pic_tex[2];
+static GLuint s_pic_fbo;
+/* `p`: w x h, bottom row first; each pixel of the picture is the mean of those it covers */
+static void picture_from(const u32 *p, u32 w, u32 h) {
+    for (u32 y = 0; y < OSK_SAVE_PICTURE_H; y++) {
+        const u32 y0 = y * h / OSK_SAVE_PICTURE_H, y1 = (y + 1) * h / OSK_SAVE_PICTURE_H;
+        for (u32 x = 0; x < OSK_SAVE_PICTURE_W; x++) {
+            const u32 x0 = x * w / OSK_SAVE_PICTURE_W, x1 = (x + 1) * w / OSK_SAVE_PICTURE_W, n = (y1 - y0) * (x1 - x0);
+            u32 rb = 0, g = 0;
+            for (u32 yy = y0; yy < y1; yy++)
+                for (const u32 *s = p + (h - 1 - yy) * w + x0, *e = s + (x1 - x0); s < e; s++) rb += *s & 0xFF00FFu, g += *s >> 8 & 0xFFu;
+            if (n) s_pic[y * OSK_SAVE_PICTURE_W + x] = (u16)(((rb & 0xFFFFu) / n >> 3) << 11 | (g / n >> 2) << 5 | (rb >> 16) / n >> 3);
+        }
+    }
+    s_pic_frame = g_gl.frame;
+}
+static int picture_target(OskGpuTexture t) {
+    const GlTex *x = gl_tex_get(t);
+    if (!x) return 0;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, x->id, 0);
+    glViewport(0, 0, x->w, x->h);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+static void picture_done(void) {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, g_gl.w, g_gl.h);
+}
+static void picture_drop(void) {
+    for (u32 i = 0; i < 2; i++)
+        if (s_pic_tex[i]) gl_tex_free(s_pic_tex[i]), s_pic_tex[i] = 0;
+    if (s_pic_fbo) glDeleteFramebuffers(1, &s_pic_fbo), s_pic_fbo = 0;
+}
+static int picture_shrink(void) {
+    const u32 w = (u32)g_gl.w, h = (u32)g_gl.h;
+    const OskGpuTexture whole = gl_tex_make(NULL, w, h, GL_RGB, GL_UNSIGNED_BYTE, 1);
+    s_pic_tex[0] = gl_tex_make(NULL, w / 2, h / 2, GL_RGBA, GL_UNSIGNED_BYTE, 1);
+    s_pic_tex[1] = gl_tex_make(NULL, OSK_SAVE_PICTURE_W, OSK_SAVE_PICTURE_H, GL_RGBA, GL_UNSIGNED_BYTE, 1);
+    int ok = whole && s_pic_tex[0] && s_pic_tex[1];
+    if (ok) {
+        gl_bind_tex(0, whole, g_gl.white_h, 3);
+        glActiveTexture(GL_TEXTURE0), g_gl.unit = 0;
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)w, (GLsizei)h);
+        glGenFramebuffers(1, &s_pic_fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_pic_fbo);
+        ok = picture_target(s_pic_tex[0]);
+        if (ok) full_quad(whole, 0xFFFFFFFFu, 0), ok = picture_target(s_pic_tex[1]); /* each turns it upside down: twice */
+        if (ok) full_quad(s_pic_tex[0], 0xFFFFFFFFu, 0);
+        picture_done();
+    }
+    if (whole) gl_tex_free(whole);
+    return ok;
+}
+void gl_save_picture(int begins) { /* the end of a frame, before anything lies over the world, and the beginning of the next */
+    if (!s_pic_want || (s_pic_want == 1) == begins) return;
+    const u64 t0 = osk_time_us();
+    const int step = s_pic_want;
+    if (step == 1 && picture_shrink()) s_pic_want = 2;
+    else {
+        const u32 w = step == 2 ? OSK_SAVE_PICTURE_W : (u32)g_gl.w, h = step == 2 ? OSK_SAVE_PICTURE_H : (u32)g_gl.h;
+        u32 *p = (u32 *)malloc(w * h * 4);
+        if (step == 2) glBindFramebuffer(GL_FRAMEBUFFER, s_pic_fbo);
+        if (p) glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, p), picture_from(p, w, h);
+        if (step == 2) picture_done();
+        free(p);
+        picture_drop();
+        s_pic_want = 0;
+    }
+    OSK_LOGI("save picture: step %d in %u us", step, (unsigned)(osk_time_us() - t0));
+}
+void osk_gfx_save_picture_want(void) {
+    osk_gfx_rt_sync();
+    if (!s_pic_want) s_pic_want = 1;
+}
+const u16 *osk_gfx_save_picture(u32 *age) {
+    if (!s_pic_frame || s_pic_want) return NULL;
+    *age = g_gl.frame - s_pic_frame;
+    return s_pic;
 }
 static int backdrop_grab(void) {
     static u32 t[2][BD_W * BD_H];

@@ -245,6 +245,7 @@ int swfi_bounds(P *p, Clip *c, const float *m, float b[4], int any) {
         if (c->tx->dirty) swfi_text_layout(p, c->tx);
         grow(b, &any, m, c->tx->x0, c->tx->y0, c->tx->x1, c->tx->y1);
     }
+    if (c->picture == 2) grow(b, &any, m, 0, 0, 256, 144);
     if (c->vec && c->vec->has_b) grow(b, &any, m, c->vec->b[0], c->vec->b[1], c->vec->b[2], c->vec->b[3]);
     for (u32 i = 0; i < c->nkid; i++) {
         float k[6];
@@ -857,6 +858,12 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
     if (c->kind == 3) {
         swfi_text_draw(p, c->tx, m, mul, add, ds->emit, ds->user, clip,
                        p->h[1] >= 2 && c->place && c->place[22] ? c->place + 22 : NULL);
+        return;
+    }
+    if (c->picture == 2) { /* a save's: the movie has scaled it to its frame */
+        static const u32 q[10] = {(u32)SWF_SAVE_PICTURE, [9] = 0xFFFFFFFFu};
+        static const float r[4] = {0, 0, 256, 144}, uv[4] = {0, 0, 1, 1};
+        draw_quad(p, ds, m, q, r, uv, mul, add, clip);
         return;
     }
     if (c->picture) { /* the one movie that has one gives it this size */

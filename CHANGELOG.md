@@ -1,5 +1,12 @@
 # ouyaRim changelog
 
+## 1.3.0c
+
+- Saved games now have a preview picture, as in the original game. It is shown in the frame beside the list: in the journal under Save and Load, and in the start menu under Load.
+- The picture shows the world without compass, menus and FPS display. Quick saves, autosaves and your own saves all get one.
+- Older saves keep working. They have no picture, so their frame stays empty until you save again. Saves made with 1.3.0c also load in 1.3.0b.
+- A save grows by 72 KB. Taking the picture costs about 0.05 seconds, spread over two frames.
+
 ## 1.3.0b
 
 - Faster outdoors, with the same picture. Measured with Object Shadows on: the slope above the river near Riverwood 24 to 26 instead of 14 frames a second, Riverwood 29 instead of 25, the farms outside Whiterun 14 to 16 instead of 11 to 12.

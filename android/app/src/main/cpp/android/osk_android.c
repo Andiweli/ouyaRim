@@ -82,6 +82,8 @@ static int copy_file(const char *from, const char *to) {
 static void saves_to_usb(void) {
     char dir[300], tmp[300], from[300], a[600], b[600];
     if (!strcmp(s_write_dir, s_pak_dir)) return;
+    snprintf(a, sizeof a, "%sscript.txt", s_write_dir);
+    if (access(a, F_OK) == 0) { LOGI("saves: a test, they stay on the console"); return; } /* never among the player's */
     snprintf(dir, sizeof dir, "%ssaves", s_pak_dir);
     snprintf(tmp, sizeof tmp, "%ssaves_new", s_pak_dir);
     snprintf(from, sizeof from, "%ssaves", s_write_dir);
