@@ -6,6 +6,7 @@
 - The picture shows the world without compass, menus and FPS display. Quick saves, autosaves and your own saves all get one.
 - Older saves keep working. They have no picture, so their frame stays empty until you save again. Saves made with 1.3.0c also load in 1.3.0b.
 - A save grows by 72 KB. Taking the picture costs about 0.05 seconds, spread over two frames.
+- Lockpicking: the pick stays in the round part of the keyhole while the lock turns. Before, the keyhole moved on with the lock and the pick was left beside it. It also sits a little deeper in the hole. The same goes for the Skeleton Key.
 
 ## 1.3.0b
 
