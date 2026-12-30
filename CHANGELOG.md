@@ -3,6 +3,7 @@
 ## 1.4.0a
 
 - The film with the Bethesda logo runs before the title, while the game loads. Any button skips it. It is not part of the app: make `intro.mp4` from your own copy of Skyrim (see the README) and put it next to the game data. Without the file everything starts as before.
+- Streams and channels flow along their beds: those of Whiterun, Markarth and the tundra ran across them or uphill. The original lets their waves follow the shape of the stream, and that was missing here. No new game data needed.
 
 ## 1.4.0
 

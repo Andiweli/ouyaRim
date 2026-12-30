@@ -57,6 +57,7 @@ enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PAR
 #define PF_EDGE PF_PALC      /* K_LIT, bodies: soft, rim and back light (shaders/inc_common.cg osk_edge_light) */
 #define PF_LICHEN PF_GLOW    /* K_EFFECT: lichen_v.cg / lichen_f.cg */
 #define PF_VEIL PF_LODSNOW   /* K_EFFECT: the clouds around the mountains, with a formula for their palette */
+#define PF_FLOW PF_NOVA      /* K_WATER: its pattern runs along the mesh's texture coordinates (OSK_MAT_WATER_FLOW) */
 #define PF_LAYERS(n) ((u32)(n) << 23) /* terrain, 1..5 */
 
 typedef struct GlProg {

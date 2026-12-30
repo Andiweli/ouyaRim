@@ -331,7 +331,11 @@ static void mat_block(f32 (*b)[4], const OskMaterial *m, const GlMesh *g, int sy
     memset(b, 0, OSK_M_COUNT * 16);
     for (int i = 0; i < 3; i++) b[OSK_M_POS_SCALE][i] = g->pos_scale[i], b[OSK_M_POS_BIAS][i] = g->pos_bias[i];
     b[OSK_M_POS_BIAS][3] = 1.f;
-    if (is_water(m)) { water_block(b, m); return; }
+    if (is_water(m)) {
+        water_block(b, m);
+        if (m->flags & OSK_MAT_WATER_FLOW) b[OSK_M_UV][0] *= 1000.f, b[OSK_M_UV][1] *= 1000.f; /* once round the coordinates counts as 1000 units */
+        return;
+    }
     const f32 em = m->emissive[3];
     const int effect = (m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT || synth == OSK_SYNTH_PARTICLE;
     for (int i = 0; i < 3; i++) {
@@ -421,7 +425,10 @@ static void sub_program(GlSub *d, const OskMaterial *m, const GlMesh *g) {
         if (d->pflags == PF_FALLOFF && d->blend && m->env_mask_key == lut && (m->flags & (OSK_MAT_PALETTE_ALPHA | OSK_MAT_PALETTE_COLOR)) == OSK_MAT_PALETTE_ALPHA) d->pflags |= PF_VEIL;
         return;
     }
-    if (d->kind == K_WATER) return;
+    if (d->kind == K_WATER) {
+        if (m->flags & OSK_MAT_WATER_FLOW) d->pflags |= PF_FLOW;
+        return;
+    }
     if (d->at) d->pflags |= PF_AT;
     if (d->kind != K_LIT) return;
     if (m->shader_class == OSK_SHADER_LOD) {

@@ -769,7 +769,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         const f32 *u = mb[OSK_M_UV], *e = mb[OSK_M_EXTRA0], t = V->time_seconds;
         f32 o[4];
         for (int i = 0; i < 4; i++) {
-            const double x = (double)V->cam_pos[i & 1] * u[i >> 1] + (double)e[i] * t;
+            const double x = (d->pflags & PF_FLOW ? 0. : (double)V->cam_pos[i & 1] * u[i >> 1]) + (double)e[i] * t;
             o[i] = (f32)(x - floor(x));
         }
         glUniform4fv(p->uOff, 1, o);

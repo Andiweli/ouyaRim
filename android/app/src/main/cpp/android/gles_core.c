@@ -132,6 +132,8 @@ static const TextEdit k_shade_lit_fs[] = {
     {"vec3 c=t.rgb*vL.rgb+vFg;", "\n#ifdef SNOW\nvec3 c=(t.rgb*vL.rgb+vSf)*sunny()+vFg;\n#else\nvec3 c=t.rgb*vL.rgb*sunny()+vFg;\n#endif"}};
 /* PF_SNOWPX with holes: its vL.a is the light on the snow, not how solid the thing is */
 static const TextEdit k_snow_cut_fs[] = {{"float a=t.a*vL.a;", "float a=t.a;"}};
+/* PF_FLOW: where the water is in its bed, not where in the world */
+static const TextEdit k_flow_vs[] = {{"vec4(w.xy*uMt[5].x+uOff.xy,w.xy*uMt[5].y+uOff.zw)", "vec4(aUv*uMt[5].x+uOff.xy,aUv*uMt[5].y+uOff.zw)"}};
 static const char *edited(char *out, size_t cap, const char *in, const TextEdit *e, u32 n) {
     if (in != out) snprintf(out, cap, "%s", in);
     for (u32 i = 0; i < n; i++) {
@@ -471,6 +473,7 @@ GlProg *gl_prog(u32 key) {
         fs = edited(ftext, sizeof ftext, fs, k_shade_lit_fs, OSK_ARRAY_COUNT(k_shade_lit_fs));
     } else if (k == K_LIT && (key & (PF_LODSNOW | PF_SNOWPX | PF_AT)) == (PF_LODSNOW | PF_SNOWPX | PF_AT))
         fs = edited(ftext, sizeof ftext, fs, k_snow_cut_fs, OSK_ARRAY_COUNT(k_snow_cut_fs));
+    else if (k == K_WATER && (key & PF_FLOW)) vs = edited(text, sizeof text, vs, k_flow_vs, OSK_ARRAY_COUNT(k_flow_vs));
     const GLuint v = compile(GL_VERTEX_SHADER, def, ui ? "" : k_vs_head, "", vs, key);
     const GLuint f = compile(GL_FRAGMENT_SHADER, def, ui ? "" : k_fs_head, ui ? "" : k_cut_fs, fs, key);
     p->id = glCreateProgram();

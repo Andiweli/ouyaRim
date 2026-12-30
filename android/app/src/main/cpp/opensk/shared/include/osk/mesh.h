@@ -125,6 +125,9 @@ enum {
                                            Opt-in: osk-mesh --layer-parallax (scripts/build_mlp_fix.sh) writes it,
                                            the game draws it with ux0:data/opensk/gfx_mlp_on only. */
 };
+/* RUNTIME HINT, never stored by the converter: set by the residency layer on the water of the meshes in asset/water_flow.inc.
+ * Its pattern flows along the mesh's own texture coordinates and not in the directions of the world (Skyrim's "Vertex UV"). */
+#define OSK_MAT_WATER_FLOW (1u << 31)
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
  * (0 clampS/clampT, 1 clampS/wrapT, 2 wrapS/clampT, 3 wrapS/wrapT): CLAMP_S = !(v & 2), CLAMP_T = !(v & 1). */
