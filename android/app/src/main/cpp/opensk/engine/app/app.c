@@ -9885,6 +9885,12 @@ static int cb_quiet(void) { return QG.riding || (QG.controls & (OSK_QCTL_ACTIVAT
 static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0; }
 static void qg_hold_black(void) { QG.fade = QG.fade_to = 1.f; QG.fade_wait = 0.f; QG.fade_dark_t = 0.f; }
 static f32 qg_dark(void) { return QG.fade; }
+/* Farther across the same land than what is solid about him reaches: nothing holds him there yet. */
+static int land_is_far(const f32 pos[3]) {
+    for (int k = 0; k < 2; k++)
+        if (fabsf(floorf(pos[k] / OSK_CELL_SIZE) - floorf(A.player.pos[k] / OSK_CELL_SIZE)) > (f32)SCOL_RADIUS) return 1;
+    return 0;
+}
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
     if (s_route_active) return; /* never let background quest MoveTo hijack an active benchmark route */
@@ -9911,7 +9917,10 @@ static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, 
     const int fast = osk_quest_fast_travelling(osk_quest_app_sys());
     if (fast) for (int i = fast_travel_hours(pos); i > 0; i--) osk_app_hour_passes(0, 0, 0);
     if (fast) mount_travels(world, cell, pos, rot_z);
-    if (!fast && cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
+    /* same space: place the player there; far across it through the loading state, as by a door (who paid his fine on Whiterun's
+     * market was put down before the jail at once and fell through the street, which came in a moment later) */
+    const int far = !cell && DR.phase == OSK_APP_TRANSITION_NONE && land_is_far(pos);
+    if (!fast && !far && cell == here_cell && (cell || world == here_world)) {
         osk_app_teleport(pos, rot_z);
         OSK_LOGI("quest: player MoveTo (%.0f %.0f %.0f) here", (double)pos[0], (double)pos[1], (double)pos[2]);
         return;
