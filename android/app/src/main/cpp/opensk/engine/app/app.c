@@ -5671,6 +5671,12 @@ static int cb_walled(const f32 a[3], f32 ah, const f32 b[3], f32 bh) {
 static u64 cb_place(void) { return DR.interior ? DR.interior_cell : (u64)DR.cur_world << 32; }
 static void quest_npc_combat(u32 actor, u32 target, int state);
 static void quest_on_kill(u32 victim, u32 killer);
+/* A dragon whose fight a script has ended (Odahviing in Dragonsreach's trap): nobody goes on with it, and what still hits it
+ * does not start it again. Irileth and the guards shot at him for good, and MQ303's scene waited for the end of that fight. */
+static int cb_dragon_let_off(u32 ref) {
+    const int k = cb_cap(ref);
+    return k >= 0 && CB.cap_dragon[k] && osk_quest_combat_stopped(osk_quest_app_sys(), ref);
+}
 static void cb_foe_end(OskCombatant *c) {
     c->foe = 0;
     quest_npc_combat(c->ref_id, 0, 0);
@@ -6625,7 +6631,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
         cb_shout(t->ref_id, OSK_FOURCC('H', 'I', 'T', '_'));
         if (r.stagger) osk_actors_command(t->ref_id, OSK_ACTOR_CMD_STAGGER);
         t->mood &= (u8)~OSK_MOOD_CALM;
-        if (!t->foe) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1); /* struck: it strikes back */
+        if (!t->foe && !cb_dragon_let_off(t->ref_id)) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1); /* struck: it strikes back */
     }
 }
 static f32 cb_strikes_to(void) { return s_mount.active ? A.camera.yaw : A.player.heading; } /* (from the saddle: to where he looks) */
@@ -7583,7 +7589,7 @@ static void cb_npc_spell_hit(OskCombatant *c, const OskMagicHitEvent *e) {
         return;
     }
     if (e->archetype == OSK_MGEF_ARCH_STAGGER) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
-    if (e->hostile && by && by->foe == c->ref_id && !c->foe) c->foe = e->caster, quest_npc_combat(c->ref_id, e->caster, 1);
+    if (e->hostile && by && by->foe == c->ref_id && !c->foe && !cb_dragon_let_off(c->ref_id)) c->foe = e->caster, quest_npc_combat(c->ref_id, e->caster, 1);
 }
 /* M1: an NPC hit by a player spell (damage already applied by engine/magic): same bookkeeping as a sword hit */
 static u32 s_bot_spell_on;
@@ -8444,6 +8450,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++, engaged = c->ref_id;
             continue;
         }
+        if (c->foe && cb_dragon_let_off(c->foe)) cb_foe_end(c);
         const u32 against = CB.cap_dragon[i] ? osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) : 0; /* (Alduin, set on others) */
         const int ignore_cbt = osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id) ||
                                (against && against != 0x14u) || c->mood & OSK_MOOD_CALM ||
