@@ -641,7 +641,7 @@ static OskGpuMesh mesh_create(void *user, void *cookie, const OskMaterialTexture
     const void *ib = fig ? (const void *)fig : p + h->index_offset;
     mesh_buffers(g, p + h->vertex_offset, h->vertex_count * stride, ib, icount * 2);
     int lit = 0;
-    for (u32 i = 0; i < g->sub_count; i++) lit |= (g->subs[i].kind == K_LIT || gl_veil_kind(&g->subs[i], g->subs[i].kind | g->subs[i].pflags)) && g->subs[i].index_count;
+    for (u32 i = 0; i < g->sub_count; i++) lit |= (g->subs[i].kind == K_LIT || gl_fx_kind(&g->subs[i])) && g->subs[i].index_count;
     if (lit && !g->synth && g->layout != OSK_VF_SKINNED) {
         g->cpu_ib = h->vertex_count * stride;
         g->cpu = (u8 *)malloc(g->cpu_ib + icount * 2);

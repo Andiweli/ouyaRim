@@ -534,6 +534,8 @@ static void eye_uniform(GlProg *p, const f32 M[12]) { /* where the eye is in obj
     glUniform4f(p->uEye, (M[0] * M[3] + M[4] * M[7] + M[8] * M[11]) * i2, (M[1] * M[3] + M[5] * M[7] + M[9] * M[11]) * i2,
                 (M[2] * M[3] + M[6] * M[7] + M[10] * M[11]) * i2, 0.f);
 }
+f32 gl_px_scale(void) { return s_proj_scale; }
+static int s_fx_try; /* 1 = into a batch or not at all; 2 = it was not taken */
 static void draw_item(const OskDrawItem *it, int far_plane) {
     PROF(0);
     GlMesh *g = gl_mesh_get(it->mesh);
@@ -630,6 +632,10 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         const f32 dist = sqrtf(c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]), pr = r0 * s_proj_scale / (dist > 1.f ? dist : 1.f);
         if (pr < (r0 < 7.f ? 4.f : 1.f)) return;
     }
+    if (!skin && !it->lod && !far_plane && !s_fp_now && !ribbon && d->kind != K_PARTICLE && !V->local_map && !V->world_map) { /* smaller than a pixel */
+        const f32 pr = r0 * s_proj_scale;
+        if (pr * pr < .16f * (c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2])) return;
+    }
     if (g->runs && !far_plane && !it->bones && !it->particles && level < g->runs->levels && it->submesh < g->runs->submeshes && !s_fp_now) {
         /* leave out the parts of a big mesh beyond the edges of the picture */
         const u32 *rf = osk_mesh_runs_first(g->runs) + level * g->runs->submeshes + it->submesh, n = rf[1] - rf[0];
@@ -655,6 +661,10 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
 #ifdef OSK_PROF
     if (s_stat_on) stat_runs(it, d, g, level, runs, nr);
 #endif
+    if (s_fx_try) {
+        if (!gl_batch_add(it, d, g, key, runs, nr, c0, r0, V->time_seconds)) s_fx_try = 2;
+        return;
+    }
     if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z && it->snow != OSK_DRAW_LODRIM &&
         !(key & (PF_SKIN | PF_PL2 | PF_PL4 | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_SNOW | PF_CUT | PF_FAR)) &&
         gl_batch_add(it, d, g, key, runs, nr, c0, r0, 0.f)) return;
@@ -767,7 +777,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         break;
     }
     case K_EFFECT: case K_PARTICLE:
-        if (p->uX >= 0) {
+        if (p->uX >= 0) { /* (as in gl_batch_draw_veil) */
             const f32 w = mb[OSK_M_PARAMS][3] > 0.f ? mb[OSK_M_PARAMS][3] : 1.f;
             const GlTex *e = gl_tex_get(d->env);
             const f32 u[4] = {w * ((d->kind == K_PARTICLE || ribbon) && it->world && it->world[0] > 0.f && d->kind == K_PARTICLE ? it->world[0] : 1.f), 1.f / w, e ? .5f / e->w : 0.f, e ? .5f / e->h : 0.f};
@@ -1078,13 +1088,20 @@ void gl_batch_draw_veil(const GlSub *d, u32 key, const f32 (*from)[4], const f32
     const f32 M[12] = {1, 0, 0, org[0] - V->cam_pos[0], 0, 1, 0, org[1] - V->cam_pos[1], 0, 0, 1, org[2] - V->cam_pos[2]};
     f32 mb[OSK_M_COUNT][4];
     memcpy(mb, from, sizeof mb);
-    if (mb[OSK_M_EMIT][3] <= 0.f) return;
+    if (d->sheer && mb[OSK_M_EMIT][3] <= 0.f) return;
     for (int i = 0; i < 3; i++) mb[OSK_M_POS_SCALE][i] = 1.f, mb[OSK_M_POS_BIAS][i] = 0.f;
     GlProg *p = gl_prog(key);
     gl_use(p);
     draw_uniforms(p, M, 1.f, 0);
     if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
     if (p->uEye >= 0) eye_uniform(p, M);
+    if (p->uX >= 0) {
+        const f32 w = mb[OSK_M_PARAMS][3] > 0.f ? mb[OSK_M_PARAMS][3] : 1.f;
+        const GlTex *e = gl_tex_get(d->env);
+        const f32 u[4] = {w, 1.f / w, e ? .5f / e->w : 0.f, e ? .5f / e->h : 0.f};
+        gl_frag4(p, 3, p->uX, u);
+        gl_bind_tex(1, d->env, g_gl.white_h, 3);
+    }
     gl_bind_tex(0, d->tex, g_gl.white_h, d->clamp);
     gl_blend(BL(d->bsrc, d->bdst));
     gl_depth(1, 0);
@@ -1094,16 +1111,17 @@ void gl_batch_draw_veil(const GlSub *d, u32 key, const f32 (*from)[4], const f32
     g_gl.ex.translucent_draws++;
     elements(first, count);
 }
-static int veil_add(const OskDrawItem *it) { /* 1 = a batch draws it */
+static int fx_add(const OskDrawItem *it, int far) { /* 1 = a batch draws it, or there is nothing of it to see */
     const GlMesh *g = gl_mesh_get(it->mesh);
     const GlSub *d = g && it->submesh < g->sub_count ? &g->subs[it->submesh] : NULL;
-    if (!d || !gl_veil_kind(d, d->kind | d->pflags) || !it->tint[3] || g->synth || g->layout == OSK_VF_SKINNED || g->levels || !it->world || it->lod || it->dither_fade ||
-        it->bones || it->particles || g->anim_time >= 0.f || g->anim_state || (d->mflags & OSK_MAT_EFFECT_LIT) == 0 || osk_look_of(s_list, it)) return 0;
-    f32 M[12], c[3], r;
-    rel_matrix(M, it->world, V->cam_pos);
-    sub_center(g, d, M, c, &r);
-    const OskMeshLodRange run = {.index_first = d->index_first, .index_count = d->index_count};
-    return gl_batch_add(it, d, g, d->kind | d->pflags, &run, 1, c, r, V->time_seconds);
+    if (!d || !gl_fx_kind(d) || g->synth || g->layout == OSK_VF_SKINNED || !it->world || it->lod || it->dither_fade || it->snow == OSK_DRAW_BODY ||
+        it->bones || it->particles || g->anim_time >= 0.f || g->anim_state || osk_look_of(s_list, it)) return 0;
+    if (!far && (!gl_veil_kind(d, d->kind | d->pflags) || !it->tint[3] || (d->mflags & OSK_MAT_EFFECT_LIT) == 0)) return 0;
+    s_fx_try = 1;
+    draw_item(it, 0);
+    const int took = s_fx_try == 1;
+    s_fx_try = 0;
+    return took;
 }
 static const OskDrawList *s_fp_list;
 static u32 s_fp_first, s_fp_count;
@@ -1300,10 +1318,10 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         if (s_stencil && k[i].k >> 60 >= OSK_PASS_SKY) draw_shadows(list->shadow);
         if (!decals_done && k[i].k >> 60 >= OSK_PASS_SKY) { draw_laid(view, list, k, n); decals_done = 1; }
         if (!sky_done && k[i].k >> 60 >= OSK_PASS_SKY) { gl_draw_sky(view); sky_done = 1; }
-        if (!veils && k[i].k >> 60 >= OSK_PASS_TRANSLUCENT) { /* the cloud banks first of all that is see-through */
+        if (!veils && k[i].k >> 60 >= OSK_PASS_TRANSLUCENT) { /* the cloud banks first of all that is see-through, then the far effects (fx_key) */
             veils = 1;
             u32 m = i;
-            for (u32 j = i; j < n; j++) if (k[j].k >> 60 != OSK_PASS_TRANSLUCENT || !veil_add(k[j].it)) k[m++] = k[j];
+            for (u32 j = i; j < n; j++) if (k[j].k >> 60 != OSK_PASS_TRANSLUCENT || !fx_add(k[j].it, fx_near && !(k[j].k >> 58 & 3))) k[m++] = k[j];
             if (m != n) gl_batch_flush(), n = m;
             if (i >= n) break;
         }

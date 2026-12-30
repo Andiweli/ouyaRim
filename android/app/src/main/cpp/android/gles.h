@@ -177,9 +177,13 @@ void gl_batch_flush(void);
 static inline int gl_veil_kind(const GlSub *d, u32 key) {
     return key == (K_EFFECT | PF_FALLOFF | PF_VEIL) && d->blend && d->bsrc == 6 && d->bdst == 7 && !d->no_test && !d->decal && !d->soft;
 }
+/* And all else that is see-through and stands still: the spray, foam and fast water of a river are hundreds of small pieces with a
+ * dozen looks. They go into batches where they are too far away for their order to show (FX_NEAR, gles_draw.c). */
+static inline int gl_fx_kind(const GlSub *d) { return d->kind == K_EFFECT && d->blend && !d->no_test && !d->decal && !d->soft; }
 void gl_batch_draw_veil(const GlSub *d, u32 key, const f32 (*mb)[4], const f32 org[3], GLuint vbo, u32 first, u32 count);
 void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1, int shade);
 f32 gl_clip_dist(const f32 c[3]); /* gles_draw.c */
+f32 gl_px_scale(void); /* pixels = size / distance x this */
 void gl_batch_info(u32 *batches, u32 *parts, u32 *kb);
 void gl_fx_weather(const OskGfxWeather *w); /* gles_fx.c */
 void gl_fx_precip(const OskFrameView *v);

@@ -15,7 +15,7 @@
 - Water in caves and rooms reflects the light of the room.
 - Everything ouyaRim corrected or added is still in it: the preview pictures of saved games, the pick in the keyhole, object shadows, the Performance page and the speed-ups of 1.3.0b.
 - The clouds around the mountains stay. OpenSK-Vita 1.4.0 took them out for speed; here they can be switched off under Settings, Performance.
-- About as fast as 1.3.0b.
+- Faster where waterfalls and rapids are in the distance: their spray and foam are hundreds of small pieces, and those that look alike are now drawn in one go. On the road above the falls east of Riverwood that gives 21 to 23 instead of 10 frames a second, with the same picture. Elsewhere about as fast as 1.3.0b.
 - Your saves carry on, and game data made for 1.1.0 or later still works; the game says once that it is older. New data from the [converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0) adds what needs it: the pictures in books, the patrols of guards, turning machines, and bodies that lie as they were placed. The converter does only the changed parts again. Coming from the data of 1.3.0 these are 8 files with about 140 MB, and `opensk_manifest.txt`.
 - Not included, as they are made for the Vita's graphics chip: its visibility test, its live shadow quality and its Graphics Mode.
 
