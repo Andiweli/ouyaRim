@@ -15176,8 +15176,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             const int open = osk_core3_probe(why, sizeof why);
             OSK_LOGI("T-CORE3: 4th core %s: %s", open ? "available" : "not available", why);
             if (open) cores = OSK_CORE_3;
-#if defined(__vita__)
-            else cores = OSK_CORE_ALL;
+#if defined(OSK_DEVICE)
+            else cores = OSK_CORE_ALL; /* (the OUYA's four cores are all the game's) */
 #endif
         }
         if (cores) {
