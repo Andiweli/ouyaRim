@@ -16,8 +16,15 @@
 - Everything ouyaRim corrected or added is still in it: the preview pictures of saved games, the pick in the keyhole, object shadows, the Performance page and the speed-ups of 1.3.0b.
 - The clouds around the mountains stay. OpenSK-Vita 1.4.0 took them out for speed; here they can be switched off under Settings, Performance.
 - Faster where waterfalls and rapids are in the distance: their spray and foam are hundreds of small pieces, and those that look alike are now drawn in one go. On the road above the falls east of Riverwood that gives 21 to 23 instead of 10 frames a second, with the same picture. Elsewhere about as fast as 1.3.0b.
+- Faster in villages and towns, with the same picture: what houses, walls and rocks hide is no longer drawn. OpenSK-Vita did this on the Vita only, now it works here too. Moss, dirt, lit windows and distant trees are drawn in batches as well. Together: Falkreath runs at 22 to 25 instead of 12 frames a second, Riften at 22 instead of 14, Riverwood at 15 instead of 12.
+- The main quest no longer stops at Dragonsreach: once Odahviing is in the trap, Irileth and the guards leave him alone and he talks.
+- In conversations the view goes to the person's head as it is now, also when they sit on a chair or a throne.
+- Followers who come through a door with you are put where a body fits, and no longer into counters and barrels.
+- A merchant whose chest holds nothing at all gets new goods, in old saves too.
+- Who is arrested in Whiterun and pays the fine stands before the jail, and no longer falls through the street.
+- Dragons fly over towers and keep their wings out of them, no longer breathe fire or bite through walls, and come down before they land.
 - Your saves carry on, and game data made for 1.1.0 or later still works; the game says once that it is older. New data from the [converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0) adds what needs it: the pictures in books, the patrols of guards, turning machines, and bodies that lie as they were placed. The converter does only the changed parts again. Coming from the data of 1.3.0 these are 8 files with about 140 MB, and `opensk_manifest.txt`.
-- Not included, as they are made for the Vita's graphics chip: its visibility test, its live shadow quality and its Graphics Mode.
+- Not included, as they are made for the Vita's graphics chip: its visibility queries, its live shadow quality and its Graphics Mode.
 
 ## 1.3.0c
 
