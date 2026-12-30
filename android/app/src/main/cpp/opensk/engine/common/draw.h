@@ -138,7 +138,7 @@ OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
  * surfaces are counted in the stencil buffer, and what the covered pixels' colour is multiplied by. Frame memory. */
 #define OSK_SHADOW_RING 8                        /* corners of a prism's outline */
 #define OSK_SHADOW_TRIS (4 * OSK_SHADOW_RING - 4) /* sides, and both ends */
-#define OSK_SHADOW_MAX 84u                       /* prisms */
+#define OSK_SHADOW_MAX 108u                      /* prisms */
 #define OSK_SHADOW_GROUPS 4
 typedef struct OskShadowDraw {
     const f32 *verts; /* per prism its outline near the sun, then the same away from it: along axis[0..2] */

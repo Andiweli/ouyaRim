@@ -261,6 +261,8 @@ const OskMeshBillboard *osk_res_mesh_billboards(OskResMesh h, u32 *count);
 /* v1.9: metadata has a validated object LOD cell table. */
 int osk_res_mesh_has_lod_cells(OskResMesh h);
 int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]);
+/* asset/mesh_cloud.h: a skinned mesh's outermost points, NULL = none (yet). Valid while the mesh is held. */
+const struct OskMeshCloud *osk_res_mesh_cloud(OskResMesh h);
 OskResState osk_res_state(OskResHandle h);
 u32 osk_res_texture_first_mip(OskResTexture h); /* resident base level (0 = full chain) */
 void osk_res_texture_says(u64 key, char *out, u32 size); /* tests: one texture's size and why, and all of them together */

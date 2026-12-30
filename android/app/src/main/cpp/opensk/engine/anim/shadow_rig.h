@@ -12,11 +12,19 @@ typedef struct OskShadowCap {
     f32 a[3], b[3], r;
 } OskShadowCap;
 
-/* A limb, the head or the trunk as it throws a shadow: three joints in a row, each as thick as its r. */
+/* How the sun sees the world: right (level), up, and away from it, from a point near the camera. */
+typedef struct OskShadowSun {
+    f32 axis[3][3], from[3];
+} OskShadowSun;
+void osk_shadow_sun(OskShadowSun *s, const f32 sun_dir[3], const f32 from[3]);
+
+/* A piece of a body, a limb, the head or the trunk, as it throws a shadow: its outline as the sun sees it, counter-clockwise,
+ * and how far from the sun each of the corners lies. */
+#define OSK_SHADOW_CORNERS 8
 typedef struct OskShadowPart {
-    f32 p[3][3], r[3];
-    f32 low; /* of the whole body's: its feet */
-    u32 who; /* the same for all parts of a body */
+    f32 ring[OSK_SHADOW_CORNERS][3]; /* along the sun's axes */
+    f32 low;  /* of the whole body's: its feet, in the world */
+    u32 who;  /* the same for all parts of a body */
     f32 much; /* 0..1: how much of the sun it takes; whoever asked for the parts sets it */
 } OskShadowPart;
 #define OSK_SHADOW_PARTS 6u /* a person's */
@@ -35,9 +43,11 @@ typedef struct OskShadowRig {
 u32 osk_shadow_rig_caps(OskShadowRig *rig, const OskAnimSkeleton *skel, const f32 (*model)[12], const f32 world[12],
                         int coarse, OskShadowCap *out, u32 max);
 
-/* The same body as parts that share their joints: half of what the capsules cost. coarse: a person without the arms. */
+/* The same body as parts that share their joints: a stick figure, for one whose shape is not known (anim/shadow_shape.h).
+ * coarse: a person without the arms. */
 u32 osk_shadow_rig_parts(OskShadowRig *rig, const OskAnimSkeleton *skel, const f32 (*model)[12], const f32 world[12],
-                         int coarse, u32 who, OskShadowPart *out, u32 max);
+                         const OskShadowSun *sun, int coarse, u32 who, OskShadowPart *out, u32 max);
+int osk_shadow_rig_person(OskShadowRig *rig, const OskAnimSkeleton *skel, const f32 (*model)[12]); /* is it one? */
 
 /* How far a body's shadow goes on under its feet (the ground may fall away behind it), and how long it gets at most. */
 #define OSK_SHADOW_REACH 700.f

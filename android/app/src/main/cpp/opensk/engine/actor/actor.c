@@ -26,6 +26,8 @@
 #include <string.h>
 
 #include "anim/anim.h"
+#include "anim/shadow_shape.h"
+#include "asset/mesh_cloud.h"
 #include "asset/pak.h"
 #include "asset/resource.h"
 #include "asset/stream.h"
@@ -7301,6 +7303,23 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     return OSK_OK;
 }
 
+/* Who throws a shadow in this picture, the nearest first. */
+typedef struct Caster {
+    Actor *a;
+    f32 w[12], much;
+    u8 level; /* of its shape */
+} Caster;
+#define CAST_ALL 18u /* so many at most, those who are about to lose theirs too */
+static Caster s_caster[CAST_ALL];
+static u32 s_caster_n;
+/* What each of them looks like (anim/shadow_shape.h): made when it is first needed, one a frame, and again when it wears something
+ * else. */
+#define SHAPES 28u
+static struct ShapeOf {
+    u32 ref, made_for, used;
+    OskShadowShape s;
+} *s_shape;
+static u32 s_shape_turn, s_shapes_made;
 void osk_actors_shutdown(void) {
     skin_cancel_pending(); /* drain in-flight skin header/payload reads before freeing G.heap_mem or zeroing G */
     set_cancel_pending();  /* drain in-flight on-demand anim set reads before zeroing G.set_reads */
@@ -7311,6 +7330,7 @@ void osk_actors_shutdown(void) {
     for (u32 i = 0; i < G.set_count; i++) set_free_clips(&G.sets[i]);
     osk_tails_shutdown();
     free(G.body); free(G.persons); free(G.askn);
+    free(s_shape), s_shape = NULL, s_caster_n = 0;
     free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.aobj); free(G.sims);
     furn_cancel_pending(1); /* T-P3: wait for in-flight clip reads (their callbacks write into G.sets[].furn) */
@@ -8766,21 +8786,14 @@ void osk_actors_set_occ_test(OskActorOccTestFn fn) { s_occ_test = fn; }
 
 void osk_actors_set_room_test(OskActorRoomTestFn fn) { s_room_test = fn; }
 
-static OskShadowPart s_shadow[OSK_ACTOR_SHADOWS];
-static u32 s_shadow_n;
 void osk_actors_set_shadows(int on) { s_shadows_on = on; }
-const OskShadowPart *osk_actors_shadows(u32 *n) {
-    *n = s_shadow_n;
-    return s_shadow;
-}
 static f32 mesh_size(OskResMesh m) { /* half its longest way across; unknown: large */
     f32 mn[3], mx[3], d = 0.f;
     if (!osk_res_mesh_bounds(m, mn, mx)) return 1e6f;
     for (int i = 0; i < 3; i++) d = fmaxf(d, mx[i] - mn[i]);
     return 0.5f * d;
 }
-#define CAST_MAX 12u  /* so many throw one */
-#define CAST_ALL 18u  /* .. and so many more may still be about to lose theirs */
+#define CAST_MAX 12u /* so many throw one; CAST_ALL: and so many more may still be about to lose theirs */
 typedef struct Cast {
     Actor *a;
     const f32 *w;
@@ -8814,6 +8827,84 @@ static int shadow_seen(const OskFrameView *v, const Actor *a) {
         if ((go > 0.f ? at + go : at) < -r * sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2])) return 0;
     }
     return 1;
+}
+
+static u32 looks_like(const Actor *a) { /* changes with what it wears */
+    u32 h = 2166136261u;
+#define MIX(X) h = (h ^ (u32)(X)) * 16777619u
+    MIX(a->set), MIX(a->mesh_count), MIX(a->covered), MIX(a->beheaded), MIX(a->mesh_off);
+    for (u32 m = 0; m < a->mesh_count; m++) MIX(a->res[m]), MIX(a->skin[m]), MIX((osk_res_mesh_cloud(a->res[m]) != NULL) + 2 * (a->skin[m] >= 0 && G.skins[a->skin[m]].subs));
+#undef MIX
+    return h ? h : 1u;
+}
+static const OskShadowShape *shape_of(Actor *a) { /* NULL: not made yet */
+    if (!s_shape && !(s_shape = (struct ShapeOf *)calloc(SHAPES, sizeof *s_shape))) return NULL;
+    struct ShapeOf *o = NULL, *old = &s_shape[0];
+    for (u32 i = 0; i < SHAPES; i++) {
+        if (s_shape[i].made_for && s_shape[i].ref == a->ref_id) { o = &s_shape[i]; break; }
+        if (s_shape[i].used < old->used) old = &s_shape[i];
+    }
+    const u32 now = looks_like(a);
+    if (o && o->made_for == now) return o->used = s_shape_turn, &o->s;
+    for (u32 i = 0; i < SHAPES; i++) /* somebody else looks just like it: one of a pack */
+        if (s_shape[i].made_for == now) {
+            if (!o) o = old;
+            if (o != &s_shape[i]) *o = s_shape[i];
+            o->ref = a->ref_id, o->used = s_shape_turn;
+            return &o->s;
+        }
+    if (s_shapes_made) return o ? o->used = s_shape_turn, &o->s : NULL;
+    s_shapes_made++;
+    if (!o) o = old;
+    OskShadowMesh m[MAX_MESHES];
+    u32 n = 0;
+    for (u32 k = 0; k < a->mesh_count; k++) {
+        if (a->skin[k] < 0 || (a->beheaded && a->sever && G.sever[a->sever - 1].gore_m == k + 1)) continue;
+        SkinSlot *sk = &G.skins[a->skin[k]];
+        const OskMeshCloud *c = osk_res_mesh_cloud(a->res[k]);
+        if (!c || !sk->subs || !sk->entry_skel || !sk->entry_inv) continue;
+        u64 skip = a->beheaded ? skin_head_mask(sk) : 0;
+        for (u32 i = 0; k >= a->head_first && k < a->head_end && i < sk->submesh_count && i < 64u; i++)
+            if (osk_head_part_hidden(sk->subs[i].body_part, a->covered)) skip |= 1ull << i;
+        m[n++] = (OskShadowMesh){c, sk->subs, sk->entry_skel, (const OskAnimMat34 *)sk->entry_inv, sk->submesh_count, sk->entries, skip};
+    }
+    o->ref = a->ref_id, o->made_for = now, o->used = s_shape_turn;
+    osk_shadow_shape_make(&o->s, &G.sets[a->set].shadow, &G.sets[a->set].skel, (const f32(*)[12])a->model, m, n);
+    return &o->s;
+}
+/* The shield and the blade it carries. */
+static u32 carried_parts(const Actor *a, const f32 *w, const OskShadowSun *sun, const OskShadowPart *body, OskShadowPart *out, u32 max) {
+    u32 n = 0;
+    for (u32 k = 0; k < a->attach_count && n < max && n < 2u && !bare(a); k++) {
+        const int arm = a->arm_kind && (int)k == a->arm_att;
+        if (!a->att_res[k] || !att_seen(a, k) || (arm && (a->arm_kind == AK_BOW || a->arm_dropped)) || a->att_role[k] == AT_QUIVER || a->att_role[k] == AT_ARROW) continue;
+        f32 mn[3], mx[3], place[12];
+        if (!osk_res_mesh_bounds(a->att_res[k], mn, mx)) continue;
+        const int out_hand = arm && !a->combat_dead && a->arm_out && G.sets[a->set].hand_bone >= 0;
+        mat34_mul(w, a->model[out_hand ? G.sets[a->set].hand_bone : a->att_bone[k]], place);
+        n += (u32)osk_shadow_thing_part(mn, mx, place, sun, body->low, body->who, &out[n]);
+    }
+    for (u32 k = 0; k < n; k++) out[k].much = body->much;
+    return n;
+}
+const OskShadowPart *osk_actors_shadows(const OskShadowSun *sun, u32 *count) {
+    static OskShadowPart part[OSK_ACTOR_SHADOWS];
+    u32 n = 0;
+    for (u32 k = 0; k < s_caster_n; k++) {
+        const Caster *c = &s_caster[k];
+        Actor *a = c->a;
+        if (!a->active || !a->model_valid) continue;
+        const OskShadowShape *h = shape_of(a);
+        const f32 (*model)[12] = (const f32(*)[12])a->model;
+        u32 got = 0;
+        for (u32 l = c->level; h && !got && l < OSK_SHAPE_LEVELS; l++) got = osk_shadow_shape_parts(h, model, c->w, sun, l, k + 1u, part + n, OSK_ACTOR_SHADOWS - n);
+        if (!got) got = osk_shadow_rig_parts(&G.sets[a->set].shadow, &G.sets[a->set].skel, model, c->w, sun, c->level > 0, k + 1u, part + n, OSK_ACTOR_SHADOWS - n);
+        for (u32 j = 0; j < got; j++) part[n + j].much = c->much;
+        if (got && !c->level) got += carried_parts(a, c->w, sun, &part[n], part + n + got, OSK_ACTOR_SHADOWS - n - got);
+        n += got;
+    }
+    *count = n;
+    return part;
 }
 
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
@@ -9038,20 +9129,22 @@ done:
         actor_world(a, w);
         cast_add(cast, &cast_n, OSK_ARRAY_COUNT(cast), a, w);
     }
-    s_shadow_n = 0;
     static u64 cast_t;
     const f32 step = cast_t ? fminf((f32)(t0 - cast_t) * 2.5e-6f, 0.5f) : 0.f; /* none is there or gone at once */
     cast_t = t0;
+    s_caster_n = s_shapes_made = 0;
+    s_shape_turn++;
     for (u32 k = 0; k < cast_n; k++) {
         Actor *a = cast[k].a;
-        a->casts = approach(a->casts, k < CAST_MAX ? 1.f : 0.f, step);
+        const int known = shape_of(a) != NULL; /* (it waits for its turn to be looked at) */
+        a->casts = approach(a->casts, k < CAST_MAX && known ? 1.f : 0.f, step);
         f32 much = a->casts * fminf((CAST_FAR - a->dist) * (1.f / 400.f), 1.f);
         if (a->sun_vis >= 0.f) much *= osk_shadow_in_sun(a->sun_vis);
         if (much <= 0.02f) continue;
-        const u32 n = osk_shadow_rig_parts(&G.sets[a->set].shadow, &G.sets[a->set].skel, (const f32(*)[12])a->model,
-                                           cast[k].w, cast[k].dist > 600.f, k + 1u, s_shadow + s_shadow_n, OSK_ACTOR_SHADOWS - s_shadow_n);
-        for (u32 j = 0; j < n; j++) s_shadow[s_shadow_n + j].much = much;
-        s_shadow_n += n;
+        Caster *c = &s_caster[s_caster_n++];
+        c->a = a, c->much = much;
+        memcpy(c->w, cast[k].w, sizeof c->w);
+        c->level = cast[k].dist < 500.f && k < 3u ? 0 : cast[k].dist < 1000.f && k < 7u ? 1 : 2;
     }
     G.stats.draws = out->count - start;
     G.stats.attachments = attach;

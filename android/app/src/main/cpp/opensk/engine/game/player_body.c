@@ -19,6 +19,8 @@
 #include "anim/anim.h"
 #include "asset/pak.h"
 #include "asset/resource.h"
+#include "asset/mesh_cloud.h"
+#include "anim/shadow_shape.h"
 #include "asset/stream.h"
 #include "core/frame.h"
 #include "core/log.h"
@@ -2930,10 +2932,40 @@ static int emit_bow(OskDrawList *out, const BStatic *s, const f32 *rig_world, co
     return 1;
 }
 
-u32 osk_body_shadows(OskShadowPart *out, u32 max) {
+/* What he looks like with what he wears (anim/shadow_shape.h), made again when that changes. */
+static const OskShadowShape *body_shape(BRig *r) {
+    static OskShadowShape shape;
+    static u32 made_for;
+    u32 now = 2166136261u;
+    for (u32 k = 0; k < r->skin_count; k++) now = ((now ^ r->skin[k].res) * 16777619u ^ ((osk_res_mesh_cloud(r->skin[k].res) != NULL) + 2u * (r->skin[k].subs != NULL))) * 16777619u;
+    if (now == made_for) return &shape;
+    OskShadowMesh m[BMAX_MESH];
+    u32 n = 0;
+    for (u32 k = 0; k < r->skin_count; k++) {
+        const BSkin *s = &r->skin[k];
+        const OskMeshCloud *c = osk_res_mesh_cloud(s->res);
+        if (c && s->subs && s->entry_skel && s->entry_inv) m[n++] = (OskShadowMesh){c, s->subs, s->entry_skel, (const OskAnimMat34 *)s->entry_inv, s->submesh_count, s->entries, 0};
+    }
+    osk_shadow_shape_make(&shape, &r->shadow, &r->skel, (const f32(*)[12])r->model, m, n);
+    made_for = now;
+    return &shape;
+}
+u32 osk_body_shadows(const OskShadowSun *sun, OskShadowPart *out, u32 max) {
     BRig *r = &B.r3;
     if (!B.ok || B.hidden || s_unseen || B.first_person || !r->ok || !r->model_valid) return 0;
-    return osk_shadow_rig_parts(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, 0, 0u, out, max);
+    u32 n = osk_shadow_shape_parts(body_shape(r), (const f32(*)[12])r->model, r->world, sun, 0, 0u, out, max);
+    if (!n) return osk_shadow_rig_parts(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, sun, 0, 0u, out, max);
+    const int bow = B.stance == OSK_STANCE_BOW && !BH.magic[0] && !BH.magic[1];
+    const struct { const BStatic *s; int bone; } thing[2] = {
+        {&B.weapon, bow || (B.weapon_drawn && BH.magic[1] && !BH.staff[1]) ? -1 : B.weapon_drawn ? r->weapon_bone : BH.staff[1] || BH.bound ? -1 : r->sheath_bone},
+        {&B.shield, BH.magic[0] ? -1 : r->shield_bone}};
+    for (u32 k = 0; k < 2u && n < max; k++) { /* the blade and the shield */
+        f32 mn[3], mx[3], place[12];
+        if (thing[k].bone < 0 || !thing[k].s->ok || !osk_res_mesh_bounds(thing[k].s->res, mn, mx)) continue;
+        mat34_mul(r->world, r->model[thing[k].bone], place);
+        n += (u32)osk_shadow_thing_part(mn, mx, place, sun, out[0].low, 0u, &out[n]);
+    }
+    return n;
 }
 
 u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {

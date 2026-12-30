@@ -173,9 +173,10 @@ void osk_actors_update(const OskFrameView *view, const f32 player[3], const stru
 /* Appends skinned draw items (pass/material from the residency manager). Returns items added. */
 /* The parts of the bodies in the sun, the nearest dozen people's, for the shadows they throw, also of those whose shadow alone
  * is in view (none until osk_actors_set_shadows(1)). */
-#define OSK_ACTOR_SHADOWS 72u
+#define OSK_ACTOR_SHADOWS 96u
+struct OskShadowSun;
 void osk_actors_set_shadows(int on);
-const OskShadowPart *osk_actors_shadows(u32 *n);
+const OskShadowPart *osk_actors_shadows(const struct OskShadowSun *sun, u32 *n);
 u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 /* Frustum-independent shadow casters for active nearby actors (even behind camera). */
 void osk_actors_set_shadow_want(int want); /* 0 = skip offscreen shadow-only palettes on non-shadow frames (default 1) */

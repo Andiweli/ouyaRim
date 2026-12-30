@@ -75,6 +75,10 @@ static void make(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*model)[1
     if (g->n < 7u) make_other(g, s, model), g->state = 2;
     else make_parts(g, s);
 }
+int osk_shadow_rig_person(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*model)[12]) {
+    make(g, s, model);
+    return g->state == 1;
+}
 u32 osk_shadow_rig_caps(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*model)[12], const f32 w[12], int coarse,
                         OskShadowCap *out, u32 max) {
     make(g, s, model);
@@ -100,11 +104,48 @@ u32 osk_shadow_rig_caps(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*m
     return n;
 }
 
+void osk_shadow_sun(OskShadowSun *o, const f32 sun[3], const f32 from[3]) {
+    f32 (*ax)[3] = o->axis;
+    const f32 sl = 1.f / sqrtf(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]), flat = sqrtf(sun[0] * sun[0] + sun[1] * sun[1]);
+    for (int k = 0; k < 3; k++) ax[2][k] = -sun[k] * sl, o->from[k] = from[k];
+    ax[0][0] = flat > 1e-3f ? -ax[2][1] / (flat * sl) : 1.f, ax[0][1] = flat > 1e-3f ? ax[2][0] / (flat * sl) : 0.f, ax[0][2] = 0.f;
+    ax[1][0] = ax[2][1] * ax[0][2] - ax[2][2] * ax[0][1], ax[1][1] = ax[2][2] * ax[0][0] - ax[2][0] * ax[0][2], ax[1][2] = ax[2][0] * ax[0][1] - ax[2][1] * ax[0][0];
+}
+
+/* The outline of a part as the sun sees it, the same way round for all, and how deep each of its corners lies. q: the joints
+ * (right, up, away from the sun). */
+static void outline(const f32 q[3][3], const f32 r[3], f32 o[OSK_SHADOW_CORNERS][3]) {
+    f32 d[2][2], n[3][2], t[2][2];
+    const f32 ax = q[2][0] - q[0][0], ay = q[2][1] - q[0][1], al = sqrtf(ax * ax + ay * ay);
+    for (int i = 0; i < 2; i++) {
+        const f32 x = q[i + 1][0] - q[i][0], y = q[i + 1][1] - q[i][1], l = sqrtf(x * x + y * y);
+        if (l > 0.5f) d[i][0] = x / l, d[i][1] = y / l;
+        else if (al > 0.5f) d[i][0] = ax / al, d[i][1] = ay / al;
+        else d[i][0] = 1.f, d[i][1] = 0.f; /* it points at the sun */
+    }
+    for (int i = 0; i < 2; i++) n[i * 2][0] = -d[i][1], n[i * 2][1] = d[i][0];
+    n[1][0] = n[0][0] + n[2][0], n[1][1] = n[0][1] + n[2][1];
+    const f32 m = sqrtf(n[1][0] * n[1][0] + n[1][1] * n[1][1]);
+    if (m > 0.3f) n[1][0] /= m, n[1][1] /= m;
+    else n[1][0] = n[0][0], n[1][1] = n[0][1]; /* bent back on itself */
+    for (int e = 0; e < 2; e++) { /* the ends are round: a point ahead, and the sides a little before the joint */
+        const f32 *j = q[e * 2], *f = d[e], s = e ? r[2] : -r[0];
+        t[e][0] = f[0] * s, t[e][1] = f[1] * s;
+        o[e * 4][0] = j[0] + t[e][0], o[e * 4][1] = j[1] + t[e][1], o[e * 4][2] = j[2];
+    }
+    for (int i = 0; i < 3; i++) {
+        const f32 w = i == 1 ? r[1] : 0.9f * r[i], bx = i == 1 ? 0.f : 0.42f * t[i >> 1][0], by = i == 1 ? 0.f : 0.42f * t[i >> 1][1];
+        f32 *a = o[1 + i], *b = o[7 - i];
+        a[0] = q[i][0] + bx - n[i][0] * w, a[1] = q[i][1] + by - n[i][1] * w, a[2] = q[i][2];
+        b[0] = q[i][0] + bx + n[i][0] * w, b[1] = q[i][1] + by + n[i][1] * w, b[2] = q[i][2];
+    }
+}
+
 static void placed(const f32 w[12], const f32 p[3], f32 out[3]) {
     for (int i = 0; i < 3; i++) out[i] = w[i * 4] * p[0] + w[i * 4 + 1] * p[1] + w[i * 4 + 2] * p[2] + w[i * 4 + 3];
 }
-u32 osk_shadow_rig_parts(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*model)[12], const f32 w[12], int coarse, u32 who,
-                         OskShadowPart *out, u32 max) {
+u32 osk_shadow_rig_parts(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*model)[12], const f32 w[12],
+                         const OskShadowSun *sun, int coarse, u32 who, OskShadowPart *out, u32 max) {
     make(g, s, model);
     const f32 scale = sqrtf(w[2] * w[2] + w[6] * w[6] + w[10] * w[10]);
     const int person = g->state == 1;
@@ -127,11 +168,16 @@ u32 osk_shadow_rig_parts(OskShadowRig *g, const OskAnimSkeleton *s, const f32 (*
             for (int i = 0; i < 3; i++) q[2][i] += d[i] * m;
         }
         OskShadowPart *o = &out[n++];
+        f32 at[3][3], r[3];
         for (int j = 0; j < 3; j++) {
-            placed(w, q[j], o->p[j]);
-            o->r[j] = (person ? k_part[k].r[j] : g->r[k]) * scale;
-            low = fminf(low, o->p[j][2] - o->r[j]);
+            f32 p[3];
+            placed(w, q[j], p);
+            r[j] = (person ? k_part[k].r[j] : g->r[k]) * scale;
+            low = fminf(low, p[2] - r[j]);
+            for (int i = 0; i < 3; i++) p[i] -= sun->from[i];
+            for (int i = 0; i < 3; i++) at[j][i] = p[0] * sun->axis[i][0] + p[1] * sun->axis[i][1] + p[2] * sun->axis[i][2];
         }
+        outline((const f32(*)[3])at, r, o->ring);
         o->who = who, o->much = 1.f;
     }
     for (u32 k = 0; k < n; k++) out[k].low = low;

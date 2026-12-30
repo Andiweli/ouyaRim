@@ -26,6 +26,7 @@
 #include "asset/mesh_occluder.h"
 #include "asset/mesh_runs.h"
 #include "asset/skin_view.h"
+#include "asset/mesh_cloud.h"
 #include "gfx/gfx_meshlod.h"
 #include "world/idle_motion.h"
 #include "asset/cart_wheels.h"
@@ -76,6 +77,7 @@ typedef struct ResMeta {
     u32 *deps; /* texture handles: mesh = material_count*RES_MAT_DEPS (diffuse, normal, glow, env, extra); terrain = 20 */
     f32 *terr_occ; /* terrain: 25 coarse conservative 5x5 heights + [25]=z_min, [26]=z_max (NULL if unavailable) */
     void *mesh_occ; /* mesh: OskMeshOccluder* conservative triangle occluder on main heap (NULL if ineligible) */
+    OskMeshCloud *cloud; /* skinned mesh: its outermost points (NULL = none) */
 } ResMeta;
 
 typedef struct ResSlot {
@@ -126,6 +128,7 @@ typedef struct ResSlot {
     void *io_skin_vb;  /* IO-thread malloc'd cached bind-pose VB copy for CPU skinning (claimed by mesh_create) */
     u32 io_skin_vb_bytes;
     OskSkinView *io_skv;  /* spheres around a body's pieces (claimed by mesh_create) */
+    OskMeshCloud *io_cloud; /* a body's outermost points (goes to the meta) */
     OskFxTrim *io_fx;     /* what is needed to leave out the transparent parts of haze (claimed by mesh_create) */
     f32 *io_edges;        /* per submesh: how far apart the vertices of a lit effect are (asset/mesh_edge.h) */
     OskMeshLevels *io_levels; /* the detail levels with what they lack at the open edges */
@@ -765,6 +768,7 @@ static void meta_free(ResSlot *s) {
     for (u32 i = 0; i < s->meta->dep_count; i++)
         if (s->meta->deps[i]) osk_res_release(s->meta->deps[i]);
     if (s->meta->mesh_occ) oskshim_free(s->meta->mesh_occ);
+    free(s->meta->cloud);
     oskshim_heap_free(R.meta_heap, s->meta);
     s->meta = NULL;
 }
@@ -1018,6 +1022,11 @@ int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]) {
     memcpy(mn, s->meta->bounds, sizeof(f32) * 3);
     memcpy(mx, s->meta->bounds + 3, sizeof(f32) * 3);
     return 1;
+}
+
+const OskMeshCloud *osk_res_mesh_cloud(OskResMesh h) {
+    ResSlot *s = slot_of(h, NULL);
+    return s && s->type == OSK_RES_MESH && s->meta ? s->meta->cloud : NULL;
 }
 
 int osk_res_timeline(OskResHandle h, OskResTimeline *out) {
@@ -1291,6 +1300,8 @@ static void slot_free_io(ResSlot *s) {
     s->io_fx = NULL;
     free(s->io_skv);
     s->io_skv = NULL;
+    free(s->io_cloud);
+    s->io_cloud = NULL;
     s->io_btr_count = 0;
     s->io_skin_mw_count = 0;
     s->io_skin_vb_bytes = 0;
@@ -1648,6 +1659,8 @@ static int on_mesh_payload(u32 idx) {
     free(subs_heap);
     m->submesh_count = (u16)(nsub - nblood);
     m->blood_count = (u16)nblood;
+    free(m->cloud);
+    m->cloud = s->io_cloud, s->io_cloud = NULL;
     if (s->io_occ_done) {
         if (s->io_occ) occluder_queue(make_handle(idx), (OskMeshOccluderInput *)s->io_occ);
         s->io_occ = NULL;
@@ -2086,7 +2099,11 @@ static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
             s->io_runs = osk_mesh_runs_build(pl, size, s->io_levels); /* (after the cells of a distant block's ground are in order) */
             s->io_fx = osk_fx_trim_build(pl, size);
             s->io_edges = osk_mesh_edges_build(pl, size);
-            s->io_skv = osk_skin_view_build(pl, size);
+#ifdef OSK_ANDROID
+            s->io_cloud = osk_mesh_cloud_build(pl, size);
+#else
+            s->io_skv = osk_skin_view_build(pl, size); /* (the OpenGL renderers do not ask) */
+#endif
         }
     }
     s->io_occ_done = 1;
@@ -2308,6 +2325,9 @@ OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 
     s->dst = dst;
     s->cookie = cookie;
     s->pend_bytes = size;
+#ifdef OSK_ANDROID
+    s->io_cloud = osk_mesh_cloud_build(payload, size);
+#endif
     hash_insert(idx);
     R.stats.slots_used++;
     if (R.tl) memset(&R.tl[idx], 0, sizeof R.tl[idx]);
@@ -2316,6 +2336,7 @@ OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 
         gpu_alloc_cancel(OSK_RES_MESH, cookie);
         R.stats.type[OSK_RES_MESH].in_flight_bytes -= size;
         meta_free(s);
+        free(s->io_cloud);
         slot_free(idx);
         return 0;
     }
@@ -2946,6 +2967,7 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->io_runs = NULL;
     s->io_fx = NULL;
     s->io_skv = NULL;
+    s->io_cloud = NULL;
     s->io_ls_verts = 0;
     s->io_at_mats = 0;
     s->io_ls_patched = s->io_ls_stale = s->io_at_stale = s->io_patched = 0;

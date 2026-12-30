@@ -125,7 +125,7 @@ int osk_body_clip_bone(int clip, const char *bone, f32 t, f32 out[12]);
 u32 osk_body_clip_events(int clip, f32 t0, f32 t1, OskAnimEventFn fn, void *user); /* t1 at the end: with those at the very end */
 void osk_body_set_props(const void *aobj); /* the 'AOBJ' table: what is held while a clip plays */
 /* The capsules of the player's body as last drawn, from outside (0 in first person). */
-u32 osk_body_shadows(OskShadowPart *out, u32 max);
+u32 osk_body_shadows(const OskShadowSun *sun, OskShadowPart *out, u32 max);
 u32 osk_body_build_draws(const OskFrameView *view, OskDrawList *out);
 const OskBodyStats *osk_body_stats(void);
 

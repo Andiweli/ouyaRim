@@ -12,6 +12,7 @@
 #define MIN_SUN 0.12f   /* the sun's height (sine) below which nothing throws one */
 #define NEAR_MARGIN 6.f
 #define RING OSK_SHADOW_RING
+OSK_STATIC_ASSERT(OSK_SHADOW_CORNERS == OSK_SHADOW_RING, "the corners of an outline");
 
 static struct {
     int on;
@@ -64,35 +65,6 @@ static void ground_tint(const OskFrameView *v, f32 dist, f32 out[3]) {
 
 static f32 dot3(const f32 *a, const f32 *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
-/* The outline of a part as the sun sees it, the same way round for all, and how deep each of its corners lies. q: the joints
- * (right, up, away from the sun). */
-static void outline(const f32 q[3][3], const f32 r[3], f32 o[RING][3]) {
-    f32 d[2][2], n[3][2], t[2][2];
-    const f32 ax = q[2][0] - q[0][0], ay = q[2][1] - q[0][1], al = sqrtf(ax * ax + ay * ay);
-    for (int i = 0; i < 2; i++) {
-        const f32 x = q[i + 1][0] - q[i][0], y = q[i + 1][1] - q[i][1], l = sqrtf(x * x + y * y);
-        if (l > 0.5f) d[i][0] = x / l, d[i][1] = y / l;
-        else if (al > 0.5f) d[i][0] = ax / al, d[i][1] = ay / al;
-        else d[i][0] = 1.f, d[i][1] = 0.f; /* it points at the sun */
-    }
-    for (int i = 0; i < 2; i++) n[i * 2][0] = -d[i][1], n[i * 2][1] = d[i][0];
-    n[1][0] = n[0][0] + n[2][0], n[1][1] = n[0][1] + n[2][1];
-    const f32 m = sqrtf(n[1][0] * n[1][0] + n[1][1] * n[1][1]);
-    if (m > 0.3f) n[1][0] /= m, n[1][1] /= m;
-    else n[1][0] = n[0][0], n[1][1] = n[0][1]; /* bent back on itself */
-    for (int e = 0; e < 2; e++) { /* the ends are round: a point ahead, and the sides a little before the joint */
-        const f32 *j = q[e * 2], *f = d[e], s = e ? r[2] : -r[0];
-        t[e][0] = f[0] * s, t[e][1] = f[1] * s;
-        o[e * 4][0] = j[0] + t[e][0], o[e * 4][1] = j[1] + t[e][1], o[e * 4][2] = j[2];
-    }
-    for (int i = 0; i < 3; i++) {
-        const f32 w = i == 1 ? r[1] : 0.9f * r[i], bx = i == 1 ? 0.f : 0.42f * t[i >> 1][0], by = i == 1 ? 0.f : 0.42f * t[i >> 1][1];
-        f32 *a = o[1 + i], *b = o[7 - i];
-        a[0] = q[i][0] + bx - n[i][0] * w, a[1] = q[i][1] + by - n[i][1] * w, a[2] = q[i][2];
-        b[0] = q[i][0] + bx + n[i][0] * w, b[1] = q[i][1] + by + n[i][1] * w, b[2] = q[i][2];
-    }
-}
-
 static f32 clamp01(f32 x) { return x < 0.f ? 0.f : x > 1.f ? 1.f : x; }
 
 void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList *list) {
@@ -111,9 +83,13 @@ void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList 
     if (strong <= 0.f) return;
     OskShadowPart own[OSK_SHADOW_RIG_MAX];
     player_sun = osk_shadow_in_sun(player_sun);
-    const u32 no = player_sun > 0.02f ? osk_body_shadows(own, OSK_SHADOW_RIG_MAX) : 0;
+    /* A space of the sun's own: right (level), up, and away from it. There a body's shadow is its outline, pulled along the
+     * third axis, and the graphics chip turns it back into the world. */
+    OskShadowSun space;
+    osk_shadow_sun(&space, v->sun_dir, v->cam_pos);
+    const u32 no = player_sun > 0.02f ? osk_body_shadows(&space, own, OSK_SHADOW_RIG_MAX) : 0;
     u32 na = 0;
-    const OskShadowPart *act = osk_actors_shadows(&na);
+    const OskShadowPart *act = osk_actors_shadows(&space, &na);
     if (!(no + na)) return;
     const u32 max = no + na;
     /* who throws how much of one: the whole ones together, the others by themselves, or with whoever is nearest */
@@ -122,9 +98,7 @@ void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList 
     u32 groups = 1, count[OSK_SHADOW_GROUPS] = {0}, who = ~0u, g = 0, n = 0;
     for (u32 i = 0; i < max; i++) {
         const OskShadowPart *p = i < no ? &own[i] : &act[i - no];
-        f32 a[3];
-        for (int k = 0; k < 3; k++) a[k] = p->p[2][k] - v->cam_pos[k];
-        dist[i] = sqrtf(dot3(a, a));
+        dist[i] = sqrtf(dot3(p->ring[0], p->ring[0]));
         if (p->who != who) {
             who = p->who;
             /* (one tint for all: those far off in the fog would be too dark) */
@@ -147,13 +121,8 @@ void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList 
     OskShadowDraw *d = (OskShadowDraw *)osk_frame_alloc(sizeof *d, 16);
     f32 (*vb)[3] = d ? (f32(*)[3])osk_frame_alloc((size_t)n * 2u * RING * 12u, 16) : NULL;
     if (!vb) return;
-    /* A space of the sun's own: right (level), up, and away from it. There a body's shadow is its outline, pulled along the
-     * third axis, and the graphics chip turns it back into the world. */
     f32 (*ax)[3] = d->axis;
-    const f32 *sun = v->sun_dir, sl = 1.f / sqrtf(dot3(sun, sun)), flat = sqrtf(sun[0] * sun[0] + sun[1] * sun[1]);
-    for (int k = 0; k < 3; k++) ax[2][k] = -sun[k] * sl;
-    ax[0][0] = flat > 1e-3f ? -ax[2][1] / (flat * sl) : 1.f, ax[0][1] = flat > 1e-3f ? ax[2][0] / (flat * sl) : 0.f, ax[0][2] = 0.f;
-    ax[1][0] = ax[2][1] * ax[0][2] - ax[2][2] * ax[0][1], ax[1][1] = ax[2][2] * ax[0][0] - ax[2][0] * ax[0][2], ax[1][2] = ax[2][0] * ax[0][1] - ax[2][1] * ax[0][0];
+    memcpy(ax, space.axis, sizeof space.axis);
     /* the near plane's middle, and how far its corners are from it: a volume that comes that close is counted from behind */
     const f32 f = v->proj[14] < 0.f ? -1.f : 1.f; /* (w = f * z of the eye) */
     const f32 h = v->z_near * tanf(0.5f * v->fov_y), room = h * 2.04f + NEAR_MARGIN;
@@ -174,13 +143,8 @@ void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList 
         for (u32 i = 0; i < max; i++) {
             if (in_group[i] != g) continue;
             const OskShadowPart *p = i < no ? &own[i] : &act[i - no];
-            f32 q[3][3], a[3];
-            for (int j = 0; j < 3; j++) {
-                for (int k = 0; k < 3; k++) a[k] = p->p[j][k] - v->cam_pos[k];
-                for (int k = 0; k < 3; k++) q[j][k] = dot3(a, ax[k]);
-            }
-            f32 o[RING][3], end[RING], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
-            outline((const f32(*)[3])q, p->r, o);
+            const f32 (*o)[3] = p->ring;
+            f32 end[RING], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
             const f32 floor = osk_shadow_floor(p->low, v->sun_dir[2]) - v->cam_pos[2];
             for (int k = 0; k < RING; k++) {
                 end[k] = (floor - o[k][1] * ax[1][2]) / ax[2][2];
