@@ -312,6 +312,19 @@ static void sub_center(const GlMesh *g, const GlSub *d, const f32 M[12], f32 c[3
     *r = s[3] * sqrtf(M[0] * M[0] + M[4] * M[4] + M[8] * M[8]);
 }
 
+/* The OUYA lowers the clock of its graphics chip from 520 to 200 MHz as soon as that has nothing to do for a moment, and brings it
+ * back in steps. The driver hands work over when its buffer is full: the chip ran dry in every picture and worked at 390 to 470 MHz
+ * on average. A hand-over every two milliseconds keeps it higher (Whiterun from the castle's stairs: 15 -> 20 pictures a second, less
+ * where there is less to draw). Shorter steps cost more than they bring. */
+#define HAND_OVER_US 2000u
+static u32 s_handed;
+static void hand_over(void) {
+    const u32 t = now_us();
+    if (t - s_handed < HAND_OVER_US) return;
+    glFlush();
+    s_handed = t;
+}
+
 static void elements(u32 first, u32 count) {
 #ifdef OSK_PROF
     extern int g_prof_mode;
@@ -331,6 +344,7 @@ static void elements(u32 first, u32 count) {
 #endif
     glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_SHORT, (const void *)(uintptr_t)(first * 2));
     gl_count_draw(count / 3);
+    hand_over();
 }
 
 /* particles: camera-facing quads built here */
@@ -1235,6 +1249,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
     static u32 cap;
     if (!g_gl.in_frame) return;
     const u32 t0 = now_us();
+    s_handed = t0;
     V = view, s_list = list, s_veil = 0;
     s_proj_scale = UI_H * .5f / tanf(.5f * (view->fov_y > .01f ? view->fov_y : 1.134f));
     gl_frame_block(view);

@@ -4,6 +4,7 @@
 
 - The film with the Bethesda logo runs before the title, while the game loads. Any button skips it. It is not part of the app: make `intro.mp4` from your own copy of Skyrim (see the README) and put it next to the game data. Without the file everything starts as before.
 - Streams and channels flow along their beds: those of Whiterun, Markarth and the tundra ran across them or uphill. The original lets their waves follow the shape of the stream, and that was missing here. No new game data needed.
+- Faster with wide views over a town, with the same picture: the OUYA slows its graphics chip down whenever that waits for a moment, which happened in every frame. It is now given its work in small portions and keeps its speed. From the stairs of Dragonsreach over Whiterun that gives 20 instead of 15 frames a second on average, further down 22 instead of 21.
 
 ## 1.4.0
 
