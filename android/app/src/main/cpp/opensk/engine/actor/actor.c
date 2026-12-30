@@ -600,7 +600,8 @@ typedef struct Actor {
     u8 q_act_aim, d_aim; f32 q_act_at[3], d_aim_at[3]; /* issue #4: where the shout goes (its ShoutTarget), for this shout */
     f32 d_beat, q_retry_t;
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt, d_ground_dur; /* d_gt / d_ground_dur: ground stay */
-    f32 d_ahead[3];      /* on the wing: how far off something built is, left, before and right of it (0 = nothing) */
+    f32 d_ahead[5];      /* on the wing: how far off something built is, from one wing's end to the other's (0 = nothing) */
+    f32 d_off[2];        /* on the wing: how fast it keeps off what is built beside it */
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
     f32 d_roar;          /* issue #4: seconds to its next roar in flight */
     u8 d_rend_req;       /* T-QUEST6: Dragonrend hit: land now (handled in dragon_behave, which has the collision) */
@@ -4404,6 +4405,7 @@ static void cev(const Actor *a, u32 ev, u32 form, const f32 pos[3]);
 #define DRAGON_FLY_V 900.f
 #define DRAGON_GROUND_MIN_S 8.0f       /* GMST fCombatGroundAttackTimeMin */
 #define DRAGON_GROUND_MAX_S 17.0f      /* GMST fCombatGroundAttackTimeMax */
+#define DRAGON_LAND_FROM 400.f        /* no higher over the place when it begins to land */
 #define DRAGON_LAND_SEARCH_DIST 3000.0f /* fDragonLandingForPlayerSearchDist:GENERAL */
 #define DRAGON_LAND_NAV_SIZE 250.0f     /* fDragonLandingForPlayerNavMeshSize:GENERAL */
 #define DRAGON_BREATH_RANGE 2000.f
@@ -4460,17 +4462,19 @@ static int d_sees(const Actor *a, const OskCollisionWorld *col, const f32 T[3]) 
     return !d_wall(col, o, t, 40.f);
 }
 /* On the wing it goes over what stands in its way (a tower is higher than it circles): from 900 units off it climbs, nearer than
- * 380 it does nothing else, and it comes down again only where there is nothing built under it. A row across its wings a frame. */
+ * 380 it does nothing else, and it comes down again only where there is nothing built under it. A row across its wings a frame,
+ * from one end to the other. */
+#define DRAGON_WING 640.f /* how far a wing of its reaches when it beats them */
 static void d_fly_over(Actor *a, const OskCollisionWorld *col, f32 to[3]) {
     const f32 *at = a->pos, dx = to[0] - at[0], dy = to[1] - at[1], l = sqrtf(dx * dx + dy * dy);
     if (!col) return;
     const f32 ux = l > 1.f ? dx / l : sinf(a->heading), uy = l > 1.f ? dy / l : cosf(a->heading), r = l + 250.f < 900.f ? l + 250.f : 900.f;
     const u32 k = G.frame % OSK_ARRAY_COUNT(a->d_ahead);
-    const f32 w = 220.f * ((f32)k - 1.f), dir[3] = {ux, uy, 0.f};
+    const f32 w = DRAGON_WING * 0.5f * a->scale * ((f32)k - 2.f), dir[3] = {ux, uy, 0.f};
     OskRayHit hit;
     a->d_ahead[k] = 0.f;
     for (int low = 0; low < 2; low++) { /* (its back, and what hangs under it) */
-        const f32 o[3] = {at[0] - uy * w, at[1] + ux * w, at[2] + (low ? -180.f : 150.f)};
+        const f32 o[3] = {at[0] - uy * w, at[1] + ux * w, at[2] + (low ? -400.f : 150.f)};
         if (osk_collision_raycast(col, o, dir, r, &hit) && !hit.terrain && (a->d_ahead[k] <= 0.f || hit.distance < a->d_ahead[k])) a->d_ahead[k] = hit.distance + 1.f;
     }
     f32 near = 1e9f;
@@ -4479,11 +4483,23 @@ static void d_fly_over(Actor *a, const OskCollisionWorld *col, f32 to[3]) {
     if (near < 1e9f && !d_wall(col, back, up, 0.f)) { /* (under the roof of a cave it goes as it did) */
         if (to[2] < at[2] + 600.f) to[2] = at[2] + 600.f;
         if (near < 380.f) to[0] = at[0] + ux, to[1] = at[1] + uy;
-    } else if (to[2] < at[2] && osk_collision_raycast(col, under, down, 500.f, &hit) && !hit.terrain && to[2] < hit.point[2] + 320.f) to[2] = hit.point[2] + 320.f;
+    } else if (to[2] < at[2] && osk_collision_raycast(col, under, down, 700.f, &hit) && !hit.terrain && to[2] < hit.point[2] + 540.f) to[2] = hit.point[2] + 540.f;
 }
-/* Room for a dragon to come down at p: level ground, nothing in the way, nothing over it. */
+/* What is built nearer than its wings reach pushes it off to the other side: taking off by a tower, or hovering there, it beat them
+ * right through the wall. One look a frame, round it in eight. */
+static void d_keep_off(Actor *a, const OskCollisionWorld *col, f32 dt) {
+    const f32 w = a->heading + 0.7853982f * (f32)(G.frame & 7u), dir[3] = {sinf(w), cosf(w), 0.f}, o[3] = {a->pos[0], a->pos[1], a->pos[2] + 160.f * a->scale};
+    const f32 want = (DRAGON_WING + 120.f) * a->scale, less = 1.f - (dt < 0.2f ? dt : 0.2f) * 4.f;
+    OskRayHit hit;
+    for (int k = 0; k < 2; k++) a->d_off[k] *= less;
+    if (col && osk_collision_raycast(col, o, dir, want, &hit) && !hit.terrain)
+        for (int k = 0; k < 2; k++) a->d_off[k] -= dir[k] * (want - hit.distance) * 40.f * (dt < 0.05f ? dt : 0.05f);
+    for (int k = 0; k < 2; k++) a->pos[k] += a->d_off[k] * dt;
+}
+/* Room for a dragon to come down at p: level ground, nothing in the way, nothing over it. 2: room for its wings as well. */
 #define DRAGON_ROOM 480.f
 static int d_room(const OskCollisionWorld *col, const f32 p[3]) {
+    int wide = 1;
     for (int i = 0; i < 4; i++) {
         const f32 x = p[0] + (i & 1 ? 150.f : -150.f), y = p[1] + (i & 2 ? 150.f : -150.f), low[3] = {x, y, p[2] + 200.f}, high[3] = {x, y, p[2] + 2000.f};
         if (!G.loc.cell && d_wall(col, low, high, 0.f)) return 0;
@@ -4493,9 +4509,13 @@ static int d_room(const OskCollisionWorld *col, const f32 p[3]) {
         OskRayHit hit;
         int ok = 0;
         const f32 z = ground_any(col, p[0] + dir[0] * DRAGON_ROOM, p[1] + dir[1] * DRAGON_ROOM, p[2], &ok);
-        if (!ok || fabsf(z - p[2]) > 140.f || osk_collision_raycast(col, o, dir, DRAGON_ROOM, &hit)) return 0;
+        if (!ok || fabsf(z - p[2]) > 140.f) return 0;
+        if (osk_collision_raycast(col, o, dir, DRAGON_WING * 1.5f, &hit)) {
+            if (hit.distance < DRAGON_ROOM) return 0;
+            if (!hit.terrain) wide = 0;
+        }
     }
-    return 1;
+    return wide ? 2 : 1;
 }
 static f32 d_roll_ground_dur(Actor *a) {
     return DRAGON_GROUND_MIN_S + (DRAGON_GROUND_MAX_S - DRAGON_GROUND_MIN_S) * rng_f(&a->rng);
@@ -4507,6 +4527,7 @@ static int d_find_landing(Actor *a, const OskCollisionWorld *col, const f32 T[3]
     static const f32 kAngOff[4] = {0.f, 1.0472f, -1.0472f, 3.1416f};
     const f32 base_ang = atan2f(a->pos[0] - T[0], a->pos[1] - T[1]);
     const int check_nav = G.nav_ok && osk_nav_stats()->cells_loaded > 0;
+    int found = 0;
     for (u32 ri = 0; ri < 4; ri++) {
         const f32 rad = kRadii[ri];
         if (rad > DRAGON_LAND_SEARCH_DIST) continue;
@@ -4516,13 +4537,14 @@ static int d_find_landing(Actor *a, const OskCollisionWorld *col, const f32 T[3]
             int gok = 0;
             cand[2] = ground_any(col, cand[0], cand[1], T[2], &gok);
             if (!gok) cand[2] = d_terrain(col, cand[0], cand[1], T[2]);
-            if (!d_room(col, cand)) continue;
+            const int room = d_room(col, cand);
+            if (!room || (found && room < 2)) continue;
             if (check_nav && osk_nav_area_near(cand, DRAGON_LAND_NAV_SIZE) < DRAGON_LAND_NAV_SIZE) continue;
-            memcpy(out, cand, sizeof cand);
-            return 1;
+            memcpy(out, cand, sizeof cand), found = 1; /* (the nearest, if none has room for its wings) */
+            if (room == 2) return 1;
         }
     }
-    return 0;
+    return found;
 }
 /* Actor.SetForcedLandingMarker, near enough to the one it fights (MQ301: Odahviing on the Great Porch, short of the trap) */
 static int d_forced_landing(const Actor *a, const f32 T[3], f32 at[3]) {
@@ -4848,7 +4870,8 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         d_fly_over(a, col, p);
         d_fly_to(a, S, p, DRAGON_FLY_V, dt);
         const f32 lx = pp[0] - a->pos[0], ly = pp[1] - a->pos[1];
-        if (lx * lx + ly * ly < 200.f * 200.f || a->d_t > 15.f) { d_state(a, DS_PERCH); a->d_z0 = a->pos[2]; }
+        if (lx * lx + ly * ly < 200.f * 200.f && (a->pos[2] - pp[2] < DRAGON_LAND_FROM + 100.f || a->d_t > 15.f)) { d_state(a, DS_PERCH); a->d_z0 = a->pos[2]; }
+        else if (a->d_t > 15.f) { d_state(a, DS_CIRCLE); a->d_ang = atan2f(-tdx, -tdy); a->d_lap = 0.f; a->d_perch = 0; } /* (it does not get there) */
         return 1;
     }
     case DS_PERCH: {
@@ -4900,6 +4923,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         d_play(a, CLIP_D_TAKEOFF, 0);
         f32 dur = d_dur(S, CLIP_D_TAKEOFF, 2.5f), k = a->d_clip_t / dur;
         d_ground_pose(a, dt);
+        d_keep_off(a, col, dt);
         a->pos[2] = a->d_z0 + 700.f * (k > 1.f ? 1.f : k * k);
         if (k >= 1.f) { d_state(a, DS_CIRCLE); a->d_ang = atan2f(-tdx, -tdy); a->d_lap = 0.f; d_stop(a); }
         return 1;
@@ -4914,6 +4938,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         if (p[2] < floor) p[2] = floor;
         d_fly_over(a, col, p);
         d_fly_to(a, S, p, DRAGON_FLY_V * 1.6f, dt);
+        d_keep_off(a, col, dt);
         if (a->d_lap >= 3.7f) { /* ~0.6 lap */
             a->d_laps++;
             int perch = -1;
@@ -4943,6 +4968,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
     }
     case DS_HOVER_BREATH: {
         d_ground_pose(a, dt);
+        d_keep_off(a, col, dt);
         d_face(a, T[0], T[1], 1.5f, dt);
         if (d_breath(a, S, col, 1, dt)) { d_state(a, DS_CIRCLE); a->d_ang = atan2f(-tdx, -tdy); a->d_bcool = 6.f; d_stop(a); }
         return 1;
@@ -4953,6 +4979,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         d_fly_over(a, col, p);
         d_fly_to(a, S, p, DRAGON_FLY_V, dt);
         f32 lx = a->d_land[0] - a->pos[0], ly = a->d_land[1] - a->pos[1];
+        if (lx * lx + ly * ly > DRAGON_WING * DRAGON_WING) d_keep_off(a, col, dt);
         if (lx * lx + ly * ly < 160.f * 160.f) { d_state(a, DS_LAND); a->d_z0 = a->pos[2]; }
         else if (a->d_t > 15.f) { /* it does not get there: down where it is, if there is room, else another round */
             f32 here[3] = {a->pos[0], a->pos[1], tz};
@@ -4963,6 +4990,18 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         return 1;
     }
     case DS_LAND: {
+        if (!(a->d_on && a->d_clip == CLIP_D_LAND)) { /* high over the place or far from it: there first. The landing takes as long from
+                                                       * anywhere, and from over a tower it was on the ground at once. */
+            const f32 lx = a->d_land[0] - a->pos[0], ly = a->d_land[1] - a->pos[1];
+            if (a->d_t < 12.f && (a->pos[2] - a->d_land[2] > DRAGON_LAND_FROM || lx * lx + ly * ly > 400.f * 400.f)) {
+                const f32 p[3] = {a->d_land[0], a->d_land[1], a->d_land[2] + DRAGON_LAND_FROM - 150.f};
+                d_stop(a);
+                d_fly_to(a, S, p, DRAGON_FLY_V, dt);
+                if (lx * lx + ly * ly < 32.f * 32.f) d_face(a, T[0], T[1], 1.0f, dt);
+                a->d_z0 = a->pos[2];
+                return 1;
+            }
+        }
         d_play(a, CLIP_D_LAND, 0);
         d_ground_pose(a, dt);
         d_face(a, T[0], T[1], 1.0f, dt);
