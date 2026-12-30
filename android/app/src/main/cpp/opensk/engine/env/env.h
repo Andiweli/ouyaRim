@@ -232,6 +232,8 @@ void osk_env_set_imod(OskEnv *env, const OskEnvImod *m);
 /* The eye is under water of this kind from the next update on (NULL = it is not). */
 void osk_env_set_water(OskEnv *env, const OskEnvWater *w);
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v);
+/* For osk_gfx_set_water_night: 0 by day and where there is no sky .. 1 by night. */
+f32 osk_env_water_night(const OskFrameView *v);
 
 /* ---- building blocks (exposed for tools and tests) ---- */
 const OskEnvWeather *osk_env_find_weather(const OskEnv *env, u32 form_id);

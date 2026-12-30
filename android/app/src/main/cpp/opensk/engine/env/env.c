@@ -801,6 +801,14 @@ void osk_env_set_imod(OskEnv *env, const OskEnvImod *m)
     else env->imod.active = 0;
 }
 
+f32 osk_env_water_night(const OskFrameView *v)
+{
+    if (!v->env_valid || v->interior || v->sky_mode == OSK_SKY_NONE) return 0.0f;
+    const f32 h = v->time_of_day, up = (8.0f - h) / 2.5f, down = (h - 18.0f) / 2.5f; /* from 5:30 to 8, from 18 to 20:30 */
+    const f32 n = h < 12.0f ? up : down;
+    return n < 0.0f ? 0.0f : n > 1.0f ? 1.0f : n;
+}
+
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
 {
     for (int i = 0; i < 3; i++) {

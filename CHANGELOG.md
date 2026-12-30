@@ -13,6 +13,7 @@
   - The statistics page of the journal counts.
   - Dwemer gears and fans turn, hawks fly, and distant land seen from the walled cities is whole.
 - Water in caves and rooms reflects the light of the room.
+- Rivers and lakes can be told from their banks at night. The water was so clear and dark that a shallow river looked dry.
 - Everything ouyaRim corrected or added is still in it: the preview pictures of saved games, the pick in the keyhole, object shadows, the Performance page and the speed-ups of 1.3.0b.
 - The clouds around the mountains stay. OpenSK-Vita 1.4.0 took them out for speed; here they can be switched off under Settings, Performance.
 - Faster where waterfalls and rapids are in the distance: their spray and foam are hundreds of small pieces, and those that look alike are now drawn in one go. On the road above the falls east of Riverwood that gives 21 to 23 instead of 10 frames a second, with the same picture. Elsewhere about as fast as 1.3.0b.

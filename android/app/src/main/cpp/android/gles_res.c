@@ -268,6 +268,14 @@ void osk_gfx_set_water_types(const OskWaterHeader *t) {
     void gl_water_refresh(void);
     gl_water_refresh();
 }
+static f32 s_wt_night;
+void osk_gfx_set_water_night(f32 night) {
+    const f32 n = floorf(OSK_MIN(OSK_MAX(night, 0.f), 1.f) * 16.f + .5f) / 16.f; /* (each step makes the blocks anew) */
+    if (n == s_wt_night) return;
+    s_wt_night = n;
+    void gl_water_refresh(void);
+    gl_water_refresh();
+}
 static const OskWaterType *wt_find(u32 form) {
     for (u32 i = 0; i < s_wt_n; i++)
         if (s_wt[i].form_id == form) return &s_wt[i];
@@ -307,6 +315,16 @@ static void water_block(f32 (*b)[4], const OskMaterial *m) { /* as vita/gfx_reso
     b[OSK_M_EXTRA1][1] = t->noise_amplitude[0] + t->noise_amplitude[1] + t->noise_amplitude[2];
     b[OSK_M_EXTRA1][2] = t->sun_sparkle_magnitude;
     b[OSK_M_EXTRA1][3] = sqrtf((t->sun_sparkle_power > 1.f ? t->sun_sparkle_power : 64.f) * .7213f);
+    /* By night no sun glitters and the sky it mirrors is nearly black: what was left was the bed, as bright as beside the water, and
+     * a shallow river looked dry. More of the water itself then, in the colour it mirrors, and less of the bed. */
+    const f32 n = s_wt_night;
+    for (int i = 0; i < 3 && n > 0.f; i++) {
+        b[OSK_M_EMIT][i] += (b[OSK_M_PARAMS][i] - b[OSK_M_EMIT][i]) * .75f * n;
+        b[OSK_M_SPEC][i] += (b[OSK_M_PARAMS][i] - b[OSK_M_SPEC][i]) * .75f * n;
+    }
+    if (b[OSK_M_EMIT][3] < .25f) b[OSK_M_EMIT][3] += (.25f - b[OSK_M_EMIT][3]) * n;
+    b[OSK_M_SPEC][3] *= 1.f - n;
+    b[OSK_M_UV][3] *= 1.f - .5f * n;
 }
 
 static void mat_block(f32 (*b)[4], const OskMaterial *m, const GlMesh *g, int synth) { /* as build_material_block there */

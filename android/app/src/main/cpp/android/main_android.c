@@ -52,6 +52,7 @@
 #include <malloc.h>
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
+#include "env/env.h"
 #include "chargen/chargen.h"
 #include "app/app_skills.h"
 #include "game/settings.h"
@@ -2434,6 +2435,7 @@ int osk_android_main(void) {
         osk_gfx_set_sky_night(&seen->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_sky_statics(seen->sky_statics, seen->sky_static_count); /* C6: auroras, Sovngarde's sky (skyfx.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
+        osk_gfx_set_water_night(seen->view.world_map ? 0.f : osk_env_water_night(&seen->view));
         {
             const OskGfxWeather gw = {{seen->weather_wind_dir[0], seen->weather_wind_dir[1]}, seen->weather_wind_speed,
                                       seen->weather_cover,

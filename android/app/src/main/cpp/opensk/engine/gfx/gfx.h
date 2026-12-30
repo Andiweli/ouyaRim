@@ -298,6 +298,8 @@ void osk_gfx_decal_update(f32 dt);
  * shapes) take shallow/deep/reflection colours, fresnel, opacity, normal scroll and sun specular from this table
  * (osk_world_water_table()). Copied; cheap to call every frame (pointer compare). NULL = built-in defaults. */
 void osk_gfx_set_water_types(const OskWaterHeader *table);
+/* 0 by day .. 1 by night (osk_env_water_night): more of the water's surface, less of the bed under it. Cheap to call every frame. */
+void osk_gfx_set_water_night(f32 night);
 
 /* Real-time directional shadow map + dynamic Skyrim-style macro sun-visibility map. */
 #define OSK_SH_WANT_MOVERS 1
