@@ -1,6 +1,8 @@
 package com.ast.ouyarim;
 
 import android.app.Activity;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.InputDevice;
@@ -9,8 +11,12 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 
 /** Shows the game's surface and passes the controller on; the game itself is native. */
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
@@ -18,6 +24,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     static native void nativeStart(String writeDir, String pakDir);
     static native void nativeSurface(Surface surface);
+    static native void nativeIntro(boolean on);
     static native void nativePause(boolean paused);
     static native void nativeButton(int mask, boolean down);
     static native void nativeAxes(float lx, float ly, float rx, float ry);
@@ -32,16 +39,69 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         SurfaceView v = new SurfaceView(this);
         v.getHolder().setFixedSize(960, 544);
         v.getHolder().addCallback(this);
-        setContentView(v);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(v);
+        setContentView(root);
         File write = new File(Environment.getExternalStorageDirectory(), "ouyaRim");
         write.mkdirs();
         File pak = new File("/mnt/usbdrive/ouyaRim");
         if (!pak.isDirectory()) pak = write;
+        // The film before the title (intro.mp4, made by the player from the original's BGS_Logo.bik): it runs while the game loads.
+        File intro = new File(pak, "intro.mp4");
+        if (!intro.isFile()) intro = new File(write, "intro.mp4");
+        if (!shown && intro.isFile() && !new File(write, "script.txt").exists()) playIntro(root, intro);
+        shown = true;
         nativeStart(write.getPath(), pak.getPath());
     }
 
+    private static boolean shown; // once a start: the game itself outlives the activity
+    private SurfaceView film; // while the intro is there
+    private MediaPlayer player;
+
+    private void playIntro(FrameLayout root, final File f) {
+        nativeIntro(true); // the title waits for it
+        film = new SurfaceView(this);
+        film.setZOrderMediaOverlay(true); // over the game's surface
+        film.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) {
+                if (film == null || player != null) return;
+                player = new MediaPlayer();
+                try {
+                    FileInputStream in = new FileInputStream(f); // the media server itself may not read the USB drive
+                    try { player.setDataSource(in.getFD()); } finally { in.close(); }
+                    player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                    player.setDisplay(h);
+                    player.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                        @Override public void onPrepared(MediaPlayer m) { if (m == player) m.start(); }
+                    });
+                    player.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                        @Override public void onCompletion(MediaPlayer m) { endIntro(); }
+                    });
+                    player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                        @Override public boolean onError(MediaPlayer m, int what, int extra) { endIntro(); return true; }
+                    });
+                    player.prepareAsync();
+                } catch (IOException | RuntimeException e) { endIntro(); } // not a film: on without it
+            }
+            @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) { }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { endIntro(); }
+        });
+        root.addView(film);
+    }
+
+    /** Over, skipped, broken, or the player went to the system's menu. */
+    private void endIntro() {
+        if (film == null) return;
+        SurfaceView v = film;
+        film = null;
+        if (player != null) player.release();
+        player = null;
+        v.setVisibility(View.GONE);
+        nativeIntro(false);
+    }
+
     @Override protected void onResume() { super.onResume(); nativePause(false); }
-    @Override protected void onPause() { nativePause(true); super.onPause(); }
+    @Override protected void onPause() { endIntro(); nativePause(true); super.onPause(); }
 
     @Override public void surfaceCreated(SurfaceHolder h) { }
     @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) { nativeSurface(h.getSurface()); }
@@ -70,6 +130,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int m = button(e.getKeyCode());
         if (m == 0) return super.dispatchKeyEvent(e);
+        if (film != null) { // any button skips the intro
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) endIntro();
+            return true;
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN) { if (e.getRepeatCount() == 0) nativeButton(m, true); }
         else if (e.getAction() == KeyEvent.ACTION_UP) nativeButton(m, false);
         return true;

@@ -135,6 +135,27 @@ int osk_android_window_ok(unsigned gen) {
     return ok;
 }
 
+/* ---- the film before the title (MainActivity.java): the game loads meanwhile, then waits here ---- */
+static int s_intro;
+void osk_android_intro_wait(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += 20; /* a player that never tells its end must not hold the game */
+    pthread_mutex_lock(&s_mx);
+    if (s_intro) LOGI("intro: loaded, waiting for its end");
+    while (s_intro && pthread_cond_timedwait(&s_cv, &s_mx, &t) == 0) { }
+    s_intro = 0;
+    pthread_mutex_unlock(&s_mx);
+}
+JNIEXPORT void JNICALL Java_com_ast_ouyarim_MainActivity_nativeIntro(JNIEnv *env, jclass cl, jboolean on) {
+    (void)env; (void)cl;
+    LOGI("intro: %s", on ? "on" : "over");
+    pthread_mutex_lock(&s_mx);
+    s_intro = on;
+    pthread_cond_broadcast(&s_cv);
+    pthread_mutex_unlock(&s_mx);
+}
+
 /* ---- game thread ---- */
 int osk_android_main(void);
 static void *game_thread(void *a) {

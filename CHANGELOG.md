@@ -1,5 +1,9 @@
 # ouyaRim changelog
 
+## 1.4.0a
+
+- The film with the Bethesda logo runs before the title, while the game loads. Any button skips it. It is not part of the app: make `intro.mp4` from your own copy of Skyrim (see the README) and put it next to the game data. Without the file everything starts as before.
+
 ## 1.4.0
 
 - Engine updated to OpenSK-Vita 1.4.0. The most noticeable of it:

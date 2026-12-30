@@ -15,6 +15,7 @@ const char *osk_path_map(const char *path, int write, char *buf, size_t cap);
 FILE *osk_android_fopen(const char *path, const char *mode);
 int osk_android_remove(const char *path);
 void osk_android_exit(int code);
+void osk_android_intro_wait(void);
 #ifdef __cplusplus
 }
 #endif

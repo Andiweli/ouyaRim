@@ -2030,6 +2030,7 @@ int osk_android_main(void) {
     auto_storage_check();
 
     int free_cam = 0;
+    osk_android_intro_wait();
     u64 last = osk_time_us();
     const u64 menu_tour_start = last;
     u32 frame = 0;

@@ -92,6 +92,15 @@ free space while it works, and a USB drive with 7 GB free.
 [docs/INSTALL.md](docs/INSTALL.md) is OpenSK-Vita's own guide for the converter, with help for when something goes wrong. Its
 steps for the Vita don't apply here.
 
+**Optional, from 1.4.0a on: the film with the logo before the title.** It is in your copy of Skyrim as `Data/Video/BGS_Logo.bik`. With
+[ffmpeg](https://ffmpeg.org) this makes a file of 0.4 MB of it:
+
+```
+ffmpeg -i "Data/Video/BGS_Logo.bik" -vf scale=1280:-2 -c:v libx264 -profile:v baseline -level 3.1 -pix_fmt yuv420p -crf 21 -map 0:v:0 -map 0:a:0 -c:a aac -b:a 128k -ac 2 intro.mp4
+```
+
+Put `intro.mp4` into the folder with the game data. Any button skips it, and without the file the game starts as before.
+
 ## Installing the game
 
 1. Download the `ouyaRim` APK from the [latest release](https://github.com/Andiweli/ouyaRim/releases/latest).
