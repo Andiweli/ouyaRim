@@ -32,6 +32,7 @@ typedef struct Batch {
     u32 nv, dead, want;
     List l[2];               /* [1]: what is too far away for the shadows of things; its program is much cheaper */
     u32 anim, tinted;        /* see-through: hash of the material's motion; the frame `tint` is from */
+    u8 emits;                /* solid: its glow has the colour `tint` (a window at night), as told by the weather or the hour */
     u8 tint[4];
     f32 mb[OSK_M_COUNT][4];  /* and the material as it is now */
 } Batch;
@@ -65,8 +66,9 @@ static u32 look_hash(const GlSub *d, u32 key) {
     return mix(mix(2166136261u, v, 4), d->mat[OSK_M_EMIT], (OSK_M_COUNT - OSK_M_EMIT) * 4);
 }
 static int same_look(const Batch *b, const GlSub *d, u32 key) {
-    return b->key == key && b->d.tex == d->tex && b->d.glow == d->glow && (!(key & PF_SNOWPX) || b->d.normal == d->normal) && b->d.clamp == d->clamp && b->d.two_sided == d->two_sided &&
-           (!gl_fx_kind(d) || (b->d.env == d->env && b->d.bsrc == d->bsrc && b->d.bdst == d->bdst && b->d.sheer == d->sheer && !((b->d.mflags ^ d->mflags) & OSK_MAT_EFFECT_LIT))) &&
+    return b->key == key && b->d.tex == d->tex && b->d.glow == d->glow && b->d.blend == d->blend && b->d.decal == d->decal && b->d.no_z == d->no_z &&
+           (!d->blend || (b->d.bsrc == d->bsrc && b->d.bdst == d->bdst && b->d.sheer == d->sheer)) && (!(key & PF_SNOWPX) || b->d.normal == d->normal) && b->d.clamp == d->clamp && b->d.two_sided == d->two_sided &&
+           (!gl_fx_kind(d) || (b->d.env == d->env && !((b->d.mflags ^ d->mflags) & OSK_MAT_EFFECT_LIT))) &&
            !memcmp(b->d.mat[OSK_M_EMIT], d->mat[OSK_M_EMIT], (OSK_M_COUNT - OSK_M_EMIT) * 16);
 }
 
@@ -118,6 +120,7 @@ static int batch_for(const GlMesh *g, const GlSub *d, u32 key, u32 nv, const f32
         if (!b->used) { spare = (int)i; continue; }
         if (b->hash != h || b->nv - b->dead + nv > BV_MAX || !same_look(b, d, key)) continue;
         if (veil && (b->anim != anim || (b->tinted == s_frame && memcmp(b->tint, tint, 4)))) continue;
+        if (!veil && (b->emits != (tint[3] != 0) || (b->emits && memcmp(b->tint, tint, 4)))) continue;
         return (int)i;
     }
     if (spare < 0) {
@@ -128,6 +131,7 @@ static int batch_for(const GlMesh *g, const GlSub *d, u32 key, u32 nv, const f32
     memset(b, 0, sizeof *b);
     b->used = 1, b->key = key, b->hash = h, b->d = *d, b->anim = anim;
     b->d.tracks = NULL, b->d.track_count = 0; /* (they are the mesh's) */
+    b->emits = !veil && tint[3], memcpy(b->tint, tint, 4);
     b->org[0] = w[3], b->org[1] = w[7], b->org[2] = w[11];
     b->v = (BVert *)malloc(BV_MAX * sizeof *b->v);
     if (!b->v) { b->used = 0; return -1; }
@@ -250,7 +254,7 @@ int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key
     if (s_off || !g->cpu || !it->world || d->index_count > PART_IDX_MAX) return 0;
     static const u8 k_plain[4]; /* as in draw_item: only an effect with Effect_Lighting takes the emittance colour */
     const int fx = gl_fx_kind(d);
-    const u8 *tint = fx && osk_draw_emittance(it) && (d->mflags & OSK_MAT_EFFECT_LIT) ? it->tint : k_plain;
+    const u8 *tint = !fx ? (it->tint[3] ? it->tint : k_plain) : osk_draw_emittance(it) && (d->mflags & OSK_MAT_EFFECT_LIT) ? it->tint : k_plain;
     const u32 v[2] = {it->mesh, (u32)it->submesh | (fx ? 0u : (u32)it->sun_shade << 16)};
     const s32 at[3] = {(s32)floorf(it->world[3] / 128.f), (s32)floorf(it->world[7] / 128.f), (s32)floorf(it->world[11] / 128.f)};
     u32 id = fx ? mix(mix(2166136261u, v, 2), at, 3) : mix(mix(2166136261u, v, 2), it->world, 12);
@@ -295,6 +299,13 @@ int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key
     if (b->key != key || b->d.tex != d->tex || b->d.glow != d->glow || (fx && b->d.env != d->env)) {
         if (b->key == key) part_drop(p); /* it got other textures (else: lights reach it, only for now) */
         return 0;
+    }
+    if (!fx && (b->emits || tint[3])) {
+        if (b->emits && tint[3] && b->tinted != s_frame) b->tinted = s_frame, memcpy(b->tint, tint, 4);
+        else if (!b->emits || memcmp(b->tint, tint, 4)) { /* switched on or off, or another lamp's */
+            part_drop(p);
+            return 0;
+        }
     }
     if (fx) {
         if (b->tinted != s_frame) {
@@ -376,7 +387,7 @@ void gl_batch_flush(void) {
         Batch *b = &s_b[order[q].at / 2];
         List *l = &b->l[order[q].at & 1];
         if (gl_fx_kind(&b->d)) gl_batch_draw_veil(&b->d, b->key, (const f32(*)[4])b->mb, b->org, b->vbo, l->first, l->n);
-        else gl_batch_draw(&b->d, b->key, b->org, b->vbo, l->first, l->n, l->d0, l->d1, (order[q].key & PF_SHADE) != 0);
+        else gl_batch_draw(&b->d, b->key, b->emits ? b->tint : NULL, b->org, b->vbo, l->first, l->n, l->d0, l->d1, (order[q].key & PF_SHADE) != 0);
         l->n = 0;
 #ifdef OSK_PROF
         gl_prof(8);

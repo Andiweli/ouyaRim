@@ -622,6 +622,8 @@ static OskGpuMesh mesh_create(void *user, void *cookie, const OskMaterialTexture
         d->index_first = sm[i].index_first;
         d->index_count = skipped(m) ? 0 : sm[i].index_count;
         d->vertex_off = sm[i].vertex_first * stride;
+        if (g->synth == OSK_SYNTH_TREELOD && h->index_count / 6u * 4u == h->vertex_count) /* quads all: a group is a piece of the whole block's list, the pointers stay */
+            d->index_first = sm[i].vertex_first / 4u * 6u, d->vertex_off = 0;
         memcpy(d->sphere, sm[i].sphere, 16);
         for (u32 l = 0; l < g->levels; l++) d->lod_first[l] = lr[l * g->sub_count + i].index_first, d->lod_count[l] = lr[l * g->sub_count + i].index_count;
         d->palette = ss ? ss[i].palette_count : 0;

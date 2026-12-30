@@ -535,6 +535,10 @@ static void eye_uniform(GlProg *p, const f32 M[12]) { /* where the eye is in obj
                 (M[2] * M[3] + M[6] * M[7] + M[10] * M[11]) * i2, 0.f);
 }
 f32 gl_px_scale(void) { return s_proj_scale; }
+/* Distant trees: up to forty groups of a few quads each, of a dozen blocks. Those of one block come one after another (submit) and
+ * share all but their indices. */
+static struct { u32 first, count; } s_quads[64];
+static u32 s_nquads;
 static int s_fx_try; /* 1 = into a batch or not at all; 2 = it was not taken */
 static void draw_item(const OskDrawItem *it, int far_plane) {
     PROF(0);
@@ -665,7 +669,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         if (!gl_batch_add(it, d, g, key, runs, nr, c0, r0, V->time_seconds)) s_fx_try = 2;
         return;
     }
-    if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z && it->snow != OSK_DRAW_LODRIM &&
+    if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !d->track_count && (!d->no_z || d->decal || d->blend) && it->snow != OSK_DRAW_LODRIM &&
         !(key & (PF_SKIN | PF_PL2 | PF_PL4 | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_SNOW | PF_CUT | PF_FAR)) &&
         gl_batch_add(it, d, g, key, runs, nr, c0, r0, 0.f)) return;
     f32 slope[4];
@@ -816,7 +820,8 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
     PROF(4);
     mesh_pointers(p, g, d);
     PROF(5);
-    for (u32 i = 0; i < nr; i++) elements(runs[i].index_first, runs[i].index_count);
+    if (s_nquads) for (u32 i = 0; i < s_nquads; i++) elements(s_quads[i].first, s_quads[i].count);
+    else for (u32 i = 0; i < nr; i++) elements(runs[i].index_first, runs[i].index_count);
     PROF(6);
 
 }
@@ -1059,12 +1064,14 @@ static void batch_pointers(const GlProg *p, GLuint vbo) {
     if (p->attribs >> A_UV & 1) glVertexAttribPointer(A_UV, 2, GL_HALF_FLOAT_OES, GL_FALSE, 24, (void *)16);
     if (p->attribs >> A_COL & 1) glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, 24, (void *)20);
 }
-void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1, int shade) {
+void gl_batch_draw(const GlSub *d, u32 key, const u8 *tint, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1, int shade) {
     const f32 M[12] = {1, 0, 0, org[0] - V->cam_pos[0], 0, 1, 0, org[1] - V->cam_pos[1], 0, 0, 1, org[2] - V->cam_pos[2]};
     f32 mb[OSK_M_COUNT][4];
     memcpy(mb, d->mat, sizeof mb);
     for (int i = 0; i < 3; i++) mb[OSK_M_POS_SCALE][i] = 1.f, mb[OSK_M_POS_BIAS][i] = 0.f;
     if (key & PF_SNOWPX) map_snow(mb);
+    if (tint) for (int i = 0; i < 4; i++) mb[OSK_M_EMIT][i] *= tint[i] / 255.f; /* as in draw_item */
+    if (d->blend && d->sheer && mb[OSK_M_EMIT][3] <= 0.f) return;
     const int fold = !(key & (PF_GLOW));
     key |= PF_BATCH | (fold ? PF_FOLD : 0);
     if (shade) key |= PF_SHADE;
@@ -1077,10 +1084,11 @@ void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 fi
     if (key & PF_SNOWPX) snow_colour(p, (const f32(*)[4])mb), gl_bind_tex(1, d->normal, g_gl.flat_h, d->clamp);
     if (key & PF_GLOW) gl_bind_tex(1, d->glow, g_gl.white_h, d->clamp);
     gl_bind_tex(0, d->tex, g_gl.white_h, d->clamp);
-    gl_blend(-1);
-    gl_depth(1, 1);
+    gl_blend(d->blend ? BL(d->bsrc, d->bdst) : -1);
+    gl_depth(1, !d->no_z);
     gl_cull(!d->two_sided);
-    gl_poly_offset(0);
+    gl_poly_offset(d->decal);
+    if (d->blend) g_gl.ex.translucent_draws++;
     batch_pointers(p, vbo);
     elements(first, count);
 }
@@ -1202,6 +1210,26 @@ static u64 fx_key(const GlSub *d, const OskDrawItem *it, u32 near_depth) {
     const u32 pal = gl_tex_get(d->env) ? (d->mflags & OSK_MAT_PALETTE_COLOR ? 1u : 0u) | (d->mflags & OSK_MAT_PALETTE_ALPHA ? 2u : 0u) : 0u;
     return pass | (u64)(d->pflags >> 4 & 0xFFFFFFu) << 34 | (u64)pal << 32 | (u64)(BL(d->bsrc, d->bdst) & 0xFFu) << 24 | (u64)(d->tex & 0x3FFFFFu) << 2 | (d->two_sided ? 1u : 0u);
 }
+static u32 tree_groups(const Key *k, u32 i, u32 n) { /* those of one block from k[i] on, neighbours joined; how many entries that takes */
+    const OskDrawItem *a = k[i].it;
+    const GlMesh *g = gl_mesh_get(a->mesh);
+    u32 m = 0, e = i;
+    s_nquads = 0;
+    if (!g || g->synth != OSK_SYNTH_TREELOD || g->levels) return 0;
+    for (; e < n && m < 64; e++) {
+        const OskDrawItem *b = k[e].it;
+        if (b->mesh != a->mesh || b->world != a->world || b->pass != a->pass || b->dither_fade || b->submesh >= g->sub_count || g->subs[b->submesh].kind != K_TREELOD || g->subs[b->submesh].vertex_off) break;
+        const u32 f = g->subs[b->submesh].index_first, c = g->subs[b->submesh].index_count;
+        u32 j = m++;
+        for (; j && s_quads[j - 1].first > f; j--) s_quads[j] = s_quads[j - 1];
+        s_quads[j].first = f, s_quads[j].count = c;
+    }
+    if (e < i + 2) return 0;
+    for (u32 j = 0; j < m; j++)
+        if (s_nquads && s_quads[s_nquads - 1].first + s_quads[s_nquads - 1].count == s_quads[j].first) s_quads[s_nquads - 1].count += s_quads[j].count;
+        else s_quads[s_nquads++] = s_quads[j];
+    return e - i;
+}
 static void submit(const OskFrameView *view, OskDrawList *list) {
     static Key *k;
     static u32 cap;
@@ -1259,7 +1287,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
             const f32 dist = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) - s[3] * .7f;
             union { f32 f; u32 u; } b = {.f = dist > 64.f ? dist : 64.f};
             u32 band = (b.u >> 22) - (133u << 1); /* half octaves from 64 units */
-            if (band > 31) band = 31;
+            if (band > 31 || d->kind == K_TREELOD) band = 31; /* (the groups of a block stay together) */
             const u32 decal = d->decal || d->blend;
             key = (u64)pass << 60 | (u64)decal << 59 | (u64)band << 54 | (u64)((d->kind | d->pflags >> 1) & 0x3FFF) << 40 |
                   (u64)((d->kind == K_TERRAIN ? d->layer[0] : d->tex) & 0xFFFFF) << 20 | (it->mesh & 0xFFFFF);
@@ -1338,6 +1366,13 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
             s_veil = 0;
             draw_membranes(list, 0, (s32)(k[i].k & 0xFFFFFFu));
             i = e - 1;
+            continue;
+        }
+        const u32 trees = tree_groups(k, i, n);
+        if (trees) {
+            draw_item(k[i].it, 0);
+            s_nquads = 0;
+            i += trees - 1;
             continue;
         }
         const int rim = k[i].it->lod && k[i].it->snow == OSK_DRAW_LODRIM; /* behind all but the sky: it closes gaps and never sticks out */
