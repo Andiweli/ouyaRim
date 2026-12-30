@@ -9181,26 +9181,26 @@ static int q3_stroll(void *user, const f32 from[3], f32 to[3], u32 world, u32 ce
     return !DR.interior || osk_nav_find_path(from, to, pts, OSK_NAV_MAX_PATH) != 0;
 }
 /* The `nth` place beside `pos` where one more can stand: at the player's side first (behind him is the door), on the same floor, a few steps to walk from there,
- * nothing solid between, nobody on it. 0 = none, or the game does not know that place (yet). */
+ * nothing solid between or in it, nobody on it. 0 = none, or the game does not know that place, -1 = not yet. */
 static int q3_beside(void *user, f32 pos[3], u32 nth, u32 world, u32 cell) {
     (void)user;
-    static const f32 turn[8] = {0.5f, 1.5f, 0.25f, 1.75f, 0.75f, 1.25f, 0.f, 1.f}, far[3] = {110.f, 170.f, 64.f};
+    static const f32 turn[12] = {0.5f, 1.5f, 0.33f, 1.67f, 0.67f, 1.33f, 0.17f, 1.83f, 0.83f, 1.17f, 0.f, 1.f}, far[6] = {110.f, 140.f, 170.f, 85.f, 210.f, 64.f};
+    static const OskCapsule body = {24.f, 110.f};
     static f32 pts[OSK_NAV_MAX_PATH][3];
     f32 z;
     if (DR.interior ? cell != DR.interior_cell : cell || world != DR.cur_world) return 0;
-    if (scol_pending_cells() || SC.waiting || SC.inflight) return 0; /* (walls are still to come) */
+    OskRayHit floor;
+    const f32 above[3] = {pos[0], pos[1], pos[2] + 64.f}, down[3] = {0.f, 0.f, -1.f};
+    /* walls are still to come (nothing is on its way yet either while the cell itself is being read: she was put into the counter) */
+    if (!solid_about(pos) || (A.col && !osk_collision_raycast(A.col, above, down, 160.f, &floor))) return -1;
     if (!osk_nav_locate(pos, &z) || fabsf(z - pos[2]) > 80.f) return 0;
     const f32 from[3] = {pos[0], pos[1], z};
-    for (u32 r = 0; r < 3; r++)
-        for (u32 k = 0; k < 8; k++) {
+    for (u32 r = 0; r < OSK_ARRAY_COUNT(far); r++)
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(turn); k++) {
             const f32 a = A.player.heading + turn[k] * 3.14159265f;
             f32 to[3] = {from[0] + sinf(a) * far[r], from[1] + cosf(a) * far[r], z}, tz;
             if (!osk_nav_locate(to, &tz) || fabsf(tz - z) > 60.f) continue;
             to[2] = tz;
-            const u32 n = osk_nav_find_path(from, to, pts, OSK_NAV_MAX_PATH);
-            f32 way = 0.f;
-            for (u32 i = 0; i < n; i++) { const f32 *p = i ? pts[i - 1] : from; way += hypotf(pts[i][0] - p[0], pts[i][1] - p[1]); }
-            if (!n || way > 1.5f * far[r]) continue;
             int shut = 0;
             for (int up = 0; A.col && up < 2 && !shut; up++) { /* (a little farther than its middle: the body fits there) */
                 const f32 o[3] = {from[0], from[1], z + (up ? 100.f : 50.f)}, e[3] = {to[0], to[1], tz + (up ? 100.f : 50.f)}, d = sqrtf(far[r] * far[r] + (tz - z) * (tz - z));
@@ -9208,10 +9208,17 @@ static int q3_beside(void *user, f32 pos[3], u32 nth, u32 world, u32 cell) {
                 OskRayHit h;
                 shut = osk_collision_raycast(A.col, o, dir, d + 24.f, &h);
             }
+            f32 fits[3] = {to[0], to[1], tz + 34.f}; /* (over a step) */
+            if (!shut && A.col && osk_collision_depenetrate(A.col, &body, fits, 0.f)) shut = 1; /* the counter's corner, a barrel: she stood in them */
             static OskActorState as[96];
             const u32 na = shut ? 0 : osk_actors_list(as, 96);
             for (u32 i = 0; i < na && !shut; i++) shut = !as[i].dead && hypotf(as[i].pos[0] - to[0], as[i].pos[1] - to[1]) < 50.f && fabsf(as[i].pos[2] - tz) < 100.f;
-            if (shut || nth--) continue;
+            if (shut) continue;
+            const u32 n = osk_nav_find_path(from, to, pts, OSK_NAV_MAX_PATH);
+            f32 way = 0.f;
+            for (u32 i = 0; i < n; i++) { const f32 *p = i ? pts[i - 1] : from; way += hypotf(pts[i][0] - p[0], pts[i][1] - p[1]); }
+            if (!n || way > 1.5f * far[r]) continue;
+            if (nth--) continue;
             memcpy(pos, to, 12);
             return 1;
         }

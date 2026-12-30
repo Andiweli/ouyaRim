@@ -2169,7 +2169,7 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     }
     if (a->t < 1.5f) return;
     a->t = 0.f;
-    if (qs->wf.beside) qs->wf.beside(qs->wf.user, to.pos, 0, to.world, to.cell); /* (else where the leader is: a fixed step to the side was in a wall, or the rock) */
+    if (qs->wf.beside) (void)qs->wf.beside(qs->wf.user, to.pos, 0, to.world, to.cell); /* (else where the leader is: a fixed step to the side was in a wall, or the rock) */
     set_logical(qs, a->ref, to.pos, to.world, to.cell);
     qs->ai_st.door_hops++;
 }
@@ -2199,8 +2199,9 @@ static void beside_step(OskQuestSys *qs, f32 dt) {
         f32 at[3];
         memcpy(at, qs->player_pos, 12);
         const int here = qs->wf.beside && !ref_dead(qs, ref) && ref_spot(qs, ref, &me) && same_space(me.world, me.cell, qs->player_world, qs->player_cell) && dist2d(me.pos, at) < 200.f;
-        if (here && (qs->beside[i].t -= dt) > 0.f && !qs->wf.beside(qs->wf.user, at, nth, me.world, me.cell)) continue;
-        if (here && qs->beside[i].t > 0.f) {
+        const int found = here ? qs->wf.beside(qs->wf.user, at, nth, me.world, me.cell) : 0;
+        if (here && found < 1 && (found < 0 || (qs->beside[i].t -= dt) > 0.f)) continue; /* (as long as it takes to load does not count) */
+        if (here && found > 0) {
             nth++;
             osk_quest_put_ref(qs, ref, at, atan2f(qs->player_pos[0] - at[0], qs->player_pos[1] - at[1]), me.world, me.cell);
             OSK_LOGI("quest ai: %08x comes with the player to (%.0f %.0f %.0f)", (unsigned)ref, (double)at[0], (double)at[1], (double)at[2]);
