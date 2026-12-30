@@ -34,7 +34,7 @@ The engine runs natively on the OUYA, with a new OpenGL ES 2.0 renderer in place
 | The OUYA's O, U, Y and A in the menus | Works |
 | Rain, snow, blood | Built in, little tested |
 | Horses, finishing moves, werewolves, effects of spells on bodies (new in 1.1.0) | Built in, little tested |
-| Shadows of people and animals | Work, off by default: Settings > Performance. About 2 frames a second slower in Riverwood |
+| Shadows of people and animals, with what they wear and carry (since 1.4.0a) | Work, off by default: Settings > Performance. About 2 frames a second slower in Riverwood |
 | Clouds around the mountains (new in 1.3.0, need its game data) | Work. They cost 2 to 4 frames a second: Settings > Performance switches them off |
 | Shadows of buildings, trees and rocks (new in 1.3.0a) | Work, off by default: Settings > Performance. About 3 frames a second slower in Riverwood |
 | Shiny surfaces, the picture of the local map | Missing |
@@ -56,7 +56,7 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 ## Preparing the game data
 
 The OUYA can't read Skyrim as it is installed: a computer converts it once. Use the
-**[converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0)** for ouyaRim 1.4.0. Data made with 1.1.0 or later still works, but
+**[converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0)** for ouyaRim 1.4.0 and 1.4.0a. Data made with 1.1.0 or later still works, but
 without what newer converters add: the pictures in books, armour that was invisible when worn, Ulfric's gag, and the cliffs and snow of distant
 mountains. Data of the 1.0.0 converter does not work.
 
