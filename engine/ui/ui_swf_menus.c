@@ -37,15 +37,19 @@ static u32 item_flag(u8 kind) {
     default: return F_MISC;
     }
 }
-static int item_card(u8 kind) { /* InventoryDefines.ICT_* */
-    switch (kind) {
+static u32 taught_spell(const OskItemInfo *it) { /* the spell a spell tome teaches, 0 = no such book */
+    OskRecBook b;
+    return it->kind == OSK_ITEM_BOOK && it->flags & 4u && ui_row("BOOK", osk_item_base(it->form), &b, sizeof b) ? b.teaches : 0;
+}
+static int item_card(const OskItemInfo *it) { /* InventoryDefines.ICT_*, as 0x86cfe0 gives them */
+    switch (it->kind) {
     case OSK_ITEM_WEAPON: case OSK_ITEM_AMMO: return 2;
     case OSK_ITEM_ARMOR: return 1;
     case OSK_ITEM_POTION: case OSK_ITEM_POISON: return 6;
-    case OSK_ITEM_SCROLL: return 7;
+    case OSK_ITEM_SCROLL: return 6;
     case OSK_ITEM_FOOD: return 5;
     case OSK_ITEM_INGREDIENT: return 8;
-    case OSK_ITEM_BOOK: return 4;
+    case OSK_ITEM_BOOK: return taught_spell(it) ? 6 : 4;
     case OSK_ITEM_KEY: return 9;
     case OSK_ITEM_SOULGEM: return 12;
     default: return 3;
@@ -90,6 +94,11 @@ static void effects_text(const OskItemInfo *it, char *out, u32 cap) {
         ui_effects_text(e, ui_ench_effects(ui_item_ench(it->form), e, OSK_ARRAY_COUNT(e)), out, cap);
         return;
     }
+    const u32 spell = it->kind == OSK_ITEM_SCROLL ? osk_item_base(it->form) : taught_spell(it);
+    if (spell) {
+        ui_effects_text(e, ui_spell_effects(spell, e, OSK_ARRAY_COUNT(e)), out, cap);
+        return;
+    }
     for (u32 i = 0; i < it->effect_count; i++) e[i] = (UiEffect){it->effects[i].mgef, it->effects[i].magnitude, 0, it->effects[i].duration};
     ui_effects_text(e, it->effect_count, out, cap);
 }
@@ -108,9 +117,10 @@ static f32 worn_armor(u32 biped) { /* rating of what wearing this would replace 
 SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
     const OskItemInfo it = *info;
     SwfVal o = swf_object(W.p);
+    UiEffect e[OSK_ITEM_EFFECTS];
     char fx[400];
     effects_text(&it, fx, sizeof fx);
-    swfm_setn(o, "type", item_card(it.kind));
+    swfm_setn(o, "type", item_card(&it));
     swfm_sets(o, "name", it.name);
     swfm_setn(o, "count", count);
     swfm_setn(o, "weight", tenth(it.weight));
@@ -159,14 +169,23 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
             swfm_sets(o, k[i], name);
         }
     } else if (it.kind == OSK_ITEM_BOOK) {
-        swfm_sets(o, "description", "");
+        const u32 spell = taught_spell(&it), n = spell ? ui_spell_effects(spell, e, OSK_ARRAY_COUNT(e)) : 0;
+        char school[64] = "";
+        for (u32 i = 0; i < n && !school[0]; i++) {
+            OskRecMgef m;
+            if (ui_row("MGEF", e[i].mgef, &m, sizeof m) && osk_av_is_skill(m.skill)) swfm_skill_name(m.skill - OSK_AV_FIRST_SKILL, school, sizeof school);
+        }
+        if (spell) swfm_sets(o, "skillName", school);
+        else swfm_sets(o, "description", "");
     }
     return o;
 }
 SwfVal ui_swf_item_info(const OskInvStack *s) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
-    return ui_swf_item_card(&it, s->count, s->flags);
+    SwfVal o = ui_swf_item_card(&it, s->count, s->flags);
+    if (it.kind == OSK_ITEM_SOULGEM) swfm_sets(o, "soulLVL", ui_soul_name[osk_inv_stack_soul(s) % 6u]); /* (else the card keeps the movie's sample text) */
+    return o;
 }
 
 static f32 s_ui_bless_barter_bonus;
@@ -215,8 +234,7 @@ void ui_swf_player_info(void) {
     swfm_setn(o, "encumbrance", osk_inv_carry_weight(inv, wl_heavy, wl_light));
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
-    const int extra_pockets = ui_has_perk_cb(NULL, OSK_PERK_EXTRA_POCKETS) ? 100 : 0;
-    swfm_setn(o, "maxEncumbrance", 300 + 5 * (W.ctx->skills ? (int)W.ctx->skills->attribute_ups[2] : 0) + extra_pockets +
+    swfm_setn(o, "maxEncumbrance", 300 + 5 * (W.ctx->skills ? (int)W.ctx->skills->attribute_ups[2] : 0) +
               (int)floorf(eb.av_mod[32] + s_ui_bless_carry_bonus + 0.5f));
     swfm_setn(o, "armor", floorf(armor + eb.av_mod[39] + s_ui_armor_bonus));
     swfm_setn(o, "damage", damage);
@@ -304,10 +322,12 @@ static int by_name(const void *a, const void *b) {
 }
 static int traded(const OskInvStack *s, int cont) { /* merchants show neither their gold nor what they do not want */
     if (s->kind == OSK_ITEM_GOLD) return 0;
-    if (cont) return 1;
     const OskUiBarter *b = ui_inv_barter();
     OskItemInfo it;
+    if (cont && !b->own) return 1;
     osk_items_get(s->form, &it);
+    const char type[5] = {(char)it.fourcc, (char)(it.fourcc >> 8), (char)(it.fourcc >> 16), (char)(it.fourcc >> 24), 0};
+    if (cont) return !osk_inv_quest_item(s) && it.value > 0 && !(s->flags & OSK_INVF_EQUIPPED) && (!b->list || ui_item_in_list(osk_item_base(s->form), type, b->list) != !!b->not_list);
     const int stolen = (s->flags & OSK_INVF_STOLEN) != 0;
     const int invested = b->invested || (W.ctx && W.ctx->barter_invested && W.ctx->barter_invested(b->chest));
     const int can_fence = ui_has_perk_cb(NULL, OSK_PERK_FENCE) && invested;
@@ -315,7 +335,6 @@ static int traded(const OskInvStack *s, int cont) { /* merchants show neither th
     if (stolen && !b->only_stolen && !can_fence) return 0;
     if (!stolen && b->only_stolen) return 0;
     if (!b->list || ui_has_perk_cb(NULL, OSK_PERK_MERCHANT)) return 1;
-    const char type[5] = {(char)it.fourcc, (char)(it.fourcc >> 8), (char)(it.fourcc >> 16), (char)(it.fourcc >> 24), 0};
     return ui_item_in_list(osk_item_base(s->form), type, b->list) != !!b->not_list;
 }
 static u32 rows_of(const OskInventory *inv, Row *out, int cont) {
@@ -370,6 +389,7 @@ static void fill_list(void) {
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", it.name);
         swfm_setn(e, "count", s->count);
+        if (it.kind == OSK_ITEM_SOULGEM && osk_inv_stack_soul(s)) swfm_sets(e, "soulLVL", ui_soul_name[osk_inv_stack_soul(s) % 6u]); /* "Petty Soul Gem (Petty)": a filled one */
         int eq_state = 0;
         if (!cont && (s->flags & OSK_INVF_EQUIPPED)) {
             if (it.kind == OSK_ITEM_WEAPON && it.anim_type >= 1 && it.anim_type <= 4) {
@@ -383,7 +403,7 @@ static void fill_list(void) {
         swfm_setn(e, "equipState", eq_state);
         const int fav = !V.cont && osk_favorite(s->form);
         swfm_setn(e, "filterFlag", (item_flag(it.kind) | (fav ? F_FAV : 0)) << (V.cont && !cont ? PLAYER_SHIFT : 0));
-        swfm_setb(e, "enabled", cont || !V.cont || !osk_inv_quest_item(s));
+        swfm_setb(e, "enabled", cont || !V.cont || !osk_inv_stays(s, ui_inv_container_ref()));
         swfm_setb(e, "favorite", fav);
         swfm_setb(e, "bestInClass", !cont && best(inv, V.row[i].idx));
         swfm_setb(e, "isStealing", (cont && !V.barter && (ui_inv_container_owned() || V.pickpocket)) || (!cont && (s->flags & OSK_INVF_STOLEN)));
@@ -848,6 +868,18 @@ static void gift_tick(f32 dt) {
 const SwfMenu swf_menu_gift = {gift_open, gift_request, inv_start, gift_tick, gift_close, NULL};
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
+/* A word longer than its place ("ПРЕДМЕТЫ", where "ITEMS" stood) gives up the wide gaps between its letters before their size. */
+static void tween_label(const char *path) {
+    const SwfVal f = swf_path(W.p, path);
+    if (f.t != SWF_OBJ) return;
+    swfm_sets(f, "textAutoSize", "none");
+    for (int gap = 5; gap >= 0 && swf_tonum(W.p, swf_get(W.p, f, "textWidth")) > swf_tonum(W.p, swf_get(W.p, f, "_width")) - 3.0; gap--) {
+        SwfVal fmt = swf_object(W.p);
+        swfm_setn(fmt, "letterSpacing", gap);
+        swf_method(W.p, f, "setTextFormat", 1, &fmt);
+    }
+    swfm_sets(f, "textAutoSize", "shrink");
+}
 static void tween_open(void) {
     ui_swf_sound("UIMenuActive");
     char date[96];
@@ -859,6 +891,10 @@ static void tween_open(void) {
         a[3] = swf_num(100.0 * (double)osk_skills_level_progress(sk));
     }
     swf_delegate(W.p, "StartOpenMenuAnim", 4, a);
+    tween_label("TweenMenu_mc.Selections_mc.SkillsText_mc.textField");
+    tween_label("TweenMenu_mc.Selections_mc.MagicText.MagicTextInstance");
+    tween_label("TweenMenu_mc.Selections_mc.InventoryText.ItemsTextInstance");
+    tween_label("TweenMenu_mc.Selections_mc.MapText.MapTextInstance");
 }
 static void tween_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
     (void)id;

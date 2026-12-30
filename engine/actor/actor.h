@@ -71,6 +71,9 @@ typedef int (*OskActorPackCondFn)(void *user, u32 pack_form, u32 actor_ref);
 typedef int (*OskActorPackTargetFn)(void *user, u32 pack_form, u32 actor_ref, u32 *world, u32 *cell, f32 pos[3]);
 void osk_actors_set_cond_fn(OskActorPackCondFn fn, void *user);
 void osk_actors_set_pack_target_fn(OskActorPackTargetFn fn, void *user);
+/* The next marker of a patrol (osk_quest_package_round). */
+typedef int (*OskActorRoundFn)(void *user, u32 pack_form, u32 actor_ref, u32 *node, u32 *world, u32 *cell, f32 pos[4], f32 *stay);
+void osk_actors_set_round_fn(OskActorRoundFn fn, void *user);
 
 /* T-ACTLOD: far actors (projected height under px) skip eye and translucent submeshes (eyes, lashes, blended hair
  * layers): HARDWARE m3_matrix3 actors cost 43 us per draw (3.4 ms for 79 draws at approach_peak). 0 = off. */
@@ -114,6 +117,8 @@ typedef struct OskActorStats {
     u32 sim_us;              /* low simulation time last update */
     u32 update_us;           /* osk_actors_update wall time (HOST or target) */
     u32 anim_us;             /* sum of job times (pose + matrices + palettes) */
+    u32 anim_wall_us;        /* from their start to the end of the last */
+    u32 limp;                /* bodies the physics moved this frame */
     f32 anim_ns_per_actor;   /* anim_us / animated, smoothed */
     u32 build_us;
     /* F5: navigation + furniture */
@@ -457,6 +462,7 @@ struct OskCombatStyle {
     f32 flight_ground_attack_chance; /* CSFL ground attack chance */
     f32 flight_perch_attack_chance;  /* CSFL perch attack chance */
     f32 flight_flying_attack_chance; /* CSFL flying attack chance */
+    f32 magic_mult;          /* CSGD magic score mult, as it is (`magic` is its share against the blade's) */
 };
 void osk_actors_default_combat_style(OskCombatStyle *cs);
 void osk_actors_set_combat_style(u32 ref_id, const OskCombatStyle *cs); /* NULL = default */
@@ -490,6 +496,7 @@ typedef struct OskActorSpell {
     u8 kind, skill;          /* OSK_ASPELL_*; the caster's skill in its school (0..100) */
     u16 charges;             /* remaining uses for SCROLL / STAFF (0 = unlimited for normal spells) */
     f32 charge;              /* appended: SPIT charge time (s) of a fire-and-forget spell */
+    f32 score;               /* of an attack spell or a staff, against a blade's (osk_combat_stands_off) */
     u8 flags, pad[3];        /* OSK_ASPELL_F_* */
 } OskActorSpell;
 #define OSK_ACTOR_SPELLS 12
@@ -843,8 +850,16 @@ void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 
 /* ---- A1 (T-A1 actors): queries, dialogue presence, persistence, armour. All main thread. ---- */
 
-/* Furniture places (a chair's, a bench's three): nobody uses it or walks to it; the player takes one (ref 0: gives it up). */
+/* Furniture places (a chair's, a bench's three): nobody uses it (who only walks to it does not count); the player takes one
+ * (ref 0: gives it up); who is at it is to get up. */
 int osk_actors_furn_free(u32 ref, u32 marker);
+void osk_actors_furn_vacate(u32 ref);
+/* Idle markers for animals: where they sleep, graze or squat. The app knows the placed things: it gives those of
+ * osk_actors_beast_spot() within `radius` that are there now. NULL: animals idle where they stand. */
+typedef struct OskActorSpot { u32 ref, base; f32 pos[3], heading; } OskActorSpot;
+typedef u32 (*OskActorSpotsFn)(const f32 around[3], f32 radius, OskActorSpot *out, u32 cap);
+void osk_actors_set_spots_fn(OskActorSpotsFn fn);
+int osk_actors_beast_spot(u32 base);
 /* Tests: the person takes this piece of furniture (0 = the nearest person to it who has none). 2 = has it, 1 = on the way, 0 = cannot. */
 int osk_actors_test_furniture(u32 actor, u32 ref, const struct OskCollisionWorld *col, char *what, u32 cap);
 int osk_actors_furn_take(u32 ref, u32 marker);
@@ -852,7 +867,7 @@ const void *osk_actors_anim_props(void); /* the 'AOBJ' table (anim/anim_props.h)
 /* Picking: the nearest loaded actor whose body capsule (from its animated bones; feet .. top, radius from the widest
  * bone, refreshed when the pose is evaluated) the ray origin + t*dir (dir need not be normalised) hits for
  * 0 < t <= range. OSK_ACTOR_PICK_CONE also accepts actors within +-25 degrees (horizontal) of dir, ranked by distance
- * (talk prompt: forgiving aim). Dead actors are skipped unless OSK_ACTOR_PICK_DEAD. Returns the ref (0 = none). */
+ * (talk prompt: forgiving aim). Who lies on the ground, dead or knocked down, is met where the limbs are. Dead actors are skipped unless OSK_ACTOR_PICK_DEAD. Returns the ref (0 = none). */
 enum { OSK_ACTOR_PICK_CONE = 1u << 0, OSK_ACTOR_PICK_DEAD = 1u << 1 };
 typedef struct OskActorPick {
     u32 ref_id, npc_id;

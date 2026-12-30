@@ -71,6 +71,10 @@ typedef struct OskRagdollMotion {
 /* Goes limp in the pose model[] (model space) at `world` (3x4, uniform scale). mo NULL: from rest. 0 = bones missing. */
 int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const OskAnimSkeleton *skel,
                       const OskAnimMat34 *model, const f32 world[12], const OskRagdollMotion *mo);
+/* A placed body as the level designers left it (osk/ragdoll.h, the payload `poses`, checked by osk_ragdoll_poses_ok): model[] (any
+ * pose, for what hangs on it: fingers) becomes that, its root bone at `at` (model space). 0: none for `ref` on this skeleton. */
+int osk_ragdoll_poses_ok(const void *poses, u32 size);
+int osk_ragdoll_lay(const void *poses, u32 ref, u64 skel_key, const OskAnimSkeleton *skel, const f32 at[3], OskAnimMat34 *model);
 /* Returns 1 once it lies still. */
 int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt);
 /* Where its root is now, above the lowest point of the body. */

@@ -115,6 +115,7 @@ typedef struct OskGfxExtraStats {
     u32 mat_block_refs;      /* submeshes referencing them (unique < refs = blocks deduplicated) */
     u32 sort_us, draw_us;    /* osk_gfx_submit split: key build + sort, draw loop (sceKernelGetProcessTimeWide,
                                 1 us resolution; per-draw CPU cost = (sort_us + draw_us) / draw_calls on HARDWARE) */
+    u32 step_us[8];          /* steps of sort_us: items, their order, governor, keys, what is kept, sorting, runs of one kind, waiting for the blocks */
     u32 prep_us;             /* T-V3b: the key-build passes of sort_us (LOD, governor, keys, per-ref blocks); the rest of
                                 sort_us is the radix sort + terrain greedy order */
     u32 blk_builds;          /* T-V3b: per-draw vertex blocks built this frame (block cache: one per (world, mesh) run;
@@ -198,6 +199,8 @@ typedef struct OskGfxExtraStats {
     u32 fp_draws;        /* 1st-person depth-isolated draw runs (osk_gfx_set_first_person) */
     u32 decal_draws;     /* dynamic decal draws (osk_gfx_decal_add) */
     u32 precip_draws;    /* rain / snow batch draws (osk_gfx_set_weather) */
+    u32 unseen;          /* cloud banks left out: something stands before them (gfx_unseen.h) */
+    u32 clouds, clouds_us, clouds_new_us, clouds_cut; /* those drawn; what they took, of it: finding what of them is clear; those drawn without it */
     u32 membrane_draws;  /* effect shaders over bodies (OskDrawList.membranes) */
     u32 shine_draws;     /* metals that mirror their surroundings */
 } OskGfxExtraStats;
@@ -308,7 +311,9 @@ void osk_gfx_shadow_area(OskFrameView *view);
 f32 osk_gfx_sun_at(const f32 p[3]);
 void osk_gfx_set_thing_shadows(int on);
 void osk_gfx_set_shadow_quality(u32 quality);
-void osk_gfx_set_shadows(int on); /* the settings menu's switch: off, or the quality it started with */
+/* The settings menu's switch. live = people's shadows are drawn anew in every frame (quality 4), for modes of 30 fps.
+ * ux0:data/opensk/shadow_quality.txt (0..4) wins over it. */
+void osk_gfx_set_shadows(int on, int live);
 
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
@@ -350,8 +355,8 @@ void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, fl
 void osk_gfx_backdrop_arm(int on);
 int osk_gfx_backdrop_grab(f32 z_near, f32 z_far);
 void osk_gfx_backdrop_draw(int soft);
-/* ouyaRim: a small picture of the world for a save, RGB565 from the top left. want: of the next frame, before fade and HUD.
- * Returns the newest, *age = frames since; NULL = none yet. */
+/* A small picture of the world for a save, RGB565 from the top left. want: of the next frame, before what lies over it (fades,
+ * HUD). The other returns the newest, *age = frames since; NULL = none yet, or the one asked for is still being drawn. */
 #define OSK_SAVE_PICTURE_W 256
 #define OSK_SAVE_PICTURE_H 144
 void osk_gfx_save_picture_want(void);

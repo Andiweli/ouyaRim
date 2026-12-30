@@ -436,4 +436,24 @@ static int map_buttons(u32 pressed) {
     else if (pressed & OSK_BTN_TRIANGLE) look_at(W.ctx->map_pos);
     return 1;
 }
-const SwfMenu swf_menu_map = {map_open, map_request, map_buttons, map_tick, map_close, NULL};
+/* The game's cursor (cursormenu.swf), its tip in the middle of the screen: what is under it is what X picks. */
+static void map_cursor(void) {
+    static const f32 k_line[][5] = { /* from, to, how wide: screen pixels from its light part's tip, measured in the original's picture */
+        {0.3f, 0.2f, 16.6f, 10.6f, 2.f}, {0.3f, 0.2f, 10.5f, 16.9f, 2.f},  /* the blade */
+        {16.6f, 10.6f, 15.2f, 26.3f, 2.f}, {10.5f, 16.9f, 26.2f, 14.9f, 2.f}, /* past it, to the ends of the tail */
+        {21.7f, 15.3f, 15.7f, 21.7f, 1.8f},
+        {21.5f, 15.f, 26.2f, 15.f, 2.4f}, {15.2f, 21.3f, 14.9f, 26.3f, 2.4f}};
+    static const SwfQuad blade = {.img = -1, .x = {480.f, 499.1f, 498.4f, 493.f}, .y = {272.f, 285.f, 290.7f, 291.3f}, .rgba = 0xFF141311u};
+    if (!W.ctx->map_shown) return;
+    ui_swf_quad(0, &blade);
+    for (int pass = 0; pass < 2; pass++) /* the outline, the lines */
+        for (u32 i = 0; i < sizeof k_line / sizeof *k_line; i++) {
+            const f32 *l = k_line[i], e = pass ? 0.f : 1.1f, dx = l[2] - l[0], dy = l[3] - l[1], r = 1.f / sqrtf(dx * dx + dy * dy);
+            const f32 ox = -dy * r * (l[4] * .5f + e), oy = dx * r * (l[4] * .5f + e), ex = dx * r * e, ey = dy * r * e;
+            const f32 tip = !pass && i < 2 ? 0.f : 1.f, w = i < 2 ? .2f * tip : 1.f; /* the outline alone runs out into the tip */
+            const f32 x0 = 480.f + tip * (l[0] + 2.5f - ex), y0 = 272.f + tip * (l[1] + 2.4f - ey), x1 = 482.5f + l[2] + ex, y1 = 274.4f + l[3] + ey;
+            const SwfQuad q = {.img = -1, .x = {x0 + ox * w, x1 + ox, x1 - ox, x0 - ox * w}, .y = {y0 + oy * w, y1 + oy, y1 - oy, y0 - oy * w}, .rgba = pass ? 0xFFB2AEABu : 0xFF141311u};
+            ui_swf_quad(0, &q);
+        }
+}
+const SwfMenu swf_menu_map = {map_open, map_request, map_buttons, map_tick, map_close, NULL, map_cursor};

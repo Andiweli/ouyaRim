@@ -118,6 +118,25 @@ static void test_steps(void) {
             }
         }
     }
+    /* a step of 24 in a stair placed 1.43 times as large as made (Bthardamz's workshop: 34 units): he climbs it. One of
+     * 34 made that high stops him, and so does one of 45 on that stair. */
+    for (int k = 0; k < 3; k++) {
+        const f32 scale = k == 1 ? 1.f : 1.43f, z = (k == 2 ? 45.f : 34.3f) / scale;
+        const f32 v[18] = { -200, 0, 0, 200, 0, 0, 200, 0, z, -200, 0, z, 200, 400, z, -200, 400, z };
+        const u16 idx[12] = { 0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5 };
+        const f32 m[12] = { scale, 0, 0, 0, 0, scale, 0, 200, 0, 0, scale, 0 };
+        OskCollisionWorld *w = flat();
+        osk_collision_add_instance(w, test_shape(v, 6, idx, 4), m, 1, 7);
+        OskPlayer p = spawn(origin, w);
+        OskInput in = test_forward(1);
+        test_run(&p, &in, 90, 1.0f / 60, w);
+        if (k == 0) {
+            CHECK(p.pos[1] > 260);
+            CHECK_NEAR(p.pos[2], 34.8, 0.5);
+            CHECK(p.grounded);
+        } else
+            CHECK(p.pos[1] < 200 - 20);
+    }
     /* staircase: 8 steps of 24 up, 30 deep, then back down */
     OskCollisionWorld *w = flat();
     for (int i = 0; i < 8; i++) {
@@ -390,6 +409,26 @@ static void test_held(void) {
         CHECK(fabsf(p.pos[0]) > r || fabsf(p.pos[1]) > r);
         CHECK(fabsf(p.pos[0]) < 160.f && fabsf(p.pos[1]) < 160.f && fabsf(p.pos[2]) < 2.f);
         CHECK(!osk_player_held(&p, w, 0.f));
+    }
+}
+
+/* A hole he can walk about in but not leave: no way leads out; with one side open some way does (app.c's player_trapped). */
+static void test_trapped(void) {
+    for (int sides = 3; sides <= 4; sides++) {
+        OskCollisionWorld *w = flat();
+        const f32 r = 70.f, z = 220.f, c[4][2] = {{-r, -r}, {r, -r}, {r, r}, {-r, r}};
+        for (int k = 0; k < sides; k++) {
+            const f32 *a = c[k], *b = c[(k + 1) & 3];
+            const f32 p0[3] = {a[0], a[1], 0}, p1[3] = {b[0], b[1], 0}, p2[3] = {b[0], b[1], z}, p3[3] = {a[0], a[1], z};
+            test_quad(w, p0, p1, p2, p3, 1);
+            test_quad(w, p1, p0, p3, p2, 1);
+        }
+        OskPlayer p = spawn(origin, w);
+        CHECK(!osk_player_held(&p, w, 0.f)); /* (he moves: that one sees nothing) */
+        OskWayOut o = {0};
+        int out, calls = 1;
+        for (; (out = osk_player_way_out(&o, &p, w, 3, 160.f)) < 0; calls++) {}
+        CHECK(out == (sides == 3) && calls <= 240);
     }
 }
 
@@ -814,6 +853,7 @@ int main(void) {
     test_terrain_walk_and_water();
     test_wedge();
     test_held();
+    test_trapped();
     test_blocked_cache();
     test_sneak();
     test_determinism();

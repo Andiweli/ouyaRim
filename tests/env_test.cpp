@@ -146,7 +146,7 @@ static Bytes lighting_block(u8 amb, f32 near_d, f32 far_d, u32 inherit) {
 
 enum : u32 {
     ID_CLEAR = 0x101, ID_RAIN = 0x102, ID_SNOW = 0x103, ID_CLIMATE = 0x200, ID_REGION = 0x300, ID_IMGS = 0x400,
-    ID_LGTM = 0x500, ID_CELL = 0x600, ID_WORLD = 0x3C, ID_CITY = 0x1000
+    ID_LGTM = 0x500, ID_CELL = 0x600, ID_ROOF = 0x601, ID_YARD = 0x602, ID_ICE = 0x15281, ID_WORLD = 0x3C, ID_CITY = 0x1000
 };
 
 static Bytes synthetic_esm() {
@@ -177,10 +177,16 @@ static Bytes synthetic_esm() {
     Bytes lgtm = group("LGTM", record("LGTM", ID_LGTM, cat({
         sub("EDID", zs("TestTemplate")), sub("DATA", lighting_block(120, 111, 2222, 0))})));
     Bytes cell_data{1, 0};
-    Bytes cell = group("CELL", record("CELL", ID_CELL, cat({
+    Bytes cell = group("CELL", cat({record("CELL", ID_ICE, cat({sub("EDID", zs("IceCave")), sub("DATA", cell_data),
+                                     sub("XCLL", lighting_block(30, 5, 6000, 0)), sub("LTMP", u32s({ID_LGTM}))})),
+        record("CELL", ID_CELL, cat({
         sub("EDID", zs("TestInterior")), sub("DATA", cell_data),
         sub("XCLL", lighting_block(30, 5, 6000, 0x001 | 0x010)), // inherit ambient + fog far
-        sub("LTMP", u32s({ID_LGTM}))})));
+        sub("LTMP", u32s({ID_LGTM}))})),
+        record("CELL", ID_ROOF, cat({sub("EDID", zs("SkyShows")), sub("DATA", Bytes{0x81, 0}), // show sky
+                                     sub("XCLL", lighting_block(30, 5, 6000, 0)), sub("LTMP", u32s({ID_LGTM}))})),
+        record("CELL", ID_YARD, cat({sub("EDID", zs("SkyLights")), sub("DATA", Bytes{0x81, 1}), // show sky, use sky lighting
+                                     sub("XCLL", lighting_block(30, 5, 6000, 0)), sub("LTMP", u32s({ID_LGTM}))}))}));
     Bytes wrld = group("WRLD", cat({
         record("WRLD", ID_WORLD, cat({sub("EDID", zs("Tamriel")), sub("CNAM", u32s({ID_CLIMATE}))})),
         record("WRLD", ID_CITY, cat({sub("EDID", zs("City")), sub("WNAM", u32s({ID_WORLD})),
@@ -630,6 +636,21 @@ static void test_interior(OskEnv &e) {
     CHECK(v.fog_far == 2222.0f && v.time_of_day == 12.0f && v.sun_color[0] == s.sun_color[0]);
     for (int c = 0; c < 3; c++) CHECK(v.effect_light[c] == s.sunlight[c]); // C6: indoor effects take the cell's directional colour
     CHECK(s.sun_color[0] == s.sunlight[0]); // the test cell has no imagespace: sunlight scale 1
+    // where the sky shows it is still the cell's light on mist and smoke; the weather's only with "use sky lighting"
+    CHECK(v.room_mirror[0] == 0 && v.room_mirror[1] == 0 && v.room_mirror[2] == 0);
+    osk_env_set_interior(&e, ID_ICE); // its water mirrors the ice (Japhet's Folly, the real game's cell)
+    s = at(e, 12.0f);
+    osk_env_apply_frame_view(&s, &v);
+    CHECK(v.room_mirror[2] > v.room_mirror[0] && v.room_mirror[1] > 0.4f);
+    osk_env_set_interior(&e, ID_ROOF);
+    s = at(e, 12.0f);
+    CHECK(s.interior && s.sky_visible);
+    CHECK(s.fog_near == 5.0f && s.fog_far == 6000.0f); // nor is the fog the weather's (the real game under three weathers)
+    for (int c = 0; c < 3; c++) CHECK(s.colors[OSK_WC_EFFECT_LIGHTING][c] == s.sunlight[c]);
+    osk_env_set_interior(&e, ID_YARD);
+    s = at(e, 12.0f);
+    CHECK(s.sky_visible && s.colors[OSK_WC_EFFECT_LIGHTING][0] != s.sunlight[0]);
+    osk_env_set_interior(&e, ID_CELL);
 }
 
 /* Skyrim's eye adaptation (env.c adapt_from_raw): k = Avg.y / Avg.x, both chasing the measured luminance; steady k = 1

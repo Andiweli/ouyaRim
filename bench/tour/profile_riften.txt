@@ -1,0 +1,10 @@
+limit 90000
+wait 4
+console tgm
+console set timescale to 0
+console set gamehour to 12
+go 16bb4 173482 -99979 11662 0
+wait 25
+spin 40
+wait 600
+quit

@@ -2025,6 +2025,12 @@ u32 osk_script_latent_count(const OskScriptVM *vm, u32 kind) {
     return n;
 }
 
+int osk_script_latent_on(const OskScriptVM *vm, u32 kind, u32 a) {
+    for (u32 i = 0; vm->ntagged && i < vm->nstacks; i++)
+        if (vm->stacks[i].state == ST_WAIT_LATENT && vm->stacks[i].lt_kind == kind && vm->stacks[i].lt_a == a) return 1;
+    return 0;
+}
+
 int osk_script_call_wait(OskScriptCall *call, f32 seconds) {
     Stack *st = stack_get(call->vm, call->stack);
     if (!st) return OSK_SCRIPT_DONE;

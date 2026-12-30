@@ -38,7 +38,7 @@ namespace {
 
 enum : u32 {
     QUEST = 0x1100, HADVAR = 0x1110, RALOF, REF_HADVAR = 0x1120, REF_RALOF, STAT_M = 0x1130, MARK_OLD, MARK_LEAD, MARK_BEAR,
-    PK_OLD = 0x1140, PK_LEAD, PK_SNEAK, PK_UP, SC_OLD = 0x1150, SC_BEAR, SC_NEXT, SC_IDLE, D_BEAR = 0x1160, I_BEAR,
+    PK_OLD = 0x1140, PK_LEAD, PK_SNEAK, PK_UP, SC_OLD = 0x1150, SC_BEAR, SC_NEXT, SC_IDLE, SC_HOLD, D_BEAR = 0x1160, I_BEAR,
     LEVER = 0x1170, BRIDGE, HALL, REF_LEVER = 0x1180, REF_BRIDGE, REF_OTHER_BRIDGE, REF_HALL, KEEP = 0x800
 };
 
@@ -133,6 +133,9 @@ Bytes plugin() {
     const Bytes idle = record("SCEN", 0, SC_IDLE, cat({sub("EDID", zs("IdleScene")), sub("FNAM", pod((u32)0x10)), phase("P0", {}, ctda(OSK_COND_EQ, 900)), cast_as(0, 26), // ends with a death or a fight, waits for a talk
                                                        
                                                        both(1, 0, 0, PK_UP), sub("PNAM", pod((u32)QUEST))}));
+    // nothing in it: it only holds them until stage 900
+    const Bytes hold = record("SCEN", 0, SC_HOLD, cat({sub("EDID", zs("HoldScene")), sub("FNAM", pod((u32)0x8)), phase("P0", {}, {}), cast, sub("PNAM", pod((u32)QUEST)),
+                                                       ctda(OSK_COND_NE, 900)}));
     // phase 1 is skipped once the player went ahead (stage 30); the walk of 0..1 is over then
     const Bytes bear = record("SCEN", 0, SC_BEAR, cat({sub("EDID", zs("BearScene")), sub("FNAM", pod((u32)0)), phase("P0", {}, ctda(OSK_COND_EQ, 20)),
                                                        phase("P1", ctda(OSK_COND_NE, 30), ctda(OSK_COND_EQ, 30)), phase("P2", {}, ctda(OSK_COND_EQ, 40)),
@@ -163,7 +166,7 @@ Bytes plugin() {
                 group(label_tag("NPC_"), 0, cat({npc(HADVAR, "Hadvar"), npc(RALOF, "Ralof")})), group(label_tag("QUST"), 0, quest),
                 group(label_tag("PACK"), 0, cat({travel(PK_OLD, "Old", 0, MARK_OLD), travel(PK_LEAD, "Lead", 0, MARK_LEAD), travel(PK_SNEAK, "Sneak", 0x20000u, MARK_BEAR),
                                                  travel(PK_UP, "Up", 0, MARK_LEAD)})),
-                group(label_tag("DIAL"), 0, dial), group(label_tag("SCEN"), 0, cat({old, bear, next, idle})),
+                group(label_tag("DIAL"), 0, dial), group(label_tag("SCEN"), 0, cat({old, bear, next, idle, hold})),
                 group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, keep)))});
 }
 
@@ -324,6 +327,27 @@ void test_taken(Game &g) {
     g.run(2);
     CHECK(!osk_quest_scene_playing(g.qs, SC_IDLE));
     osk_quest_actor_combat_state(g.qs, who, 0, 0);
+    { // its end starts it again (WIDragonKilledScene): not every frame, and at once when they have peace
+        const auto begun = [&] { OskQuestQ2Stats st; osk_quest_q2_stats(g.qs, &st); return st.scenes_started; };
+        osk_quest_actor_combat_state(g.qs, who, REF_RALOF, 1);
+        const u32 n = begun();
+        for (int k = 0; k < 300; k++) {
+            if (!osk_quest_scene_playing(g.qs, SC_IDLE)) osk_quest_scene_start(g.qs, SC_IDLE);
+            g.run(1);
+        }
+        CHECK(begun() - n <= 8);
+        osk_quest_actor_combat_state(g.qs, who, 0, 0);
+        osk_quest_scene_start(g.qs, SC_IDLE);
+        g.run(30);
+        CHECK(osk_quest_scene_playing(g.qs, SC_IDLE) && pkg() == PK_UP);
+        osk_quest_scene_stop(g.qs, SC_IDLE);
+        // an empty one that repeats stays on: it does not end and begin
+        const u32 m = begun();
+        CHECK(osk_quest_scene_start(g.qs, SC_HOLD) == 1);
+        g.run(60);
+        CHECK(begun() - m == 1 && osk_quest_scene_playing(g.qs, SC_HOLD));
+        osk_quest_scene_stop(g.qs, SC_HOLD);
+    }
     CHECK(osk_quest_scene_start(g.qs, SC_NEXT) == 1); // (this one does not mind)
     osk_quest_actor_combat_state(g.qs, who, REF_RALOF, 1);
     g.run(2);

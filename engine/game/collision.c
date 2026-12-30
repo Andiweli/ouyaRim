@@ -1082,6 +1082,25 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
 
 /* ======================== capsule sweep ======================== */
 
+typedef struct ScaleQuery {
+    const OskColShape *shape;
+    u32 owner;
+    f32 scale;
+} ScaleQuery;
+
+static void scale_instance(void *user, const Instance *in) {
+    ScaleQuery *q = (ScaleQuery *)user;
+    if (q->shape && (in->shape != q->shape || in->owner != q->owner)) return;
+    const f32 *m = in->world; /* a turn and one scale: every row is as long */
+    q->scale = gm_maxf(q->scale, sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]));
+}
+
+f32 osk_collision_scale_in(const OskCollisionWorld *w, const f32 mn[3], const f32 mx[3], const OskColShape *shape, u32 owner) {
+    ScaleQuery q = { shape, owner, 1.f };
+    for_instances(w, mn, mx, scale_instance, &q);
+    return q.scale;
+}
+
 typedef struct SweepQuery {
     const f32 *feet, *motion;
     f32 radius, seg_len, target, tol, motion_len, backoff;
@@ -1479,7 +1498,9 @@ static f32 body_move(const OskCollisionWorld *w, OskBody *b, u32 i, const f32 d[
 }
 
 u32 osk_bodies_separate(const OskCollisionWorld *w, OskBody *b, u32 n, OskBodyGroundFn ground, void *user) {
+    static u32 turn;
     u32 pairs = 0;
+    turn++;
     for (u32 i = 0; i < n; i++) b[i].moved = 0.f, b[i].contact = 0;
     for (int it = 0; it < 8; it++) {
         int any = 0;
@@ -1487,6 +1508,7 @@ u32 osk_bodies_separate(const OskCollisionWorld *w, OskBody *b, u32 n, OskBodyGr
             for (u32 j = i + 1; j < n; j++) {
                 OskBody *a = &b[i], *o = &b[j];
                 if (a->group && a->group == o->group) continue;
+                if (a->unseen && o->unseen && ((u32)a->unseen + o->unseen + turn) & 3u) continue;
                 const f32 r = a->radius + a->half_len + o->radius + o->half_len + OSK_BODY_TOUCH;
                 const f32 dx = a->pos[0] - o->pos[0], dy = a->pos[1] - o->pos[1];
                 if (fabsf(dx) > r || fabsf(dy) > r) continue;

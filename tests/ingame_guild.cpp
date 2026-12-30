@@ -79,6 +79,19 @@ static void ride() {
     IG_CHECK(ig_frame()->interior && off < 200.f, "he is there, on foot (%.0f away)", (double)off);
 }
 
+/* On his way to a workbench when he is taken elsewhere: he is there, and no longer on his way to it. */
+static void called_away() {
+    const u32 stone = 0x00105390; // the grindstone before Riften's stables
+    if (!ig_travel(0x3C, 0, {20650.f, -45150.f, -60.f}, 0.f)) { IG_CHECK(false, "out to Riften's stables"); return; }
+    ig_idle(60);
+    IG_CHECK(ig_approach(stone), "the grindstone is offered (\"%s\")", ig_prompt().c_str());
+    ig_press(OSK_BTN_CROSS, 1);
+    IG_CHECK(ig_travel(0, 0x16BD4, {-250.f, 57.f, 64.f}, 0.f), "taken indoors on the way to it");
+    ig_idle(240);
+    const f32 off = std::hypot(ig_player().x + 250.f, ig_player().y - 57.f);
+    IG_CHECK(ig_frame()->interior && off < 200.f, "he is there (%.0f away)", (double)off);
+}
+
 static void shack() {
     ig_console("setstage DBEntranceQuest 20");
     ig_idle(60);
@@ -99,5 +112,6 @@ void ig_guild(const std::string &data) {
     ig_idle(120);
     quest_item();
     ride();
+    called_away();
     shack();
 }

@@ -269,7 +269,9 @@ class Vita:
 
 def ports():
     only = os.environ.get("VITA_USB_PORT")
-    for path in [only] if only else sorted(glob.glob("/dev/cu.usbmodem*")):
+    # macOS calls it cu.usbmodem; Linux's cdc_acm ttyACM, its usbserial ttyUSB
+    pats = ("/dev/cu.usbmodem*",) if sys.platform == "darwin" else ("/dev/ttyACM*", "/dev/ttyUSB*")
+    for path in [only] if only else sorted(p for pat in pats for p in glob.glob(pat)):
         try:
             yield Tty(path)
         except (OSError, termios.error):
@@ -283,10 +285,15 @@ def ports():
                 continue
             try:
                 yield Bulk(dev)
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as e:
+                ports.why = f"the Vita is on USB ({dev.idVendor:04x}:{dev.idProduct:04x}) but libusb could not open it: {e}"
+    except ImportError:
+        ports.why = "no serial port, and pyusb is not installed (Linux: apt install python3-usb)"
+    except Exception as e:
+        ports.why = f"libusb: {e}"
+
+
+ports.why = ""
 
 
 def connect(wait=0):
@@ -304,7 +311,7 @@ def connect(wait=0):
             break
         time.sleep(2)
     raise SystemExit("No Vita on the link. It needs: the cable in, the Vita awake, and the game opened once since the Vita "
-                     "started (after `vita_usb.py install`).")
+                     "started (after `vita_usb.py install`)." + (f"\n{ports.why}" if ports.why else ""))
 
 
 def volume(arg):

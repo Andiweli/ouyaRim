@@ -27,6 +27,7 @@ class ConvertLanguageTest(unittest.TestCase):
             names = set(re.findall(r'osk-[a-z0-9]+', SCRIPT.read_text())) | {'osk-view'}
             stub = bins / 'stub'
             stub.write_text('''#!/bin/bash
+if [ "$1" = bookpics ]; then echo x > "$3"; fi
 while [ "$#" -gt 0 ]; do
   case "$1" in --out) shift; out="$1" ;; --lang) shift; lang="$1" ;; esac
   shift

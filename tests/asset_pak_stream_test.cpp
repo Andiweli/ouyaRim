@@ -294,6 +294,33 @@ static void test_coalesce() {
     CHECK(r3 == pattern(4, 3000));
     CHECK_EQ(osk_stream_stats()->reads_total - reads0, 1);
 
+    // 2b) the same bytes for two that change them on their way (osk_stream_request_entry_hook): each gets its own change, once
+    {
+        const auto add = [](void *by, void *data, u32 size) {
+            for (u32 i = 0; i < size; i++) ((u8 *)data)[i] = (u8)(((u8 *)data)[i] + *(const u8 *)by);
+        };
+        OskPak *pak = nullptr;
+        const OskPakEntry *e = osk_assets_find(5, &pak);
+        CHECK(e != nullptr);
+        const u8 by[2] = {1, 2};
+        std::vector<u8> two[2] = {std::vector<u8>(3000), std::vector<u8>(3000)}, plain(3000);
+        osk_stream_pause(1);
+        log = CbLog{};
+        CbCtx c[3] = {{&log, 1}, {&log, 2}, {&log, 3}};
+        for (int i = 0; e && i < 2; i++)
+            CHECK(osk_stream_request_entry_hook(pak, e, 0, two[i].data(), 3000, 5u - (u32)i, on_done, &c[i], add, (void *)&by[i]) != 0);
+        CHECK(osk_stream_request(5, plain.data(), 0, 1, on_done, &c[2]) != 0);
+        osk_stream_pause(0);
+        drain();
+        const auto p5 = pattern(5, 3000);
+        CHECK(plain == p5);
+        for (int i = 0; i < 2; i++) {
+            u32 wrong = 0;
+            for (u32 k = 0; k < 3000; k++) wrong += two[i][k] != (u8)(p5[k] + by[i]);
+            CHECK_EQ(wrong, 0u);
+        }
+    }
+
     // 3) cost rule: 15 and 17 are 100 KiB reads 20 KiB apart (gap < coalesce_gap, span < coalesce_max, but reading
     //    the gap inline costs more than the ~0.9 ms a separate large read pays): two reads
     osk_stream_pause(1);

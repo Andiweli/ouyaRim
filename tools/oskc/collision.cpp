@@ -301,7 +301,8 @@ private:
     }
 
     // bhkSPCollisionObject / bhkPCollisionObject {target, u16 flags, body} -> bhkSimpleShapePhantom {shape, havok
-    // filter (layer @4), world object cinfo, 8 unused bytes, hkTransform as 4 column Vec4 (last 64 bytes)} or
+    // filter (layer @4), world object cinfo, 8 unused bytes, hkTransform (last 64 bytes: where its node stood in the world
+    // when the file was made; the node itself says it, and moves it in the game)} or
     // bhkAabbPhantom {..., 8 unused bytes, hkAabb min / max Vec4 (last 32 bytes)}. Havok units.
     void phantom(s32 b, const M34 &owner) {
         Reader r = block(b);
@@ -317,16 +318,8 @@ private:
         if (bty == "bhkSimpleShapePhantom" && br.size() >= 8 + 64) {
             s32 shape = br.s32_();
             layer_ = br.u8_();
-            br.seek(br.size() - 64);
-            f32 f[16];
-            for (f32 &v : f) v = br.f32_();
-            M34 xf;  // columns: x axis, y axis, z axis, translation
-            for (int i = 0; i < 3; i++) {
-                for (int j = 0; j < 3; j++) xf.m[i * 4 + j] = f[j * 4 + i];
-                xf.m[i * 4 + 3] = f[12 + i];
-            }
             desc_ += fmt("%s layer %u(%s) ", bty.c_str(), layer_, skyrim_layer_name(layer_));
-            shape_(shape, M34::mul(owner, M34::mul(M34::scale(kHavokScale), xf)), 0);
+            shape_(shape, M34::mul(owner, M34::scale(kHavokScale)), 0);
         } else if (bty == "bhkAabbPhantom" && br.size() >= 8 + 32) {
             br.s32_();
             layer_ = br.u8_();

@@ -108,7 +108,8 @@ static void add_objectives(SwfVal list, u32 quest, int misc) {
         swfm_setb(e, "completed", (o[i].state & OSK_QOBJ_COMPLETED) != 0);
         swfm_setb(e, "failed", (o[i].state & OSK_QOBJ_FAILED) != 0);
         OskQuestTarget t[1];
-        if (!(o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && J_.ntarget < MAX_T && osk_quest_objective_targets(qs, quest, o[i].index, t, 1)) {
+        if (!(o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && osk_quest_steers(qs, quest) && J_.ntarget < MAX_T &&
+            osk_quest_objective_targets(qs, quest, o[i].index, t, 1)) {
             J_.target[J_.ntarget].quest = quest;
             J_.target[J_.ntarget].objective = o[i].index;
             swfm_setn(e, "questTargetID", J_.ntarget++);
@@ -282,6 +283,7 @@ void ui_swf_save_picture(int slot) {
     free(rgba);
     free(px);
 }
+void ui_swf_save_picture_away(void) { ui_swf_save_picture(-1); }
 static int free_slot(void) { /* an empty manual slot (1..64), else the oldest manual slot */
     int old = OSK_SAVE_MANUAL_FIRST;
     for (int s = OSK_SAVE_MANUAL_FIRST; s < OSK_SAVE_MANUAL_FIRST + OSK_SAVE_MANUAL_SLOTS; s++) {
@@ -726,4 +728,4 @@ static void journal_tick(f32 dt) {
         swf_delegate(W.p, "onRightStickInput", 2, a);
     }
 }
-const SwfMenu swf_menu_journal = {journal_open, journal_request, journal_buttons, journal_tick, NULL, NULL};
+const SwfMenu swf_menu_journal = {journal_open, journal_request, journal_buttons, journal_tick, ui_swf_save_picture_away, NULL};

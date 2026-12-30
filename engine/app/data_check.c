@@ -5,9 +5,9 @@
 #include <sys/stat.h>
 
 const OskDataFormat osk_data_formats[] = {
-    {"records", 26}, {"scripts", 3}, {"questai", 11}, {"env", 4}, {"world", 3}, {"anims", 12}, {"horses", 1}, {"werewolf", 1}, {"killmoves", 6},
+    {"records", 28, 26}, {"scripts", 3}, {"questai", 14, 11}, {"env", 4}, {"world", 3}, {"anims", 13, 12}, {"horses", 1}, {"werewolf", 1}, {"killmoves", 6},
     {"tails", 2}, {"actors", 13}, {"player", 11}, {"meshes", 8}, {"world2", 4}, {"waters", 2}, {"lodblk", 4}, {"collision", 5}, {"navmesh", 3},
-    {"chargen", 2}, {"wardrobe", 1}, {"audio", 5}, {"voices", 4}, {"doors", 13}, {"effects", 21}, {"ui", 9}, {"worldmap", 1},
+    {"chargen", 2}, {"wardrobe", 1}, {"audio", 5}, {"voices", 4}, {"doors", 14, 13}, {"effects", 22, 21}, {"ui", 9}, {"worldmap", 1},
     {"lodsnow", 1}, {"occmesh", 3}, {"actorlod", 1}, {"textail", 1}, {"relayout", 1}, {"atsolid", 1}, {"physics", 6},
     {NULL, 0}};
 
@@ -38,6 +38,10 @@ int osk_data_check(const char *root, char *msg, u32 cap) {
     if (f) fclose(f);
     for (u32 i = 0; i < N; i++) {
         if (have[i] == osk_data_formats[i].format) continue;
+        if (osk_data_formats[i].since && have[i] >= osk_data_formats[i].since && have[i] < osk_data_formats[i].format) {
+            OSK_LOGI("data: part '%s' has format %d of %d: all works, but it lacks what is new", osk_data_formats[i].stage, have[i], osk_data_formats[i].format);
+            continue;
+        }
         if (have[i] > osk_data_formats[i].format) newer++;
         else older++;
         OSK_LOGW("data: part '%s' has format %d, this version reads %d", osk_data_formats[i].stage, have[i], osk_data_formats[i].format);

@@ -779,7 +779,7 @@ static void test_occlusion_does_not_click(const char *pak)
     CHECK(open_level > 5000);
     for (int i = 0; i < 6; i++) {
         occ = i & 1 ? 0.0f : 1.0f;
-        osk_audio_update(NULL);
+        for (int k = 0; k < 11; k++) osk_audio_update(NULL); /* (what is in between is looked for every 8 to 11 updates) */
         CHECK(render_jump(3) < 200);
     }
     NEAR(g_prev[0], open_level, 8);

@@ -649,6 +649,18 @@ static void test_peak(void) {
     run(0.7f);
     NEAR(g_moved[0][39], 0.f, 1e-3f);
 
+    /* flag 0x100 (a shrine's blessing, a cloak): what another spell left with a keyword of its own goes, the rest stays */
+    world();
+    OskMagicSpell arkay = peak(0x110u, 0u, 24, 25.f, 60.f), kynareth = peak(0x120u, 0u, 26, 25.f, 60.f), alone = peak(0x130u, 0u, 25, 25.f, 60.f);
+    arkay.effects[0].flags |= OSK_MGEF_F_ONE_OF_KIND, kynareth.effects[0].flags |= OSK_MGEF_F_ONE_OF_KIND;
+    arkay.effects[0].keywords[0] = kynareth.effects[0].keywords[0] = 0xFB98Cu, alone.effects[0].keywords[0] = 0xB62E4u;
+    arkay.effects[0].keyword_n = kynareth.effects[0].keyword_n = alone.effects[0].keyword_n = 1;
+    cast_on(&arkay, 0, 0), cast_on(&alone, 0, 0), cast_on(&arkay, FOE, FOE), cast_on(&kynareth, 0, 0), run(0.1f);
+    CHECK(!osk_magic_actor_has_spell(&M, 0, arkay.form_id) && osk_magic_actor_has_spell(&M, FOE, arkay.form_id));
+    CHECK(osk_magic_actor_has_spell(&M, 0, kynareth.form_id) && osk_magic_actor_has_spell(&M, 0, alone.form_id));
+    cast_on(&kynareth, 0, 0), run(0.1f);
+    CHECK(osk_magic_actor_has_spell(&M, 0, kynareth.form_id));
+
     /* another keyword, value or actor, or no keyword at all: they add up */
     world();
     const OskMagicSpell k2 = peak(0x500u, OTHER, 39, 10.f, 9.f), v2 = peak(0x600u, ARMOR, 40, 7.f, 9.f);
@@ -1142,7 +1154,7 @@ static void test_more_settings(void) {
     CHECK(when[2] > when[0] + 0.8f);
 }
 
-/* Resistances: fire, frost and shock up to 85 %, then magic's 85 % on what is left; poison and disease their own, whole. */
+/* Resistances (TESV.exe 0x6e93d0): magic's or, for a poison, poison's, and the one the effect names. */
 static void test_resistances(void) {
     OskMagicGmst g;
     osk_magic_gmst_defaults(&g);
@@ -1152,17 +1164,21 @@ static void test_resistances(void) {
     for (u32 i = 0; i < 6; i++) CHECK(osk_magic_resist_index(k[i].av) == k[i].i);
     CHECK(osk_magic_resist_index(39) == -1 && osk_magic_resist_index(46) == -1);
     r[OSK_MAGIC_RES_FIRE] = 50.f, r[OSK_MAGIC_RES_MAGIC] = 20.f, r[OSK_MAGIC_RES_POISON] = 30.f;
-    NEAR(osk_magic_resist_mult(r, 41, &g), 0.5f * 0.8f, 1e-5f);
-    NEAR(osk_magic_resist_mult(r, 40, &g), 0.7f, 1e-5f);
-    NEAR(osk_magic_resist_mult(r, 45, &g), 1.f, 1e-5f);
-    r[OSK_MAGIC_RES_FIRE] = 200.f, r[OSK_MAGIC_RES_POISON] = r[OSK_MAGIC_RES_DISEASE] = 100.f;
-    NEAR(osk_magic_resist_mult(r, 41, &g), 0.15f * 0.8f, 1e-5f);
-    NEAR(osk_magic_resist_mult(r, 40, &g), 0.f, 1e-5f);
-    NEAR(osk_magic_resist_mult(r, 45, &g), 0.f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 0, 41, 1, &g), 0.5f * 0.8f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 1, 40, 1, &g), 0.7f, 1e-5f);        /* a poison */
+    NEAR(osk_magic_resist_mult(r, 1, -1, 1, &g), 0.7f, 1e-5f);        /* one that names no resistance (paralysis) is a poison still */
+    NEAR(osk_magic_resist_mult(r, 0, 40, 1, &g), 0.7f * 0.8f, 1e-5f); /* a chaurus spits a spell */
+    NEAR(osk_magic_resist_mult(r, 0, -1, 1, &g), 0.8f, 1e-5f);
+    r[OSK_MAGIC_RES_FIRE] = 200.f, r[OSK_MAGIC_RES_POISON] = 100.f;
+    NEAR(osk_magic_resist_mult(r, 0, 41, 1, &g), 0.15f * 0.8f, 1e-5f); /* the player's: 85 at most */
+    NEAR(osk_magic_resist_mult(r, 1, 40, 1, &g), 0.15f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 0, 41, 0, &g), 0.f, 1e-5f);          /* others can be immune */
+    NEAR(osk_magic_resist_mult(r, 1, 40, 0, &g), 0.f, 1e-5f);
     /* and in a spell: a poison does not care about magic resistance, a weakness makes it worse */
     OskMagicEffect e = effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 20.f, 0.f, HOSTILE);
     e.resist_av = 40;
-    const OskMagicSpell s = spell(e, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    OskMagicSpell s = spell(e, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    s.type = OSK_SPEL_POISON;
     static const struct { f32 poison, magic, took; } w[] = {{0.f, 50.f, 20.f}, {50.f, 0.f, 10.f}, {-50.f, 0.f, 30.f}, {100.f, 0.f, 0.f}};
     for (u32 i = 0; i < 4; i++) {
         world();

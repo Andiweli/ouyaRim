@@ -973,6 +973,7 @@ static void av_force(OskQuestSys *qs, u32 actor, int av, const char *name, f32 v
 }
 
 void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by) { if (actor) av_set(qs, actor, av, NULL, OSK_QAV_MOD, by); }
+void osk_q_av_mod_max(OskQuestSys *qs, u32 actor, int av, f32 by) { if (actor) av_set(qs, actor, av, NULL, OSK_QAV_MOD_MAX, by); }
 
 void osk_quest_actor_value_take(OskQuestSys *qs, u32 actor, int av, f32 *base, f32 *damage) {
     *damage = 0.f;
@@ -1841,8 +1842,9 @@ static int g_query_stat(OskScriptCall *c, void *u) { (void)u; return ret_i(c, os
 static int g_teach_word(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const u32 word = aform(c, 0);
+    const int is_new = !(osk_quest_word_state(qs, word) & OSK_QWORD_LEARNED);
     osk_quest_set_word_state(qs, word, OSK_QWORD_LEARNED);
-    if (word) osk_q_service(qs, OSK_QSVC_WORD_TAUGHT, word, 0); /* it is told, known before or not (0x8f4140) */
+    if (word) osk_q_service(qs, OSK_QSVC_WORD_TAUGHT, word, is_new); /* it is told, known before or not (0x8f4140) */
     return done(c);
 }
 static int g_unlock_word(OskScriptCall *c, void *u) {

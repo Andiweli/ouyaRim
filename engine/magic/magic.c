@@ -184,21 +184,24 @@ int osk_magic_resist_index(s32 av) {
     }
 }
 
-static f32 one_res(f32 r, f32 max) {
-    if (r != r) r = 0.f;
-    if (r > max) r = max;
-    return 1.f - r / 100.f; /* negative resistance (weakness) increases damage */
-}
-
-f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], s32 resist_av, const OskMagicGmst *g) {
+/* TESV.exe 0x6e93d0, 0x59bbc0: a poison meets the resistance to poison, everything else that to magic, and both the one the
+ * effect names. 100 % stops it; only the player's count for no more than fPlayerMaxResistance. A weakness adds to it. */
+f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], int poison, s32 resist_av, int player, const OskMagicGmst *g) {
     if (!resist) return 1.f;
-    int i = osk_magic_resist_index(resist_av);
-    if (i == OSK_MAGIC_RES_POISON || i == OSK_MAGIC_RES_DISEASE) /* no magic, and the dead are immune: up to 100 % */
-        return one_res(resist[i], 100.f);
-    f32 k = i >= 0 && i != OSK_MAGIC_RES_MAGIC ? one_res(resist[i], g->max_resist) : 1.f;
-    /* magic resistance applies to every hostile spell effect (UESP Skyrim:Magic Resistance; from memory, the page
-     * refused automated access on 2026-12-08) */
-    return k * one_res(resist[OSK_MAGIC_RES_MAGIC], g->max_resist);
+    const int a = poison ? OSK_MAGIC_RES_POISON : OSK_MAGIC_RES_MAGIC, b = osk_magic_resist_index(resist_av);
+    f32 r[2] = {resist[a], b >= 0 && b != a ? resist[b] : 0.f};
+    for (int i = 0; i < 2; i++) {
+        if (!isfinite(r[i])) r[i] = 0.f;
+        if (player && r[i] > g->max_resist) r[i] = g->max_resist;
+        if (r[i] >= 100.f) return 0.f;
+    }
+    return (1.f - r[0] / 100.f) * (1.f - r[1] / 100.f);
+}
+/* What is left of an effect (0: it does not take). One hostile effect has the whole spell resisted, slowing, fear and staggers too. */
+static f32 resisted(const OskMagic *m, const OskMagicSpell *s, const OskMagicEffect *e, const OskMagicTargetInfo *ti, u32 id) {
+    int hostile = 0;
+    for (u32 k = 0; k < s->effect_count; k++) hostile |= (s->effects[k].flags & OSK_MGEF_F_HOSTILE) != 0;
+    return !hostile || s->flags & OSK_SPEL_F_IGNORE_RESIST || s->type == OSK_SPEL_ABILITY ? 1.f : osk_magic_resist_mult(ti->resist, s->type == OSK_SPEL_POISON, e->resist_av, id == 0u, &m->gmst);
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -563,7 +566,6 @@ f32 osk_magic_av_bonus(const OskMagic *m, u32 target, s32 skyrim_av) {
         if (a->remaining > 0.f && a->kind == OSK_MAGIC_ACT_RECOVER && a->target == target && a->skyrim_av == skyrim_av)
             sum += a->rate;
     }
-    if (target == 0 && skyrim_av == 39 && m->ward_active) sum += m->ward_power; /* Ward grants armor rating */
     return sum;
 }
 
@@ -725,6 +727,14 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
     a->cost = s->base_cost;
     a->keyword_n = e->keyword_n;
     memcpy(a->keywords, e->keywords, sizeof a->keywords);
+    /* TESV.exe 0x664060 -> 0x663cc0, 0x662c90: what another spell left on them with a keyword of this one's is dispelled */
+    for (u32 i = 0; (e->flags & OSK_MGEF_F_ONE_OF_KIND) && i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        OskMagicActive *o = &m->active[i];
+        if (o == a || !(o->remaining > 0.f) || o->target != id || o->spell == a->spell) continue;
+        for (u32 k = 0; k < o->keyword_n; k++)
+            for (u32 j = 0; j < a->keyword_n; j++)
+                if (o->keywords[k] == a->keywords[j]) o->remaining = 1e-5f; /* (its end is told as any other's) */
+    }
     return a;
 }
 
@@ -1118,7 +1128,7 @@ int osk_magic_would_kill(OskMagic *m, const OskMagicSpell *s, int dual, u32 id) 
         f32 mag = e->magnitude * kmag;
         entry_factors(po, ti.perks, s, e, id, &mag, &kdur);
         if (!po) mag *= osk_perk_element_mult(m->hooks.has_perk, m->hooks.user, e->resist_av) * ((ti.type_flags & OSK_MTGT_UNDEAD) && has_perk(m, OSK_PERK_NECROMAGE) ? 1.25f : 1.f);
-        sum += mag * (s->flags & OSK_SPEL_F_IGNORE_RESIST ? 1.f : osk_magic_resist_mult(ti.resist, e->resist_av, &m->gmst));
+        sum += mag * resisted(m, s, e, &ti, id);
     }
     return sum * osk_difficulty_dealt >= ti.av->cur[OSK_AV_HEALTH] && sum > 0.f;
 }
@@ -1211,6 +1221,11 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
         dual_factors(m, s, e, dual, &kmag, &kdur);
         f32 mag = e->magnitude * kmag * pmag;                 /* per cast, or per second */
         entry_factors(po, to, s, e, target_ref, &mag, &kdur);
+        const f32 left = resisted(m, s, e, &ti, id);
+        const int blow = (e->archetype == OSK_MGEF_ARCH_VALUE_MOD || e->archetype == OSK_MGEF_ARCH_DUAL_VALUE_MOD || e->archetype == OSK_MGEF_ARCH_VALUE_AND_PARTS || e->archetype == OSK_MGEF_ARCH_ABSORB) &&
+                         !(e->flags & OSK_MGEF_F_RECOVER) && av_index(e->av) >= 0;
+        if (!(left > 0.f) && !blow) continue; /* (no poison paralyses the dead; a blow that does nothing is felt all the same) */
+        mag *= left;
         f32 weight2 = e->second_av_weight;                    /* TESV.exe 0x65bde9: "Mod Secondary Value Weight" */
         if (po && e->second_av >= 0) weight2 = osk_perk_value3(po, OSK_EP_MOD_SECONDARY_VALUE_WEIGHT, s->form_id, target_ref, weight2);
         const f32 amount = mag * base;                        /* this call's share */
@@ -1255,17 +1270,16 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                 break;
             }
             if (det) {
-                f32 mult = (s->flags & OSK_SPEL_F_IGNORE_RESIST) ? 1.f : osk_magic_resist_mult(ti.resist, e->resist_av, &m->gmst);
                 const f32 elem_mult = by_name ? osk_perk_element_mult(m->hooks.has_perk, m->hooks.user, e->resist_av) : 1.f;
                 if (avi == OSK_AV_HEALTH && id) worked = osk_difficulty_dealt < 1.f ? osk_difficulty_dealt : 1.f; /* measured after it */
-                if (!(mult > 0.f)) worked = 0.f;
+                if (!(left > 0.f)) worked = 0.f;
                 if (fire_forget && e->duration > 0.f && e->archetype != OSK_MGEF_ARCH_ABSORB) { /* damage over time */
-                    const f32 rate = amount * elem_mult * mult;
+                    const f32 rate = amount * elem_mult;
                     OskMagicActive *a = start_active(m, s, e, caster_id, id, OSK_MAGIC_ACT_VALUE, e->av, rate, NULL);
                     a->av = (u8)avi, a->second_av = (u8)(avi2 < 0 ? 255 : avi2), a->second_w = weight2;
                     a->rate = -rate, a->remaining = e->duration * durk;
                 } else {
-                    f32 amt = amount * elem_mult * mult;
+                    f32 amt = amount * elem_mult;
                     if (id == 0 && (e->flags & OSK_MGEF_F_HOSTILE) && m->ward_active && m->ward_power > 0.f) {
                         int wb = 0;
                         f32 ward_mp = 0.f;

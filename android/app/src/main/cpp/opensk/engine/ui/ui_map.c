@@ -41,7 +41,7 @@ static void fresh(OskUiMarker *m) {
 }
 
 int osk_ui_set_map(const void *file, u32 size) {
-    M.world = M.n = M.nchild = 0;
+    M.world = M.n = M.nchild = M.nfound = 0;
     scan_dirty();
     if (!file) return 0;
     const OskMapHeader *h = (const OskMapHeader *)file;
@@ -118,27 +118,26 @@ const OskUiMarker *osk_ui_map_take_found(void) {
     return m;
 }
 
-u32 osk_ui_map_near(const f32 p[3], u32 world, f32 reach, const OskUiMarker **out, u32 cap) {
-    f32 at[32];
-    u32 n = 0;
-    if (cap > OSK_ARRAY_COUNT(at)) cap = OSK_ARRAY_COUNT(at);
-    const int map = ui_map_covers(world);
-    for (u32 i = 0; i < M.n && cap; i++) {
-        const OskUiMarker *m = &M.m[i];
-        const f32 dx = m->at.pos[0] - p[0], dy = m->at.pos[1] - p[1], d = dx * dx + dy * dy;
-        if (d > reach * reach || (n == cap && d >= at[n - 1])) continue;
-        if (m->at.world != world && !(map && ui_map_covers(m->at.world))) continue; /* (a walled city has the coordinates of the land around it) */
-        if (osk_ui_map_off(m)) continue;
-        u32 k = n < cap ? n++ : cap - 1;
-        for (; k && at[k - 1] > d; k--) at[k] = at[k - 1], out[k] = out[k - 1];
-        at[k] = d, out[k] = m;
-    }
-    return n;
-}
-
 u32 osk_ui_map_markers(const OskUiMarker **out) {
     *out = M.m;
     return M.n;
+}
+
+u32 osk_ui_map_near(const f32 p[3], u32 world, f32 range, const OskUiMarker **out, u32 cap) {
+    f32 d2[32];
+    u32 n = 0;
+    if (cap > 32) cap = 32;
+    const int map = ui_map_covers(world);
+    for (u32 i = 0; i < M.n; i++) {
+        const OskUiMarker *m = &M.m[i];
+        if (m->at.world != world && !(map && ui_map_covers(m->at.world))) continue; /* (a walled city has the coordinates of the land around it) */
+        const f32 dx = m->at.pos[0] - p[0], dy = m->at.pos[1] - p[1], dz = m->at.pos[2] - p[2], d = dx * dx + dy * dy + dz * dz;
+        if (d > range * range || (n == cap && d >= d2[n - 1]) || osk_ui_map_off(m)) continue;
+        u32 k = n < cap ? n++ : n - 1;
+        for (; k && d2[k - 1] > d; k--) d2[k] = d2[k - 1], out[k] = out[k - 1];
+        d2[k] = d, out[k] = m;
+    }
+    return n;
 }
 
 const OskUiMarker *osk_ui_map_nearest(const f32 p[3], u32 world, int discovered_only, f32 *dist) {

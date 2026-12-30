@@ -27,7 +27,7 @@ def play(a, script):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scripts", nargs="+")
-    p.add_argument("--data", default=os.environ.get("OSK_DATA", os.path.expanduser("~/OpenSK-Vita-data/")))
+    p.add_argument("--data", default=os.environ.get("OSK_DATA", os.path.expanduser("~/OpenSK-Vita-data-v24/")))
     p.add_argument("--sim", default="build/host/engine/app/osk-sim")
     p.add_argument("--load", help="a save to start from")
     p.add_argument("--near", type=int, default=3000)

@@ -6,6 +6,7 @@
 
 #include "asset/pak.h"
 #include "asset/resource.h"
+#include "core/log.h"
 #include "core/math.h"
 #include "fx/particles.h"
 #include "inventory/inventory.h"
@@ -29,7 +30,7 @@ static const f32 k_light[3] = {100, -350, 100}, k_light_color[3] = {0.98f, 0.95f
 #define SIZE_AMMO 0.72f
 
 enum { SLOTS = 5, PARTS = 48, FACES = 8 };
-#define PRIORITY 1e5f /* on screen, large */
+#define PRIORITY OSK_RES_PRIORITY_MENU
 
 static struct {
     struct { u64 key; OskResMesh res; u32 used; } slot[SLOTS]; /* the last few models */
@@ -185,9 +186,18 @@ static void push(OskGpuMesh g, const OskResSubmeshInfo *s) {
 }
 
 static const OskResSubmeshInfo *drawable(OskResMesh res, OskGpuMesh *g, u32 *n) {
+    static u32 asked, last; /* frames it was not there, for the log */
     const OskResSubmeshInfo *subs = NULL;
     osk_res_touch(res, PRIORITY);
-    return (*g = osk_res_mesh_draw_info(res, &subs, n, NULL)) ? subs : NULL;
+    if ((*g = osk_res_mesh_draw_info(res, &subs, n, NULL))) return subs;
+    asked = M.clock - last > 2u ? 1u : asked + 1u;
+    last = M.clock;
+    if (asked == 120u) {
+        char says[640];
+        osk_res_texture_says(0, says, sizeof says);
+        OSK_LOGW("ui: a model of the menu does not come: state %d, draw state %u; %s", (int)osk_res_state(res), (unsigned)osk_res_draw_state(res), says);
+    }
+    return NULL;
 }
 
 static void scene(const OskUiScene *c, f32 dt) {

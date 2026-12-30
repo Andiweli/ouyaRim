@@ -319,25 +319,32 @@ void osk_gfx_blood(const OskScreenBlood *b) {
     if (b && b->n) s_blood = *b;
     else s_blood.n = 0;
 }
+/* How far what there is to see of each of the picture's four drops goes from its middle, 1 = the edge of its quarter, along k_side:
+ * outside they change nothing, and 25 whole squares are a lot of pixels (vita/gfx_post.c). */
+static const f32 k_side[8][2] = {{1, 0}, {.70711f, .70711f}, {0, 1}, {-.70711f, .70711f}, {-1, 0}, {-.70711f, -.70711f}, {0, -1}, {.70711f, -.70711f}};
+static const f32 k_drop[4][8] = {{.94f, .94f, .94f, .95f, .94f, .94f, .94f, .95f},
+                                 {.89f, .95f, 1.f, 1.02f, 1.f, .95f, .87f, .84f},
+                                 {.84f, .76f, .84f, .89f, .86f, .81f, .84f, .91f},
+                                 {.75f, .68f, .73f, .80f, .75f, .72f, .76f, .80f}};
 void gl_fx_blood(void) {
     const OskScreenBlood *b = &s_blood;
     const u32 n = b->n < OSK_SCREEN_DROPS ? b->n : OSK_SCREEN_DROPS;
     static GLuint vb, ib;
     if (!n || !gl_tex_get(b->thick) || !gl_tex_get(b->glow)) return;
-    V20 v[OSK_SCREEN_DROPS * 4];
+    V20 v[OSK_SCREEN_DROPS * 8];
     if (!vb) {
-        u16 ix[OSK_SCREEN_DROPS * 6];
-        static const u8 k[6] = {0, 1, 2, 2, 1, 3};
-        for (u32 i = 0; i < OSK_SCREEN_DROPS * 6; i++) ix[i] = (u16)(i / 6 * 4 + k[i % 6]);
+        u16 ix[OSK_SCREEN_DROPS * 18];
+        for (u32 i = 0; i < OSK_SCREEN_DROPS * 18; i++) ix[i] = (u16)(i / 18 * 8 + (i % 3 ? i % 18 / 3 + i % 3 : 0));
         glGenBuffers(1, &vb), glGenBuffers(1, &ib);
         gl_ibo(ib);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof ix, ix, GL_STATIC_DRAW);
     }
-    for (u32 i = 0; i < n * 4; i++) {
-        const u32 right = i & 1u, top = (i & 2u) == 0;
-        const f32 h = b->d[i / 4].half * 2.f, w = h * (f32)UI_H / (f32)UI_W;
-        v[i] = (V20){{b->d[i / 4].x + (right ? w : -w), b->d[i / 4].y + (top ? h : -h), 0.f},
-                     {b->d[i / 4].u + (right ? 0.f : .5f), b->d[i / 4].v + (top ? .5f : 0.f)}, {255, 255, 255, u8n(b->d[i / 4].a)}};
+    for (u32 i = 0; i < n * 8; i++) { /* the corner between two sides; (the program turns the pictures upside down) */
+        const u32 j = i / 8, c = i & 7u, e = (c + 1u) & 7u;
+        const f32 h = b->d[j].half * 2.f, w = h * (f32)UI_H / (f32)UI_W, *far = k_drop[(b->d[j].v > .25f ? 2u : 0u) + (b->d[j].u > .25f ? 1u : 0u)];
+        const f32 *s = k_side[c], *t = k_side[e], d = 1.f / (s[0] * t[1] - s[1] * t[0]);
+        const f32 x = (far[c] * t[1] - far[e] * s[1]) * d, y = (far[e] * s[0] - far[c] * t[0]) * d;
+        v[i] = (V20){{b->d[j].x - w * x, b->d[j].y + h * y, 0.f}, {b->d[j].u + .25f + .25f * x, b->d[j].v + .25f + .25f * y}, {255, 255, 255, u8n(b->d[j].a)}};
     }
     GlProg *p = gl_prog(K_BLOOD);
     gl_use(p);
@@ -351,10 +358,10 @@ void gl_fx_blood(void) {
     gl_attribs(p->attribs);
     gl_vbo(vb);
     gl_ibo(ib);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * 4 * sizeof *v), v, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * 8 * sizeof *v), v, GL_STREAM_DRAW);
     glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, sizeof *v, (void *)0);
     glVertexAttribPointer(A_UV, 2, GL_FLOAT, GL_FALSE, sizeof *v, (void *)12);
     glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof *v, (void *)20);
-    glDrawElements(GL_TRIANGLES, (GLsizei)n * 6, GL_UNSIGNED_SHORT, (void *)0);
-    gl_count_draw(n * 2);
+    glDrawElements(GL_TRIANGLES, (GLsizei)n * 18, GL_UNSIGNED_SHORT, (void *)0);
+    gl_count_draw(n * 6);
 }

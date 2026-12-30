@@ -145,6 +145,7 @@ typedef struct OskResStats {
     u32 tail_bytes;         /* sidecar CPU memory */
     u32 tail_hits;          /* total textures created from a sidecar tail (no storage read) */
     u32 tail_stale;         /* total sidecar entries rejected: the mounted pak entry differs (rebuild the sidecar) */
+    u32 part_us[7];         /* the last osk_res_update: put off, shapes, handles, shares, trims, reads, handles again */
     u32 tex_trims;          /* total textures read again at a smaller size to make room for others (shares of the memory) */
     u32 tex_downgrades;     /* total full textures dropped back to their tail under budget pressure */
     u32 requests_issued;    /* total stream requests issued by the residency manager */
@@ -210,6 +211,8 @@ void osk_res_release(OskResHandle h);
  * Never cached or evicted; freed on its last release. `key` must be unused (e.g. a synthetic key per build).
  * Returns 0 when over budget (never at OSK_RES_PRIORITY_MUST and up) / out of slots / bad payload. */
 #define OSK_RES_PRIORITY_MUST 1e5f
+/* What a menu shows (a model, the map): memory of its own beside the world's, and no texture larger than it needs. */
+#define OSK_RES_PRIORITY_MENU 1e9f
 OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 priority);
 /* Marks the resource as wanted this frame with `priority` (max over the frame is kept). */
 void osk_res_touch(OskResHandle h, f32 priority);
@@ -226,7 +229,14 @@ typedef struct OskResMeshOcc {
     u16 vert_count, tri_count;
     f32 area_score;
 } OskResMeshOcc;
-/* Runtime conservative opaque triangle occluder built from static meshes (0 if unavailable). */
+/* Makes, from now on, of every static mesh that arrives a simple shape for the test of what is hidden, on a thread of the
+ * lowest priority on these cores (0 = no more). waiting: 0 when all of them are made. */
+void osk_res_set_occluders(u32 core_mask);
+void osk_res_set_occluder_have(f32 (*area)(u64 mesh_key)); /* the area of the shape there is already for a mesh, 0 = none (any thread) */
+void osk_res_hold_occluders(int hold); /* 1 = nothing is worked out until 0 */
+void osk_res_move_occluders(void); /* to the ordinary cores: theirs is closed */
+u32 osk_res_occluders_waiting(void);
+/* The simple shape of a mesh, a little inside it (0 = none, or not made yet). */
 int osk_res_mesh_occ(OskResMesh h, OskResMeshOcc *out);
 /* Conservative 5x5 coarse occlusion heightfield built from the terrain payload when resident (NULL if unavailable). */
 const f32 *osk_res_terrain_occ(OskResTerrain h, f32 *z_min, f32 *z_max);
@@ -265,6 +275,9 @@ u32 osk_res_load_atsolid(void);
 /* T-LODSNOW (osk/lodsnow.h): loads lodsnow.osk from the mounted paks; it applies to the distant-object meshes loaded from
  * now on. mode 0 = off (as without the file), 1 = own normals only, 2 = and snow per vertex, 3 = snow per pixel (normal map). Returns meshes listed. */
 u32 osk_res_load_lodsnow(u32 mode);
+/* The holes of distant houses (asset/lod_holes.h), read from the mounted paks' textures; for the meshes loaded from now on.
+ * Returns the textures that have some. */
+u32 osk_res_load_lod_holes(void);
 /* T-ACTORLOD (osk/actorlod.h): the mounted sidecar pak whose levels are attached to the skinned meshes loaded from now on
  * (a second async read per mesh, part of its GPU allocation); NULL = none, the default. The pak must stay mounted. */
 struct OskPak;
@@ -298,6 +311,7 @@ typedef struct OskResMeshIoHint {
     struct OskFxTrim **fx_ptr;     /* asset/fx_trim.h: haze that is partly transparent (NULL = none); claimed the same way */
     const struct OskMeshLevels *levels; /* asset/mesh_brim.h: the detail levels' index lists to take in place of the payload's (NULL = those are
                                            fine). runs_ptr goes with them */
+    const f32 *edges;        /* asset/mesh_edge.h: f32[submeshes] (NULL = nothing in it is a lit effect) */
     struct OskMeshRuns **runs_ptr; /* asset/mesh_runs.h: the mesh's index lists cut into runs (NULL = none); claimed like skin_vb_ptr */
 } OskResMeshIoHint;
 const OskResMeshIoHint *osk_res_mesh_io_hint(void);

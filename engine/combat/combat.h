@@ -462,6 +462,8 @@ typedef struct OskCombatant {
     f32 lost_t, far_t;       /* how long it has not noticed the player it fights / been too far from (osk_combat_lost) */
     f32 last_seen[3];        /* where the player was when it last did */
     u8 searches;             /* it is searching */
+    u8 area_on, area_back;   /* `area` is set; it left the area and is on its way back */
+    f32 area[3];             /* where its fight is (osk_combat_area) */
     u8 flees;                /* runs from whom it is in a fight with */
     u8 mood;                 /* OSK_MOOD_*: what an illusion spell has it do */
     u8 brawls;               /* a fist fight */
@@ -489,8 +491,21 @@ int osk_combat_threat(OskCombatant *c, f32 dist, int notices, int loud, int (*se
 #define OSK_ARM_THINK_S 5.f /* fCombatInventoryUpdateTimer, fCombatInventoryMinEquipTimeWeapon */
 f32 osk_combat_arm_score(f32 damage, f32 skill, f32 speed, f32 style_mult, int bow, const OskCombatGmst *g);
 int osk_combat_arm_pick(const f32 score[2], f32 blade_reach, f32 radii, f32 dist, int bow);
-/* A blow of the player's on a friend (kind 1) or an ally (3) at `now`, seconds: 1 it lets it go, 0 it was one too many. */
+/* Somebody with a spell that reaches far and something to strike with: 1 it keeps its distance and casts, 0 it goes for its
+ * target (and casts on the way). TESV.exe 0x7be7a0 (what is best at any distance, and what is best from here), 0x81a6d0. */
+typedef struct OskCombatStand {
+    f32 blade, spell;         /* their scores: osk_combat_arm_score; the spell's x its style's mult (0: it has none) */
+    f32 spell_range;          /* how far that reaches */
+    f32 dist, foe_range;      /* its target: how far off, how far that one strikes or shoots (radii in it) */
+    f32 offensive, defensive; /* its style's */
+    int both;                 /* a blade for one hand: a spell goes into the other */
+    int fists;                /* no blade: claws, teeth, hands */
+} OskCombatStand;
+int osk_combat_stands_off(const OskCombatStand *s);
+/* A blow of the player's on a friend (kind 1), an ally (3) or one who minds none (2) at `now`, seconds: 1 it lets it go,
+ * 0 it was one too many. */
 int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now);
+int osk_combat_slips(const OskCombatant *c, f32 now); /* how many it remembers (GetFriendHit) */
 
 static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }
 static inline int osk_combatant_paralyzed(const OskCombatant *c) { return c && c->paralyze_t > 0.f; }
@@ -506,6 +521,16 @@ enum { OSK_LOST_FIGHTS = 0, OSK_LOST_SEARCHES, OSK_LOST_GIVES_UP };
 #define OSK_LOST_FAR 4096.f     /* fCombatDetectionLostRemoveDistance: farther than that ... */
 #define OSK_LOST_FAR_S 60.f     /* ... for fCombatDetectionLostRemoveDistanceTime it gives up as well */
 int osk_combat_lost(OskCombatant *c, int notices, f32 dist, const f32 player[3], f32 dt);
+/* Nobody hunts for ever: a fight has its place, round where the fighter stood when it began, when it was last struck, or when whom
+ * it fights last had it in view near by. It does not leave that for a target that has: it stops at its edge, or comes back. */
+enum { OSK_AREA_FREE = 0, OSK_AREA_HOLDS, OSK_AREA_BACK };
+#define OSK_AREA_RADIUS 4096.f          /* fCombatAreaStandardRadius */
+#define OSK_AREA_STRUCK_RADIUS 8192.f   /* fCombatAreaStandardAttackedRadius ... */
+#define OSK_AREA_STRUCK_S 1000.f        /* ... for fCombatAreaStandardAttackedTime after a blow */
+#define OSK_AREA_VIEW_NEAR 1024.f       /* fCombatAreaStandardCheckViewConeDistanceMin: at the edge of the target's view */
+#define OSK_AREA_VIEW_FAR 4096.f        /* .._Max: straight ahead of it */
+/* heading: the target's, radians; view_cone: fDetectionViewCone, degrees. BACK: to c->area. Forget it (c->area_on = 0) when the fight ends. */
+int osk_combat_area(OskCombatant *c, const f32 self[3], const f32 target[3], f32 heading, f32 view_cone);
 
 void osk_combatants_reset(void);
 OskCombatant *osk_combatant_get(u32 ref_id);             /* NULL when not registered */

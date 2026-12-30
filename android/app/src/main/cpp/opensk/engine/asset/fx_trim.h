@@ -24,6 +24,7 @@ typedef struct OskFxTrimList { /* one submesh; vertices == 0: draw it as it is *
 typedef struct OskFxTrim {
     u32 bytes; /* of the whole block */
     u32 submeshes, vertices; /* OskFxTrimList list[submeshes], then the vertices, then the indices */
+    u32 clear; /* 1 = a cloud bank: an OskFxClear (fx_clear.h) follows instead, submeshes = 0 */
 } OskFxTrim;
 
 static inline const OskFxTrimList *osk_fx_trim_list(const OskFxTrim *t, u32 sub) {
@@ -38,6 +39,14 @@ OskFxTrim *osk_fx_trim_build(const void *payload, u32 size);
 /* The triangles of `l` that can be seen from `eye` (the mesh's own space) into out[l->indices]; returns the number of
  * indices. */
 u32 osk_fx_trim(const OskFxTrim *t, const OskFxTrimList *l, const f32 eye[3], u16 *out);
+
+/* Splits the triangles ix[n] of `l` (osk_fx_trim's or all, NULL: all) into those a lamp may reach and the others, each in its order: `ball` =
+ * centre and reach of each lamp in the mesh's own space. out[2 * n]: the reached ones from 0 (returned: how many indices), the others
+ * from n on. */
+u32 osk_fx_split(const OskFxTrim *t, const OskFxTrimList *l, const u16 *ix, u32 n, const f32 (*ball)[4], u32 balls, u16 *out);
+
+struct OskFxClear;
+static inline struct OskFxClear *osk_fx_trim_clear(OskFxTrim *t) { return t && t->clear ? (struct OskFxClear *)(void *)(t + 1) : (struct OskFxClear *)0; }
 
 #ifdef __cplusplus
 }

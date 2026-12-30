@@ -20,7 +20,7 @@
 #include <osk/world_prop.h>
 
 #define OSK_PROP_HAVOK_REST OSK_PROP_REST
-#define OSK_PROP_HAVOK_LOOP "Loop" /* an event of that name goes on to the sequence of that name, by itself */
+#define OSK_PROP_HAVOK_LOOP "Loop" /* an event of that name goes on to the sequence of that name, by itself (or to the one that goes round, whatever it is called) */
 
 typedef struct OskPropHavokCurve { u8 n, linear; f32 v[17]; } OskPropHavokCurve; /* at equal steps of the sequence's time */
 typedef struct OskPropHavokEvent { f32 at; const char *name; } OskPropHavokEvent; /* at < 0: from the end */
@@ -63,8 +63,10 @@ static const OskPropHavokCurve kPhLid = {13, 0, {0.f, .2f, .7f, 1.8f, 4.8f, 10.7
 static const OskPropHavokCurve kPhLidY = {13, 0, {0.f, -.1f, -.1f, -.2f, -.8f, -3.9f, -7.5f, -2.5f, 11.1f, 21.4f, 28.2f, 29.1f, 29.1f}};
 static const OskPropHavokCurve kPhLidZ = {13, 0, {0.f, -.3f, .7f, -1.4f, .6f, 4.4f, 13.6f, 25.2f, 35.9f, 37.3f, 37.2f, 37.1f, 37.1f}};
 static const OskPropHavokCurve kPhFull = {17, 0, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, .003f, .042f, .24f, .735f, .998f, 1.f, 1.f, 1.f, 1.f}}; /* a lever, with the arm that reaches for it */
+static const OskPropHavokCurve kPhFullOnly = {9, 0, {0.f, .029f, .187f, .62f, .945f, .998f, 1.f, 1.f, 1.f}}; /* ... from where its graph begins it: without the arm */
 static const OskPropHavokCurve kPhFast = {9, 0, {0.f, .013f, .06f, .14f, .25f, .39f, .564f, .767f, 1.f}};
 static const OskPropHavokCurve kPhPush = {17, 0, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, .4f, 8.f, 31.9f, 88.7f, 90.3f, 84.3f, 68.2f, 46.8f, 25.1f, 7.9f, 0.f}};
+static const OskPropHavokCurve kPhPushOnly = {17, 0, {0.f, 2.3f, 7.2f, 21.f, 43.f, 80.f, 89.7f, 89.6f, 85.5f, 77.f, 66.f, 52.3f, 38.f, 24.2f, 13.f, 5.1f, 0.f}}; /* the player's, from 1.4 seconds into it */
 
 /* ---- the graphs */
 #define PH_S(x) "SoundPlay." x
@@ -77,7 +79,7 @@ static const OskPropHavokSeq kPhPillarSeq[] = {PH_STEPS(1.f, &kPhEase, PH_S("OBJ
 #define PH_DOWN(last, deg0) {"Open" last, 17.933f, deg0, 0.f, NULL, NULL, &kPhSink, {{0.f, NULL}}, 2}
 static const OskPropHavokSeq kPhRingSeq[] = {PH_STEPS(4.f, &kPhRing, PH_S("DRSRuinsPuzzleRingTurn"), 3.f, .333f), PH_DOWN("", 0.f),
     PH_DOWN("@Trigger01", 120.f), PH_DOWN("@StartState02", 120.f), PH_DOWN("@Trigger02", 240.f), PH_DOWN("@StartState03", 240.f)};
-#define PH_REST {OSK_PROP_HAVOK_REST, 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0} /* its way is in 'PHVC': a part is hidden */
+#define PH_REST {OSK_PROP_HAVOK_REST, 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0} /* its way is in 'PHVC': a part is hidden (only where it is: without a way there every part shows, all its lights too) */
 static const OskPropHavokSeq kPhKeySeq[] = {
     PH_REST, /* (the claw is in it only while it is used) */
     {"Trigger01", 4.5f, 0.f, 1.f, &kPhKey, NULL, NULL, {{.867f, PH_S("DRSRuinsPuzzleKeyTurn")}, {-0.f, "Return"}}, 0},
@@ -98,34 +100,35 @@ static const OskPropHavokSeq kPhRamSeq[] = {
     {"Trigger", 4.8f, 0.f, -1.f, &kPhRamOnce, NULL, NULL, {{0.f, PH_S("TRPBatteringRamRelease")}, {1.651f, "BackSwing"}, {-0.f, "Reset"}}, 0},
     {"Single", 1.6667f, 0.f, -1.f, &kPhRam, NULL, NULL, {{0.f, PH_S("TRPBatteringRamRelease")}, {1.651f, "BackSwing"}, {-0.f, "Reset"}}, 0},
     {"Reset", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, "Off"}}, 0}};
-#define PH_WALL(deg, sf, sb, full, half, end) \
+#define PH_WALL(deg, sf, sh, sb, full, half, end) \
     {deg "For", sf, 0.f, -1.f, full, NULL, NULL, {{0.f, PH_S("TRPSwingGrateSwingLPMSD")}, {.34f * sf + .16f, "SoundStop.TRPSwingGrateSwingLPMSD"}, {-0.f, "Trans"}, {-0.f, "Done"}}, 0}, \
-    {deg "Half", sf, 0.f, -1.f, half, NULL, NULL, {{0.f, PH_S("TRPSwingGrateSwingLPMSD")}, {.34f * sf + .16f, "SoundStop.TRPSwingGrateSwingLPMSD"}, {-0.f, "TransHalf"}, {-0.f, "Done"}}, 0}, \
+    {deg "Half", sh, 0.f, -1.f, half, NULL, NULL, {{0.f, PH_S("TRPSwingGrateSwingLPMSD")}, {.34f * sh + .16f, "SoundStop.TRPSwingGrateSwingLPMSD"}, {-0.f, "TransHalf"}, {-0.f, "Done"}}, 0}, \
     {deg "Back", sb, -(end), (end) - 22.5f, &kPhWallBack, NULL, NULL, {{0.f, PH_S("TRPSwingGrateRetractLPMSD")}, {-0.f, "SoundStop.TRPSwingGrateRetractLPMSD"}, {-0.f, "TransStop"}, {-0.f, "Done"}}, 0}, \
     {deg "End", 0.f, -(end), 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}
-static const OskPropHavokSeq kPhWallSeq[] = {PH_WALL("90", .5f, 1.5f, &kPhWall90, &kPhWall90Half, 84.8f), PH_WALL("180", 1.f, 2.f, &kPhWall180, &kPhWall180Half, 173.4f),
-    PH_WALL("270", 1.5f, 2.5f, &kPhWall270, &kPhWall270Half, 270.1f), {"Rearm", .3333f, -22.5f, 22.5f, &kPhLine, NULL, NULL, {{-0.f, "Done"}, {-0.f, "TransStart"}}, 0},
+static const OskPropHavokSeq kPhWallSeq[] = {PH_WALL("90", .625f, .625f, 1.5f, &kPhWall90, &kPhWall90Half, 84.8f), PH_WALL("180", 1.25f, 1.4286f, 2.f, &kPhWall180, &kPhWall180Half, 173.4f),
+    PH_WALL("270", 1.875f, 2.1429f, 2.5f, &kPhWall270, &kPhWall270Half, 270.1f), {"Rearm", .3333f, -22.5f, 22.5f, &kPhLine, NULL, NULL, {{-0.f, "Done"}, {-0.f, "TransStart"}}, 0},
     {"HardReset", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
 static const OskPropHavokSeq kPhLidSeq[] = {
     {"OpenStart", 1.6667f, 0.f, -1.f, &kPhLid, &kPhLidY, &kPhLidZ, {{0.f, PH_S("OBJVerticalSarcophagusOpen")}, {-0.f, "Return"}}, 0},
     {"SnapClosed", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
+/* Its graph plays every clip twice as fast, and the player's pull from 2.8 seconds into the clip: no arm reaches for it. */
 #define PH_LEVER(at) \
-    {"FullPull", 5.8667f, -45.f, 90.f, &kPhFull, NULL, NULL, {{2.818f, PH_S("OBJLeverNordic02Return")}, {at, "FullPulledDown"}}, 0}, \
-    {"FullPush", 5.8667f, 45.f, -90.f, &kPhFull, NULL, NULL, {{2.822f, PH_S("OBJLeverNordic02Pull")}, {at, "FullPushedUp"}}, 0}, \
-    {"NPCPull", 5.8667f, -45.f, 90.f, &kPhFull, NULL, NULL, {{2.837f, PH_S("OBJLeverNordic02Return")}, {-0.f, "FullPulledDown"}}, 0}, \
-    {"NPCPush", 5.8667f, 45.f, -90.f, &kPhFull, NULL, NULL, {{2.827f, PH_S("OBJLeverNordic02Pull")}, {-0.f, "FullPushedUp"}}, 0}, \
-    {"PullDown", .6667f, 0.f, 45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Pull")}, {-0.f, "Pulled"}}, 0}, \
-    {"PushDown", .6667f, 0.f, -45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Pull")}, {-0.f, "Pushed"}}, 0}, \
-    {"PullUp", .6667f, 45.f, -45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Return")}, {-0.f, "UnPulled"}}, 0}, \
-    {"PushUp", .6667f, -45.f, 45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Return")}, {-0.f, "UnPushed"}}, 0}, \
+    {"FullPull", 1.5333f, -45.f, 90.f, &kPhFullOnly, NULL, NULL, {{.009f, PH_S("OBJLeverNordic02Return")}, {at, "FullPulledDown"}}, 0}, \
+    {"FullPush", 1.5333f, 45.f, -90.f, &kPhFullOnly, NULL, NULL, {{.011f, PH_S("OBJLeverNordic02Pull")}, {at, "FullPushedUp"}}, 0}, \
+    {"NPCPull", 2.9333f, -45.f, 90.f, &kPhFull, NULL, NULL, {{1.418f, PH_S("OBJLeverNordic02Return")}, {-0.f, "FullPulledDown"}}, 0}, \
+    {"NPCPush", 2.9333f, 45.f, -90.f, &kPhFull, NULL, NULL, {{1.413f, PH_S("OBJLeverNordic02Pull")}, {-0.f, "FullPushedUp"}}, 0}, \
+    {"PullDown", .3333f, 0.f, 45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Pull")}, {-0.f, "Pulled"}}, 0}, \
+    {"PushDown", .3333f, 0.f, -45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Pull")}, {-0.f, "Pushed"}}, 0}, \
+    {"PullUp", .3333f, 45.f, -45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Return")}, {-0.f, "UnPulled"}}, 0}, \
+    {"PushUp", .3333f, -45.f, 45.f, &kPhFast, NULL, NULL, {{0.f, PH_S("OBJLeverNordic01Return")}, {-0.f, "UnPushed"}}, 0}, \
     {"PulledPosition", 0.f, 45.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"PullPosition", 0.f, 45.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, \
     {"PushedPosition", 0.f, -45.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"PushPosition", 0.f, -45.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, \
     {"MidPosition", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, \
     {OSK_PROP_HAVOK_REST, 0.f, 45.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0} /* its graph starts pulled down */
-static const OskPropHavokSeq kPhLeverSeq[] = {PH_LEVER(4.567f)};
+static const OskPropHavokSeq kPhLeverSeq[] = {PH_LEVER(.883f)};
 static const OskPropHavokSeq kPhPushSeq[] = {
     {"LeverPushStart", 4.f, 0.f, -1.f, &kPhPush, NULL, NULL, {{2.155f, "ObjectActivated"}, {-0.f, "LeverPushReset"}}, 0},
-    {"Lever_PlayerPush", 4.f, 0.f, -1.f, &kPhPush, NULL, NULL, {{2.155f, "ObjectActivated"}, {-0.f, "LeverPushReset"}}, 0}};
+    {"Lever_PlayerPush", 2.6f, 0.f, -1.f, &kPhPushOnly, NULL, NULL, {{.755f, "ObjectActivated"}, {-0.f, "LeverPushReset"}}, 0}};
 #define PH_BLOOD(snd) { \
     {"Ring01Rotate01", 2.3333f, 0.f, -90.f, &kPhBlood, NULL, NULL, {{0.f, snd}, {-0.f, "Trans01"}}, 0}, {"Ring01Rotate02", 2.3333f, -90.f, -90.f, &kPhBlood, NULL, NULL, {{0.f, snd}, {-0.f, "Trans02"}}, 0}, \
     {"Ring01Rotate03", 2.3333f, -180.f, -90.f, &kPhBlood, NULL, NULL, {{0.f, snd}, {-0.f, "Trans03"}}, 0}, {"Ring01Rotate04", 2.3333f, -270.f, -90.f, &kPhBlood, NULL, NULL, {{0.f, snd}, {-0.f, "Trans04"}}, 0}, \
@@ -210,6 +213,30 @@ static const OskPropHavokSeq kPhArmillarySeq[] = { /* (in the fourth place the b
     PH_ICE("1", "2"), PH_ICE("2", "3"), {"Ice03", 3.f, 0.f, 0.f, NULL, NULL, NULL, {{-0.f, "Correct"}, {-0.f, "TransSeq04"}}, 0}, PH_ICE("4", "5"), PH_ICE("5", "6"),
     {"Ice06", 3.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, PH_FIRE("1"), PH_FIRE("2"), PH_FIRE("3"),
     {"Fire04", 3.f, 0.f, 0.f, NULL, NULL, NULL, {{-0.f, "Correct"}, {-0.f, "TransBack04"}}, 0}, PH_FIRE("5"), PH_FIRE("6"), PH_REST};
+/* The three domes over it, an eighth of a turn at each press. (Their script waits for "TransSeq01" after the eighth, which no
+ * place of the graph says: said as well, or that dome never turned again.) */
+#define PH_DOME(n, to, more) {"Ice0" n, 3.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTOculoryRing")}, {-0.f, "TransSeq0" to}, {-0.f, more}}, 0}
+static const OskPropHavokSeq kPhDomeSeq[] = {
+    PH_DOME("1", "2", NULL), PH_DOME("2", "3", NULL), PH_DOME("3", "4", NULL), PH_DOME("4", "5", NULL), PH_DOME("5", "6", NULL), PH_DOME("6", "7", NULL),
+    PH_DOME("7", "8", NULL), PH_DOME("8", "9", "TransSeq01"), {"LightRay", 1.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
+/* The machine of the elder scroll in the Tower of Mzark: the rings that turn there and back, and the hub with its lenses. */
+#define PH_RINGS(n, says) {n, 3.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTAstrolabeArmillary2D")}, {0.f, PH_S("QSTAstrolabeArmillary3D")}, {-0.f, says}, {-0.f, "Done"}}, 0}
+static const OskPropHavokSeq kPhRingsSeq[] = {
+    PH_RINGS("Pos02", "Trans02"), PH_RINGS("Pos03", "Trans03"), PH_RINGS("Pos04", "Trans04"), PH_RINGS("Pos05", "Trans05"), PH_RINGS("Pos06", "Trans06"),
+    PH_RINGS("Rev01", "TransRev01"), PH_RINGS("Rev02", "TransRev02"), PH_RINGS("Rev03", "TransRev03"), PH_RINGS("Rev04", "TransRev04"), PH_RINGS("Rev05", "TransRev05")};
+/* (its beams come on, or go, after a turn: the sequence is as long as they take, its events are where the turn ends) */
+#define PH_HUB(n, s, all, snd) {"Trigger0" n, all, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S(snd "2D")}, {0.f, PH_S(snd "3D")}, {s, "Trans0" n}, {s, "Done"}}, 0}
+static const OskPropHavokSeq kPhHubSeq[] = {
+    PH_HUB("1", 4.f, 4.f, "QSTAstrolabeHubTurnOneTwo"), PH_HUB("2", 4.f, 7.2333f, "QSTAstrolabeHubTurnOneTwo"), PH_HUB("3", 6.f, 7.6667f, "QSTAstrolabeHubTurnThreeFour"), PH_HUB("4", 6.f, 6.f, "QSTAstrolabeHubTurnThreeFour"),
+    {"Complete", 3.3f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTAstrolabeHubRetract3D")}, {0.f, PH_S("QSTAstrolabeHubRetract2D")}, {2.f, "Done"}}, 0},
+    {"HardReset", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
+/* Four mouths of fire that come up out of the floor of Irkngthand and go round; the hook and rope that set a trap off as a door
+ * opens. (The fire is its NIF's clips, in 'PHVC'.) */
+static const OskPropHavokSeq kPhFireSeq[] = {
+    {"Trigger01", .6667f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("TRPFireStonePillarOpen")}, {-0.f, "Trans01"}, {-0.f, PH_S("TRPFireStonePillarShootLPM")}, {-0.f, OSK_PROP_HAVOK_LOOP}}, 0},
+    {"Trans01", 8.f, 0.f, 0.f, NULL, NULL, NULL, {{4.f, "Done"}}, 1},
+    {"Reset01", .6667f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, "SoundStop.TRPFireStonePillarShootLPM"}, {0.f, PH_S("TRPFireStonePillarClose")}, {-0.f, "Trans02"}}, 0}};
+static const OskPropHavokSeq kPhHingeSeq[] = {PH_QUIET("Trigger01", .4667f), PH_QUIET("Disarm01", 1.f), PH_QUIET("Rearm01", 0.f)};
 /* A Nordic floor (or a ceiling with spikes) that rises or falls by steps of 128 and goes back to the middle: the script's
  * FireSpeed (1) and ReturnSpeed (5) seconds. Its ways are in 'PHVC': the skirt round it stays. */
 #define PH_FLOOR(n) \
@@ -239,7 +266,9 @@ static const OskPropHavok kPropHavok[] = { /* the first whose word is in the pat
     PH_ROW("animated/dwerepository/", 2, 0.f, 0.f, 0.f, kPhRepositorySeq), PH_ROW("animated/norlabyrinthiandoor/", 2, 0.f, 0.f, 0.f, kPhKnockSeq),
     PH_ROW("astrolabe/lexiconstand/", 2, 0.f, 0.f, 0.f, kPhLexiconSeq), PH_ROW("animated/blackreachlock/", 2, 0.f, 0.f, 0.f, kPhOrbSeq),
     PH_ROW("animated/rmsmdoor02/", 2, 0.f, 0.f, 0.f, kPhRubbleSeq), PH_ROW("astrolabe/lens/", 2, 0.f, 0.f, 0.f, kPhLensSeq),
-    PH_ROW("observatory/armillary/", 2, 0.f, 0.f, 0.f, kPhArmillarySeq),
+    PH_ROW("observatory/armillary/", 2, 0.f, 0.f, 0.f, kPhArmillarySeq), PH_ROW("observatory/dome0", 2, 0.f, 0.f, 0.f, kPhDomeSeq),
+    PH_ROW("astrolabe/armillary/", 2, 0.f, 0.f, 0.f, kPhRingsSeq), PH_ROW("astrolabe/hub/", 2, 0.f, 0.f, 0.f, kPhHubSeq),
+    PH_ROW("traps/dwefirepillar/", 2, 0.f, 0.f, 0.f, kPhFireSeq), PH_ROW("traps/hingetrap/", 2, 0.f, 0.f, 0.f, kPhHingeSeq),
     PH_ROW("@hang/mace", 1, 0.f, 0.f, 0.f, kPhMaceSeq), PH_ROW("@hang/skull", 0, 0.f, 218.f, 335.f, kPhSkullSeq)};
 
 static inline const char *osk_prop_hang_project(u64 mesh) {
@@ -255,6 +284,12 @@ static inline int osk_prop_havok_over(const char *project) {
     return 0;
 }
 
+/* What starts over each time it comes in: its script says so on OnLoad (the domes of the Oculory: "Position01"; the hub in the
+ * Tower of Mzark: 1), so it stands as it was placed again, but for what is done with it. */
+static inline int osk_prop_havok_forgets(const char *project, const char *anim) {
+    return project && anim && ((strstr(project, "observatory/dome0") && !strncasecmp(anim, "Ice0", 4)) || (strstr(project, "astrolabe/hub/") && !strncasecmp(anim, "Trigger0", 8)));
+}
+
 static inline const OskPropHavok *osk_prop_havok_find(const char *project) {
     for (u32 i = 0; project && project[0] && i < sizeof kPropHavok / sizeof *kPropHavok; i++)
         if (strstr(project, kPropHavok[i].word)) return &kPropHavok[i];
@@ -264,6 +299,11 @@ static inline const OskPropHavokSeq *osk_prop_havok_seq(const OskPropHavok *h, c
     for (u32 i = 0; h && i < h->count; i++)
         if (!strcasecmp(h->seq[i].name, name)) return &h->seq[i];
     return NULL;
+}
+static inline const OskPropHavokSeq *osk_prop_havok_round(const OskPropHavok *h) { /* where the event "Loop" leads */
+    const OskPropHavokSeq *s = osk_prop_havok_seq(h, OSK_PROP_HAVOK_LOOP);
+    for (u32 i = 0; h && !s && i < h->count; i++) if (h->seq[i].loop == 1) s = &h->seq[i];
+    return s;
 }
 static inline int osk_prop_havok_loops(const OskPropHavok *h) { /* some of it goes on by itself */
     for (u32 i = 0; h && i < h->count; i++)

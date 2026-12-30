@@ -767,6 +767,11 @@ static void test_friend_slips(void) {
     for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 3, 1, 300.f + (f32)i)); /* an ally in a fight: any number */
     for (int i = 0; i < 3; i++) CHECK(osk_combat_slip(&c, 3, 0, 400.f + (f32)i));
     CHECK(!osk_combat_slip(&c, 3, 0, 403.f));
+    /* what GetFriendHit gives, which the Companions' "you want to go?" asks for 2 of */
+    CHECK(osk_combat_slips(&c, 403.f) == 4 && osk_combat_slips(&c, 411.5f) == 2 && osk_combat_slips(&c, 420.f) == 0);
+    for (int i = 0; i < 5; i++) CHECK(osk_combat_slip(&c, 3, 1, 500.f + (f32)i) && osk_combat_slips(&c, 500.f + (f32)i) == 1);
+    CHECK(osk_combat_slip(&c, 2, 0, 505.f) && osk_combat_slips(&c, 505.f) == 1);
+    CHECK(osk_combat_slip(&c, 1, 1, 506.f) && osk_combat_slips(&c, 506.f) == 2);
 }
 
 static int sees_yes(void *u) { ++*(int *)u; return 1; }
@@ -783,6 +788,22 @@ static void test_arm_pick(void) { /* a guard: iron sword 7, hunting bow 7 with i
     CHECK(osk_combat_arm_pick(s, 141.f, 60.f, 2000.f, 0)); /* a dragon overhead */
     const f32 brute[2] = {s[0], 0.f}; /* a style that has no use for bows */
     CHECK(!osk_combat_arm_pick(brute, 141.f, 60.f, 2000.f, 0));
+}
+static void test_stands_off(void) { /* who has a spell and a blade, or claws */
+    OskCombatStand s = {23.5f, 18.f, 2000.f, 600.f, 141.f, 0.5f, 0.5f, 0, 1};
+    CHECK(!osk_combat_stands_off(&s)); /* a spider: near enough to run in and bite */
+    s.dist = 1500.f;
+    CHECK(osk_combat_stands_off(&s)); /* too far: it spits */
+    s.blade = 60.f;
+    CHECK(!osk_combat_stands_off(&s)); /* the bite is worth far more */
+    s.blade = 10.f, s.dist = 300.f;
+    CHECK(osk_combat_stands_off(&s)); /* a mage with a dagger */
+    s.spell_range = 400.f;
+    CHECK(!osk_combat_stands_off(&s)); /* flames reach no farther */
+    s.spell = 0.f, s.spell_range = 2000.f;
+    CHECK(!osk_combat_stands_off(&s));
+    const OskCombatStand both = {10.f, 18.f, 2000.f, 300.f, 141.f, 0.5f, 0.5f, 1, 0};
+    CHECK(!osk_combat_stands_off(&both)); /* a sword in one hand, the spell in the other */
 }
 static void test_threat(void) { /* a giant: 1024, 750, 375 */
     OskCombatant c;
@@ -810,7 +831,45 @@ static void test_threat(void) { /* a giant: 1024, 750, 375 */
     CHECK(osk_combat_threat(&c, 601.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && osk_combat_threat(&c, 599.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS);
 }
 
+/* A mammoth after someone who runs, faster than him by half: it lets him be at the edge of its fight, as the original does. */
+static f32 hunt(OskCombatant *c, f32 looks_back, f32 hit_t, int *held) {
+    f32 self[3] = {0, 0, 0}, he[3] = {0, 600, 0}, far = 0.f;
+    memset(c, 0, sizeof *c);
+    c->last_hit_t = hit_t;
+    *held = 0;
+    for (int i = 0; i < 600; i++) { /* a minute */
+        he[1] += 35.f;
+        const int a = osk_combat_area(c, self, he, looks_back, 190.f);
+        *held += a != OSK_AREA_FREE;
+        if (a == OSK_AREA_FREE && he[1] - self[1] > 150.f) self[1] += 50.f;
+        if (a == OSK_AREA_BACK) self[1] -= 50.f;
+        if (self[1] > far) far = self[1];
+        c->last_hit_t += 0.1f;
+    }
+    return far;
+}
+static void test_area(void) {
+    OskCombatant c;
+    int held;
+    f32 far = hunt(&c, 0.f, 1e9f, &held);
+    CHECK(far > 3800.f && far <= 4096.f + 50.f && held > 400);
+    far = hunt(&c, 0.f, 5.f, &held); /* he struck it */
+    CHECK(far > 7900.f && far <= 8192.f + 50.f && held > 300);
+    far = hunt(&c, 3.14159f, 1e9f, &held); /* he looks at it all the time: it stays with him */
+    CHECK(far > 20000.f && held == 0);
+    /* pushed out of it: back until it is well inside; and free at once when he comes back in */
+    memset(&c, 0, sizeof c);
+    c.last_hit_t = 1e9f;
+    const f32 o[3] = {0, 0, 0}, out[3] = {0, 4200, 0}, edge[3] = {0, 3900, 0}, in[3] = {0, 3700, 0}, he[3] = {0, 9000, 0}, near[3] = {0, 3000, 0};
+    CHECK(osk_combat_area(&c, o, he, 0.f, 190.f) == OSK_AREA_FREE);
+    CHECK(osk_combat_area(&c, edge, he, 0.f, 190.f) == OSK_AREA_HOLDS);
+    CHECK(osk_combat_area(&c, out, he, 0.f, 190.f) == OSK_AREA_BACK && osk_combat_area(&c, edge, he, 0.f, 190.f) == OSK_AREA_BACK);
+    CHECK(osk_combat_area(&c, in, he, 0.f, 190.f) == OSK_AREA_FREE && osk_combat_area(&c, edge, he, 0.f, 190.f) == OSK_AREA_HOLDS);
+    CHECK(osk_combat_area(&c, out, near, 3.14159f, 190.f) == OSK_AREA_FREE);
+}
+
 int main(void) {
+    test_area();
     test_threat();
     test_friend_slips();
     test_ghost_unhurt();
@@ -828,6 +887,7 @@ int main(void) {
     test_detection();
     test_registry();
     test_arm_pick();
+    test_stands_off();
     bench();
     printf("combat ok\n");
     return 0;

@@ -102,7 +102,11 @@ void gl_frame_block(const OskFrameView *v) {
         const f32 z = v->sun_dir[2] > 0.f ? v->sun_dir[2] : 0.f;
         f[F_LOD][i] = v->env_valid ? v->tree_lod_light[i] : v->ambient_color[i] + v->sun_color[i] * z;
     }
-    f[F_WATER][3] = v->interior || v->sky_mode == OSK_SKY_NONE ? 0.f : 1.f;
+    f32 mirror = 0.f; /* what the water of a room reflects in place of the sky, three bytes in one number */
+    if (v->env_valid)
+        for (int i = 0; i < 3; i++) mirror = mirror * 256.f + floorf(fminf(fmaxf(v->room_mirror[i], 0.f), 1.f) * 255.f + .5f);
+    f[F_EFF][3] = mirror;
+    f[F_WATER][3] = (v->interior || v->sky_mode == OSK_SKY_NONE) && !(mirror > 0.f) ? 0.f : 1.f;
     for (int i = 0; i < 3; i++) f[F_GRASS][i] = v->env_valid ? v->grass_light[1][i] : v->sun_color[i];
     const f32 sc = v->world_map == 2 ? 1.f : .5475f;
     f[F_LAND][0] = sc;
@@ -1288,6 +1292,11 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
             gl_batch_flush();
         }
         if (late && late != (u32)batched) gl_batch_flush(), batched = (int)late;
+        if (!sky_done && late == 1u + OSK_PASS_ALPHA_TEST) { /* what is laid on and writes no depth: the sky goes before it, or it would cover the
+                                                              * ones with nothing behind them (the bars of a skylight, roots and moss that hang free) */
+            const GlMesh *g = gl_mesh_get(k[i].it->mesh);
+            if (g && k[i].it->submesh < g->sub_count && g->subs[k[i].it->submesh].no_z) gl_draw_sky(view), sky_done = 1;
+        }
         if (s_stencil && k[i].k >> 60 >= OSK_PASS_SKY) draw_shadows(list->shadow);
         if (!decals_done && k[i].k >> 60 >= OSK_PASS_SKY) { draw_laid(view, list, k, n); decals_done = 1; }
         if (!sky_done && k[i].k >> 60 >= OSK_PASS_SKY) { gl_draw_sky(view); sky_done = 1; }

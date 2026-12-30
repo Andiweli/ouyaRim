@@ -4,7 +4,8 @@
   scripts/world_sweep.py                          everything (hours; two processes side by side)
   scripts/world_sweep.py --match Bleak,Alftand    places whose editor id, name or cell form has one of these in it
   scripts/world_sweep.py --part 3/20              a part of them, to split the work; --seconds 60 stops after a minute
-  scripts/world_sweep.py --only floor,island      some checks: floor spawn island wake use take trap walk door auto
+  scripts/world_sweep.py --only floor,island      some checks: floor spawn island wake hidden use take trap walk door auto talk
+                                                  (OSK_SWEEP_HOUR=20 talk: the hour it is asked at, else noon)
   scripts/world_sweep.py --out DIR                logs, results.tsv; what is in there already is not visited again
 
 Build it first: cmake --build --preset host --target world_sweep. What the checks look for is told at the top of
@@ -16,8 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATE = re.compile(r"pressureplate|TrapTripwire01$", re.I)
-WEB = re.compile(r"spiderWebKit.*Destructible|FXcobwebRoundWall01ACT|StockadeBarricade01Activator", re.I)
-ITEM = {"WEAP", "ARMO", "ALCH", "INGR", "MISC", "SLGM", "SCRL", "KEYM", "AMMO"}
+WEB = re.compile(r"spiderWebKit.*Destructible|StockadeBarricade01Activator", re.I)
+ITEM = {"WEAP", "ARMO", "ALCH", "INGR", "MISC", "SLGM", "SCRL", "KEYM", "AMMO", "BOOK"}
 
 
 class Place:
@@ -186,7 +187,7 @@ class Runner:
                         if m and m[1] not in missing and int(m[1], 16) not in self.absent:
                             missing.add(m[1])
                             self.report("missing", f"{cur.key} \"{cur.name}\"", "00000000", "- - -", f"asset {m[1]} (type {m[2]}): {m[3]}", results)
-                        elif re.search(r"cell table full|collision heap|refused|not fully loaded", line):
+                        elif not line.startswith("LINE\t") and re.search(r"cell table full|collision heap|refused|not fully loaded", line):
                             self.report("load", f"{cur.key} \"{cur.name}\"", "00000000", "- - -", line.strip()[:200], results)
             if cur is not None and places:
                 why = "hangs the game" if p.returncode == -9 else f"ends the game (exit {p.returncode})"
@@ -223,6 +224,8 @@ def main():
     cells = interiors(data)
     base = references(data, cells)
     places = ([] if a.kind == "markers" else list(cells.values())) + ([] if a.kind == "interiors" else markers(data))
+    # MQ101 is not played here: in its keep it holds the controls, and everywhere after it (scripts/mq_chapters.py plays it)
+    places = [p for p in places if p.edid != "HelgenKeep01"]
     if a.match:
         ms = [m.lower() for m in a.match.split(",")]
         places = [p for p in places if any((m[1:] and p.edid.lower().startswith(m[1:])) if m[0] == "^" else m in f"{p.key} {p.name}".lower() for m in ms)]

@@ -20,6 +20,7 @@ static struct {
     const OskMarkVert *vert;     /* from vertex vert_at and index index_at on */
     const u16 *index;
     u32 vert_at, index_at;
+    struct PMarksRead *read;     /* they are on their way: none is laid until they are here */
     struct { u32 at; u8 want, lies, tries; } live[PMARKS_LIVE]; /* at: index in ref + 1, 0 free */
     f32 look_in;
 } s_pm;
@@ -57,11 +58,44 @@ static u32 pmarks_from(u32 space) {
     }
     return lo;
 }
-/* The triangles of the marks of the place he is in: at most 1.7 MB (Tamriel), read while it loads. */
+/* The triangles of the marks of the place he is in: at most 1.7 MB (Tamriel), 0.15 s of the memory card. Read by the stream's
+ * thread in pieces, so that nothing waits for them, neither the game nor what else is read. */
+#define PMARKS_PIECE (64u << 10)
+typedef struct PMarksRead {
+    u8 *mem;
+    u32 from[2], bytes[2]; /* vertices, indices: where in the payload */
+    u32 at;                /* read so far */
+    u32 vert_at, index_at;
+} PMarksRead;
+static void pmarks_read_next(PMarksRead *r);
+static void pmarks_read_done(void *user, OskStreamId id, OskResult res, void *dst, u32 size) {
+    PMarksRead *r = (PMarksRead *)user;
+    (void)id, (void)dst;
+    if (r != s_pm.read || res != OSK_OK) { /* he is somewhere else by now, or the card could not be read: laid by rays */
+        if (r == s_pm.read) s_pm.read = NULL;
+        free(r->mem), free(r);
+        return;
+    }
+    r->at += size;
+    pmarks_read_next(r);
+}
+static void pmarks_read_next(PMarksRead *r) {
+    if (r->at < r->bytes[0] + r->bytes[1]) {
+        const u32 k = r->at >= r->bytes[0], in = r->at - (k ? r->bytes[0] : 0u), left = r->bytes[k] - in, n = left < PMARKS_PIECE ? left : PMARKS_PIECE;
+        if (osk_stream_request_entry(s_pm.pak, s_pm.entry, r->from[k] + in, r->mem + r->at, n, 1u, pmarks_read_done, r)) return;
+        s_pm.read = NULL, free(r->mem), free(r);
+        return;
+    }
+    free(s_pm.shape[0]);
+    s_pm.shape[0] = r->mem, s_pm.vert = (const OskMarkVert *)r->mem, s_pm.index = (const u16 *)(r->mem + r->bytes[0]);
+    s_pm.vert_at = r->vert_at, s_pm.index_at = r->index_at;
+    s_pm.read = NULL, free(r);
+}
 static void pmarks_shapes(void) {
     const OskMarksHeader *h = (const OskMarksHeader *)s_pm.payload;
     free(s_pm.shape[1]);
     s_pm.shape[1] = s_pm.shape[0], s_pm.shape[0] = NULL, s_pm.vert = NULL, s_pm.index = NULL;
+    s_pm.read = NULL; /* (one still on its way frees itself) */
     u32 v0 = ~0u, v1 = 0, i0 = ~0u, i1 = 0;
     for (u32 i = s_pm.first; i < s_pm.first + s_pm.count; i++) {
         const OskMarkRef *r = &s_pm.ref[i];
@@ -72,12 +106,14 @@ static void pmarks_shapes(void) {
         if (r->index_first + r->index_count > i1) i1 = r->index_first + r->index_count;
     }
     if (v1 <= v0 || i1 <= i0) return;
-    const u32 vb = (v1 - v0) * (u32)sizeof(OskMarkVert), ib = (i1 - i0) * 2u;
-    if (!(s_pm.shape[0] = (u8 *)malloc(vb + ib))) return;
-    if (osk_pak_read_sync(s_pm.pak, s_pm.entry, h->vert_offset + v0 * (u32)sizeof(OskMarkVert), s_pm.shape[0], vb) != (s64)vb ||
-        osk_pak_read_sync(s_pm.pak, s_pm.entry, h->index_offset + i0 * 2u, s_pm.shape[0] + vb, ib) != (s64)ib) return;
-    s_pm.vert = (const OskMarkVert *)s_pm.shape[0], s_pm.index = (const u16 *)(s_pm.shape[0] + vb);
-    s_pm.vert_at = v0, s_pm.index_at = i0;
+    PMarksRead *r = (PMarksRead *)calloc(1, sizeof *r);
+    if (!r) return;
+    r->bytes[0] = (v1 - v0) * (u32)sizeof(OskMarkVert), r->bytes[1] = (i1 - i0) * 2u;
+    r->from[0] = h->vert_offset + v0 * (u32)sizeof(OskMarkVert), r->from[1] = h->index_offset + i0 * 2u;
+    r->vert_at = v0, r->index_at = i0;
+    if (!(r->mem = (u8 *)malloc(r->bytes[0] + r->bytes[1]))) { free(r); return; }
+    s_pm.read = r;
+    pmarks_read_next(r);
 }
 static f32 pmark_far(const OskMarkRef *r) {
     f32 d = 0.f;
@@ -184,7 +220,7 @@ static void pmarks_frame(f32 dt) {
                 mark_texture(t->texture), t->relief ? mark_texture(t->relief) : 0, t->glow ? mark_texture(t->glow) : 0;
             }
         } else if (laid < PMARKS_AT_ONCE && s_pm.live[i].want && s_pm.live[i].tries < PMARKS_TRIES) {
-            if (s_pm.live[i].tries && !again) continue;
+            if ((s_pm.live[i].tries && !again) || (s_pm.read && r->index_count)) continue;
             s_pm.live[i].lies = (u8)pmark_lay(r), s_pm.live[i].tries++, laid++;
         }
     }

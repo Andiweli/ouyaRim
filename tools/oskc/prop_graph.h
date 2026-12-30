@@ -23,6 +23,7 @@ struct HavokState {
     std::string clip, sound;      // "meshes/....hkx"
     bool start = false, held = false, loops = false; // held: the clip stands at `at` (0..1 of it)
     f32 speed = 1, at = 0;        // speed < 0: from its end to its beginning
+    f32 from = 0;                 // seconds into the clip where it begins
     std::vector<Says> says;       // on its way
     std::vector<std::pair<std::string, u32>> to;
 };

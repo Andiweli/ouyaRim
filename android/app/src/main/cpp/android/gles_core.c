@@ -229,7 +229,9 @@ static const char k_water_vs[] =
     "vW=vec4(mix(uMt[2].rgb,uMt[3].rgb,d)*uF[13].rgb*m,m);\n"
     "float nr=clamp((8192.0-ds)*uMt[5].z,0.0,1.0);float ry=nr*(1.0+(d-1.0)*uMt[3].a);vR=vec2((1.0-nr)+ry*uMt[2].a,ry*(1.0-uMt[2].a));\n"
     "float e=-w.z/ds;float h=clamp(1.1-3.8*e,0.0,1.0);float u=clamp(2.15*e-0.69,0.0,1.0);\n"
-    "vS=mix(uMt[4].rgb*uF[13].rgb,mix(mix(uF[12].rgb,uF[11].rgb,h),uF[10].rgb,u),uMt[4].a*uF[13].w);}\n";
+    "vec3 sk=mix(mix(uF[12].rgb,uF[11].rgb,h),uF[10].rgb,u);\n"
+    "if(uF[7].w>0.0){float r=floor(uF[7].w/65536.0),g=floor(uF[7].w/256.0)-r*256.0;sk=vec3(r,g,uF[7].w-(r*256.0+g)*256.0)/255.0;}\n" /* indoors: the room's picture */
+    "vS=mix(uMt[4].rgb*uF[13].rgb,sk,uMt[4].a*uF[13].w);}\n";
 static const char k_water_fs[] =
     "varying vec4 vT;varying vec3 vE;varying vec4 vFg;varying vec4 vW;varying vec2 vR;varying vec3 vS;uniform sampler2D uT0;"
     "uniform vec4 uSun;uniform vec4 uDisc;uniform vec4 uX;\n"

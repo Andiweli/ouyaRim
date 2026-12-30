@@ -217,6 +217,11 @@ static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell) {
 static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell) {
     return side_off_to(OSK_SIDE_VISIT, who, within > 1700.f ? 1200u : within < 150.f ? 100u : (u32)(within * 0.7f), at, world, cell);
 }
+/* who waits to greet him: in the quests he plays, else in the one he has turned to on the way (the North Gate's guard, DialogueRiftenGateGuards) */
+static u32 greeter_waits(OskQuestSys *qs, f32 pos[3], u32 *world, u32 *cell, f32 *within) {
+    const u32 who = osk_quest_greet_player_goal(qs, k_mq, k_mq_n, pos, world, cell, within), q = side_quest();
+    return who || !side_on() || !q ? who : osk_quest_greet_player_goal(qs, &q, 1, pos, world, cell, within);
+}
 static void side_done(const char *how) {
     BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by", "shout", "buy from"};
@@ -272,10 +277,8 @@ static int side_loot(u32 ref, u32 item) {
 static int side_buy(u32 ref, u32 keyword) {
     OskQuestSys *qs = osk_quest_app_sys();
     OskMerchantInfo mi;
-    const OskRecLookup *t = osk_rec_shared(OSK_FOURCC('V', 'E', 'N', 'D'));
-    u32 i = 0;
-    while (t && i < t->hdr.count && !(osk_quest_in_faction(qs, ref, t->keys[i]) && osk_merchant_info(t->keys[i], &mi))) i++;
-    if (!t || i == t->hdr.count) return 0;
+    u32 i;
+    if (!osk_app_merchant(ref, &mi)) return 0;
     OskInventory *c = osk_merchant_open(&mi, (f32)osk_quest_game_days(qs)), *own = osk_inv_player();
     f32 buy = 1.f, sell = 1.f;
     osk_merchant_prices(100.f, NULL, ref, &buy, &sell);
@@ -475,6 +478,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     static f32 about_t; /* (he steps back from it again and again and never has it in his hand: the stone of the College's gate, MG01 30) */
     about_t = SIDE.t <= dt * 2.f ? 0.f : about_t + (here && d < 1500.f && !bot_foe() ? dt : 0.f);
     if (g->how == OSK_SIDE_USE && about_t > 240.f && !SIDE.hit && !SIDE.used) { side_done("not for his hand"); return; }
+    if (g->how == OSK_SIDE_TAKE && about_t > 300.f) { side_done("not for his hand"); return; } /* (it lies on the floor below, right under him: TGRNT's loot in Windhelm) */
     if (side_thief(g) && here && d < 1500.f && !A.player.sneaking) A.player.sneaking = 1;
     if (SIDE.kill) {
         OskActorState mark; /* (with the bow out the way leads to a spot he sees him from: near that spot is not near him, Fort Hraggstad's last bandit) */
@@ -590,6 +594,11 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         OskInventory *c = actor && !osk_quest_ref_dead(qs, g->ref) ? NULL : osk_loot_open(g->ref, osk_quest_ref_base(qs, g->ref), actor ? OSK_CONT_KIND_CORPSE : OSK_CONT_KIND_CONTAINER);
         const s32 i = osk_inv_find(osk_inv_player(), base);
         if (i < 0) { side_done("does not have it"); break; }
+        if (osk_inv_stays(&osk_inv_player()->s[i], g->ref)) { /* (what the menu asks) */
+            OSK_LOGW("side: THE MENU KEEPS IT: %08x into %08x: a quest's item", (unsigned)base, (unsigned)g->ref);
+            SIDE.ok = 0, side_done("the menu would not let it go");
+            break;
+        }
         if (c) osk_inv_transfer(osk_inv_player(), (u32)i, 1, c, 0), osk_loot_touch(g->ref), osk_app_item_stored(base, 1, g->ref);
         else osk_inv_remove(osk_inv_player(), base, 1), osk_quest_item_given(qs, base, 1, g->ref); /* (into their pocket) */
         s_side_gave = g->ref;
@@ -842,6 +851,14 @@ next:
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
+    if (SIDE.g.how == OSK_SIDE_TALK) { /* before he asks round: to who waits for him */
+        f32 at_him[3], within = 0.f;
+        u32 gw = 0, gc = 0;
+        const u32 who = greeter_waits(qs, at_him, &gw, &gc, &within);
+        const OskSideGoal talk = SIDE.g;
+        if (who && who != talk.ref && gw == (DR.interior ? 0 : DR.cur_world) && gc == cell && side_meet(who, within, at_him, gw, gc)) return;
+        SIDE.g = talk;
+    }
     side_begin();
     OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),
              (unsigned)SIDE.g.how, (unsigned)SIDE.g.ref, SIDE.g.ref ? osk_quest_ref_name(qs, SIDE.g.ref) : "", (unsigned)SIDE.g.item, (double)SIDE.g.hours,

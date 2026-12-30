@@ -61,6 +61,12 @@ static inline int prop_graph_at(const PropGraph *g, const char *clip, const char
         }
     return at;
 }
+/* The state that word leads to: from its start, else from wherever it is heard (a trap's fire is told to stop where it burns). */
+static inline int prop_graph_led(const PropGraph *g, const char *event) {
+    int to = prop_graph_next(g, prop_graph_at(g, NULL, event), event);
+    for (u32 i = 0; i < g->states && to < 0; i++) to = prop_graph_next(g, (int)i, event);
+    return to;
+}
 /* Where it has come to when nobody touches it: of a save, whose thing was seen in `clip` (or was given that word: 1.0 wrote
  * the script's). -1 = not one of its clips. */
 static inline int prop_graph_rest(const PropGraph *g, const char *clip) {

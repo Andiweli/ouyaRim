@@ -3,8 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
+#include <osk/bookpics.h>
 #include <osk/hash.h>
+#include "platform/file.h"
+#include "core/letters.h"
+#include "core/log.h"
 #include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_model.h"
@@ -27,16 +32,123 @@ static struct {
     char *text;
 } B;
 
-/* Skyrim's pictures in the text are only the big first letters: "<img src='img://.../T_letter.png' ...>". */
+/* ---- the pictures in the text: "<img src='img://Textures/Interface/Books/DBHand.png' width='230' height='230'>" ----
+ * Each stands in it as a letter of its own (osk_letters_pictures), its lower edge on the line. bookpics.osk has them; one is read when
+ * a page with it is looked at, and goes again when it was not seen for a while. */
+#define PICS 64
+#define PIC_IMAGE 0x4000 /* + its place in P.at: what the text calls its image */
+static struct {
+    OskFile f;
+    int open;
+    OskBookPic *dir;
+    u32 ndir;
+    struct { u32 pic; f32 w, h; } at[PICS]; /* every one in the text */
+    u32 n, lost; /* lost: in the text, but not to be had */
+    struct { u32 pic; int img; f32 seen; } up[8]; /* on the GPU; img 0 = free, -1 = no good */
+} P;
+static int pic_letter(u32 code, OskLetterPic *out) {
+    const u32 i = code - OSK_LETTERS_PICTURES;
+    if (i >= P.n) return 0;
+    memset(out, 0, sizeof *out);
+    out->image = PIC_IMAGE + (int)i;
+    out->w = P.at[i].w, out->h = P.at[i].h, out->y = -out->h;
+    out->advance = out->w, out->rise = out->h, out->own = 1;
+    out->u1 = out->v1 = 1;
+    return 1;
+}
+static void pics_close(void) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(P.up); i++)
+        if (P.up[i].img > 0) ui_swf_image_free(P.up[i].img);
+    if (P.open) osk_file_close(&P.f);
+    free(P.dir);
+    memset(&P, 0, sizeof P);
+    osk_letters_pictures(NULL);
+}
+static int pics_open(void) {
+    if (P.open) return P.ndir != 0;
+    OskBookPicsFile h;
+    char path[300];
+    snprintf(path, sizeof path, "%sbookpics.osk", ui_swf_root());
+    if (osk_file_open(&P.f, path) != OSK_OK) return 0;
+    P.open = 1;
+    if (osk_file_read_at(&P.f, 0, &h, sizeof h) != (s64)sizeof h || h.magic != OSK_BOOKPICS_MAGIC || h.version != OSK_BOOKPICS_VERSION || !h.count ||
+        h.count > OSK_BOOKPICS_MAX || h.size != osk_file_size(&P.f))
+        return 0;
+    const u32 bytes = h.count * (u32)sizeof *P.dir;
+    if ((P.dir = malloc(bytes)) && osk_file_read_at(&P.f, sizeof h, P.dir, bytes) == (s64)bytes) P.ndir = h.count;
+    osk_letters_pictures(pic_letter);
+    return P.ndir != 0;
+}
+static int pic_find(u64 key) {
+    u32 lo = 0, hi = P.ndir;
+    while (lo < hi) {
+        const u32 m = (lo + hi) / 2u;
+        if (P.dir[m].key < key) lo = m + 1u;
+        else hi = m;
+    }
+    return lo < P.ndir && P.dir[lo].key == key ? (int)lo : -1;
+}
+/* The GPU's image of the `i`th of the text; the first call asks for it, pics_tick brings it. */
+static int pic_image(u32 i) {
+    int slot = 0;
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(P.up); k++) {
+        if (P.up[k].img && P.up[k].pic == P.at[i].pic) return P.up[k].seen = B.t, P.up[k].img;
+        if (P.up[slot].img && (!P.up[k].img || P.up[k].seen < P.up[slot].seen)) slot = (int)k;
+    }
+    if (P.up[slot].img && P.up[slot].seen >= B.t) return 0; /* (a spread has fewer) */
+    if (P.up[slot].img > 0) ui_swf_image_free(P.up[slot].img);
+    P.up[slot].pic = P.at[i].pic, P.up[slot].img = -2, P.up[slot].seen = B.t;
+    return 0;
+}
+static void pics_tick(void) {
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(P.up); k++) {
+        if (P.up[k].img != -2) continue;
+        const OskBookPic *e = &P.dir[P.up[k].pic];
+        const u32 bytes = (u32)e->w * e->h;
+        u8 *px = e->w <= OSK_BOOKPIC_SIDE && e->h <= OSK_BOOKPIC_SIDE ? malloc(bytes) : NULL;
+        const SwfImage im = {e->w, e->h, 2, px};
+        P.up[k].img = px && osk_file_read_at(&P.f, e->off, px, bytes) == (s64)bytes ? ui_swf_image(&im) : -1;
+        if (P.up[k].img <= 0) P.up[k].img = -1, OSK_LOGW("book: picture %u is no good", (unsigned)P.up[k].pic);
+        free(px);
+    }
+}
+static int tag_attr(const char *tag, const char *end, const char *name, char *out, size_t cap) {
+    const size_t nl = strlen(name);
+    for (const char *c = tag; c + nl + 1 < end; c++) {
+        if (strncasecmp(c, name, nl) || c[nl] != '=' || (c[-1] != ' ' && c[-1] != '\n')) continue;
+        c += nl + 1;
+        const char q = *c == '"' || *c == '\'' ? *c++ : 0;
+        size_t n = 0;
+        while (c < end && (q ? *c != '"' && *c != '\'' : *c != ' ') && n + 1 < cap) out[n++] = *c++; /* (one is closed with the other mark) */
+        out[n] = 0;
+        return 1;
+    }
+    return 0;
+}
+/* The letter for this picture, 0 = without the file or the picture. */
+static u32 pic_code(const char *tag, const char *end) {
+    char src[200], v[16];
+    if (P.n == PICS || !tag_attr(tag + 1, end, "src", src, sizeof src) || !pics_open()) return 0;
+    const int i = pic_find(osk_path_key(!strncasecmp(src, "img://", 6) ? src + 6 : src));
+    if (i < 0) return 0;
+    P.at[P.n].pic = (u32)i;
+    P.at[P.n].w = tag_attr(tag + 1, end, "width", v, sizeof v) ? (f32)atof(v) : OSK_BOOKPIC_UNSIZED;
+    P.at[P.n].h = tag_attr(tag + 1, end, "height", v, sizeof v) ? (f32)atof(v) : OSK_BOOKPIC_UNSIZED;
+    return OSK_LETTERS_PICTURES + P.n++;
+}
+
 static char *page_text(const char *in, u32 n) {
     char *out = malloc(n * 2u + 16u), *o = out;
     if (!out) return NULL;
     for (const char *p = in; *p && (u32)(o - out) < n * 2u - 64u;) {
-        if (!strncmp(p, "<img", 4)) {
+        if (!strncasecmp(p, "<img", 4)) {
             const char *end = strchr(p, '>'), *l = strstr(p, "_letter");
             if (!l) l = strstr(p, "_Letter");
             if (!end) break;
-            if (l && l < end && l > p) o += snprintf(o, 48, "<font size='44'>%c</font>", l[-1]);
+            const u32 c = pic_code(p, end);
+            if (!c) P.lost++;
+            if (c) *o++ = (char)(0xE0u | c >> 12), *o++ = (char)(0x80u | (c >> 6 & 63u)), *o++ = (char)(0x80u | (c & 63u));
+            else if (l && l < end && l > p) o += snprintf(o, 48, "<font size='44'>%c</font>", l[-1]);
             p = end + 1;
         } else if (*p == '\r') p++;
         else *o++ = *p++;
@@ -44,11 +156,17 @@ static char *page_text(const char *in, u32 n) {
     *o = 0;
     return out;
 }
-static char *text_of(u32 form) {
+static char *(*s_fill)(u32 form, u32 ref, const char *text);
+void osk_ui_set_book_text(char *(*fn)(u32 form, u32 ref, const char *text)) { s_fill = fn; }
+static char *text_of(u32 form, u32 ref) {
     OskRecBook r;
     const OskRecLookup *t = ui_tab("STRL");
     char *raw = t && ui_row("BOOK", form, &r, sizeof r) && r.text ? malloc(TEXT_MAX) : NULL, *out = NULL;
-    if (raw && osk_rec_lookup_str(t, r.text, raw, TEXT_MAX) && raw[0]) out = page_text(raw, (u32)strlen(raw));
+    if (raw && osk_rec_lookup_str(t, r.text, raw, TEXT_MAX) && raw[0]) {
+        char *named = s_fill && strchr(raw, '<') ? s_fill(form, ref, raw) : NULL;
+        out = page_text(named ? named : raw, (u32)strlen(named ? named : raw));
+        free(named);
+    }
     free(raw);
     return out;
 }
@@ -71,6 +189,7 @@ static void book_close(void) {
     ui_swf_side_close(&B.s);
     free(B.text);
     B.text = NULL;
+    pics_close();
 }
 static void leave(void) {
     ui_swf_sound(B.model.note ? "ITMNoteClose" : "ITMBookCloseSD");
@@ -87,6 +206,7 @@ static void book_tick(f32 dt) {
     B.t += dt;
     B.turned += dt;
     if (B.s.p) swf_advance(B.s.p, dt);
+    pics_tick();
 }
 static int book_buttons(u32 pressed) {
     if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START)) leave();
@@ -108,7 +228,9 @@ static void on_page(void *user, const SwfQuad *q) {
     for (int k = 0; k < 4; k++) osk_ui_book_point(s_right, (q->x[k] / SHARP + k_page[B.model.note].left) / k_page[B.model.note].w, (q->y[k] / SHARP + k_page[B.model.note].top) / k_page[B.model.note].h, &o.x[k], &o.y[k]);
     o.axis = 0;
     o.rgba = (q->rgba & 0xFFFFFFu) | (u32)((f32)(q->rgba >> 24) * s_alpha) << 24;
-    ui_swf_quad(ui_swf_quad_image(q, B.s.img, B.s.nimg), &o);
+    int img = ui_swf_quad_image(q, B.s.img, B.s.nimg);
+    if (img >= PIC_IMAGE && (img = pic_image((u32)(img - PIC_IMAGE))) <= 0) return;
+    ui_swf_quad(img, &o);
 }
 static void book_draw(void) {
     const float w = k_page[B.model.note].w * SHARP, h = k_page[B.model.note].h * SHARP, clip[4] = {-w, -h, w, h};
@@ -131,7 +253,8 @@ void osk_ui_book_pose(OskUiBookPose *p) {
     p->opened = B.t;
 }
 int osk_ui_open_book(u32 form, u32 ref, int take, int steal) {
-    char *text = text_of(form);
+    pics_close();
+    char *text = text_of(form, ref);
     if (!text) return 0;
     free(B.text);
     B.text = text;
@@ -146,4 +269,13 @@ int osk_ui_open_book(u32 form, u32 ref, int take, int steal) {
     if (B.back) swfm_go(OSK_UI_BOOK);
     else osk_ui_open(OSK_UI_BOOK);
     return 1;
+}
+const char *osk_ui_book_text(u32 *lost) {
+    if (lost) *lost = P.lost;
+    return B.text ? B.text : "";
+}
+int osk_ui_book_pages(int *at) { /* how many it has so far (they are laid out as he turns); *at: the left one */
+    if (!B.s.p) return 0;
+    if (at) *at = (int)swf_tonum(B.s.p, swf_path(B.s.p, "BookMenu_mc.iLeftPageNumber"));
+    return (int)swf_tonum(B.s.p, swf_path(B.s.p, "BookMenu_mc.PageInfoA.length"));
 }

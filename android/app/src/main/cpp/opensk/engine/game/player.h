@@ -97,6 +97,10 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading);
  * there: to the nearest spot he fits in, up to 72 units off, `toward` first (radians). 1 = he stands there. */
 int osk_player_caught(const OskPlayer *p, const OskCollisionWorld *w, f32 walk_cos);
 int osk_player_held(const OskPlayer *p, const OskCollisionWorld *w, f32 away);
+/* Is there a way out of here? He is run eight ways and leapt eight, each for a second and a half, a few steps a call (on the Vita all of it
+ * takes two seconds). 1 = one of them took him `far` from where he started, 0 = none did, -1 = not known yet. Start with it all zero. */
+typedef struct OskWayOut { OskPlayer from, q; int way, step; } OskWayOut;
+int osk_player_way_out(OskWayOut *o, const OskPlayer *p, const OskCollisionWorld *w, int steps, f32 far);
 int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 walk_cos);
 /* Advance by frame time dt. input may be NULL (no input). */
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w);

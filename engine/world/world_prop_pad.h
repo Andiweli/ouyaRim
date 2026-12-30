@@ -2,7 +2,9 @@
  * College's rupture, flocks and gas. Their
  * NIFs have the volume as a Havok phantom (bhkSPCollisionObject, layer L_TRIGGER), where a placed trigger box has an XPRM; the
  * boxes here are those phantoms' (osk-collision writes them as #phantom entries). The scripts hear OnTriggerEnter and
- * OnTriggerLeave of it like of any other volume. */
+ * OnTriggerLeave of it like of any other volume.
+ * Two models have such volumes of the layer L_TRAP, and hurt in them (OnTrapHit): the bed of spikes one falls on, and the
+ * flames of the Dwemer pillar, which go round with its ring. */
 #ifndef OSK_WORLD_PROP_PAD_H
 #define OSK_WORLD_PROP_PAD_H
 
@@ -11,7 +13,8 @@
 #include <osk/hash.h>
 #include <osk/types.h>
 
-enum { OSK_PROP_PAD_THINGS = 1 /* it goes by what lies on it */, OSK_PROP_PAD_JAWS = 2 /* "Trigger01" shuts it on who stands in it */ };
+enum { OSK_PROP_PAD_THINGS = 1 /* it goes by what lies on it */, OSK_PROP_PAD_JAWS = 2 /* "Trigger01" shuts it on who stands in it */,
+       OSK_PROP_PAD_SPIKES = 3 /* hurts who comes down on it */, OSK_PROP_PAD_FLAMES = 4 /* hurts in its arms (osk_prop_pad_arm) while "Trans01" turns them */ };
 typedef struct OskPropPad {
     const char *model;
     f32 min[3], max[3]; /* in the model's space */
@@ -21,15 +24,17 @@ static const OskPropPad kOskPropPad[] = {
     {"clutter/magicanomalyspawner/magicanomalyspawner.nif", {-1500.0f, -1500.0f, 0.0f}, {1500.0f, 1500.0f, 500.0f}, 0},
     {"effects/fxbatgroup.nif", {-589.4f, -1329.5f, -663.4f}, {413.3f, 1275.8f, 332.5f}, 0},
     {"effects/fxbirdflockfleepine.nif", {-1714.1f, -1716.7f, -488.1f}, {1803.2f, 1688.9f, 5073.9f}, 0},
-    {"effects/fxcobwebroundwall01.nif", {-105.4f, -15.3f, 101.7f}, {105.4f, 15.3f, 321.2f}, 0},
+    {"effects/fxcobwebroundwall01.nif", {-105.4f, -15.3f, -4.0f}, {105.4f, 15.3f, 215.4f}, 0},
     {"effects/fxdustdrop02.nif", {-243.3f, -555.2f, -651.2f}, {239.8f, 576.8f, -1.6f}, 0},
-    {"effects/fxpoisongaswithonoff.nif", {-134.6f, 85.1f, -198.9f}, {107.4f, 274.0f, 41.7f}, 0},
-    {"effects/fxpoisongaswithonoffdark.nif", {-134.6f, 92.0f, -191.9f}, {107.4f, 281.0f, 48.7f}, 0},
+    {"effects/fxpoisongaswithonoff.nif", {-127.8f, -130.0f, -163.4f}, {114.2f, 110.6f, 25.6f}, 0},
+    {"effects/fxpoisongaswithonoffdark.nif", {-127.8f, -123.0f, -163.4f}, {114.2f, 117.6f, 25.6f}, 0},
     {"traps/beartrap/beartrap01.nif", {-24.0f, -24.0f, 0.0f}, {24.0f, 24.0f, 27.0f}, OSK_PROP_PAD_JAWS},
     {"traps/bonealarm01/trapbonealarm01.nif", {-128.0f, -8.0f, -40.0f}, {128.0f, 8.0f, 8.0f}, 0},
     {"traps/bonealarm01/trapbonealarmhavok01.nif", {-122.5f, -3.0f, 23.2f}, {122.5f, 3.0f, 35.2f}, 0},
-    {"traps/bonealarm02/trapbonealarm02.nif", {-207.8f, -8.0f, -16.0f}, {0.2f, 8.0f, 16.0f}, 0},
+    {"traps/bonealarm02/trapbonealarm02.nif", {-16.0f, -8.0f, -207.8f}, {16.0f, 8.0f, 0.2f}, 0},
     {"traps/bonealarm02/trapbonealarmbhavok.nif", {-16.0f, -8.0f, -207.8f}, {16.0f, 8.0f, 0.2f}, 0},
+    {"traps/dwefirepillar/trapdwefirepillar01.nif", {-288.0f, -288.0f, 82.9f}, {288.0f, 288.0f, 107.9f}, OSK_PROP_PAD_FLAMES},
+    {"traps/norplatformtrap/trapwoodspikebed01.nif", {-104.6f, -112.5f, 32.0f}, {105.2f, 97.3f, 107.0f}, OSK_PROP_PAD_SPIKES},
     {"traps/pedestaltrap/trapnorpedestal01.nif", {-16.0f, -16.0f, 89.5f}, {16.0f, 16.0f, 121.5f}, OSK_PROP_PAD_THINGS},
     {"traps/pressureplate/trapstonepressureplate01.nif", {-21.0f, -30.0f, 0.0f}, {21.0f, 30.0f, 14.0f}, 0},
     {"traps/pressureplate/trapstonepressureplate02.nif", {-40.0f, -40.0f, 0.0f}, {40.0f, 40.0f, 14.0f}, 0},
@@ -72,6 +77,21 @@ static inline int osk_prop_pad_holds(const OskPropPad *p, const f32 m[12], const
         if (in) return 1;
     }
     return 0;
+}
+
+/* One of the pillar's four flames (its NIF's c_TrapFire01, a quarter turn from one to the next), `turn` (0 to 1) of the ring's
+ * way round after it began. */
+static inline int osk_prop_pad_flame(const f32 m[12], f32 turn, u32 arm, const f32 feet[3], f32 radius, f32 height) {
+    static const OskPropPad flame = {"", {-12.5f, -117.5f, 82.9f}, {12.5f, 117.5f, 107.9f}, 0};
+    const f32 a = -6.2831853f * (turn + 0.25f * (f32)arm), c = __builtin_cosf(a), s = __builtin_sinf(a);
+    const f32 at[2] = {188.52f, 78.46f}, x[2] = {-0.63f, 0.78f}; /* its place, and which way its narrow side goes */
+    const f32 l[12] = {c * x[0] - s * x[1], -(s * x[0] + c * x[1]), 0.f, c * at[0] - s * at[1],
+                       s * x[0] + c * x[1], c * x[0] - s * x[1],    0.f, s * at[0] + c * at[1],
+                       0.f,                 0.f,                    1.f, 0.f};
+    f32 w[12];
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 4; k++) w[r * 4 + k] = m[r * 4] * l[k] + m[r * 4 + 1] * l[4 + k] + m[r * 4 + 2] * l[8 + k] + (k == 3 ? m[r * 4 + 3] : 0.f);
+    return osk_prop_pad_holds(&flame, w, feet, radius, height);
 }
 
 #endif

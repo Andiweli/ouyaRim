@@ -8,6 +8,7 @@
 //   - nobody to talk to
 //   - a save made in the form is loaded in the form
 //   - the time runs out: the person is back
+//   - Hircine's Ring, given by a script: worn it gives its power, to a werewolf alone; taken off the power goes (issue #208)
 #include "ingame_harness.h"
 
 #include <osk/actors.h>
@@ -148,5 +149,27 @@ void ig_werewolf(const std::string &data) {
     ig_hurry(false);
     IG_CHECK(!osk_app_beast_form() && !stand_in(), "a person again");
     IG_CHECK(av(OSK_AV_HEALTH) >= 70.f && std::fabs(pace(0.f, -1.f, 0) - run) > 20.f, "health %.0f, and a person's pace", (double)av(OSK_AV_HEALTH));
+
+    // the ring: put on as the inventory menu does, or the favorites and scripts (no word of theirs), 0 = nobody knows of it yet
+    const u32 RING = 0x0002AC60u, POWER = 0x000F8306u;
+    OskScriptVM *vm = osk_quest_app_vm();
+    auto blood = [&](bool on) {
+        const OskScriptInst c = osk_script_instance_find(vm, 0x0004B2D9u, 0, osk_script_name(vm, "companionshousekeepingscript"));
+        return c && osk_script_instance_set_property(vm, c, osk_script_name(vm, "playerhasbeastblood"), osk_script_bool(on)) == OSK_OK;
+    };
+    ig_console("player.additem 2ac60 1");
+    IG_CHECK(blood(false), "the Companions' quest knows about his blood");
+    osk_inv_equip(RING, 1), ig_idle(40);
+    IG_CHECK(osk_inv_is_equipped(RING) && !app_magic_knows(POWER), "the ring gives a person nothing");
+    osk_inv_equip(RING, 0), ig_idle(40);
+    blood(true);
+    for (int k = 0; k < 2; k++) {
+        osk_inv_equip(RING, 1), ig_idle(40);
+        IG_CHECK(app_magic_knows(POWER), "a werewolf who wears it has its power");
+        if (k) break;
+        osk_inv_equip(RING, 0), ig_idle(40);
+        IG_CHECK(!app_magic_knows(POWER), "taken off, the power is gone");
+    }
+    IG_CHECK(app_magic_cast_now(POWER, at) > 0 && ig_until(400, [] { return wolf(); }), "and it turns him into one");
     ig_budget("after the form");
 }

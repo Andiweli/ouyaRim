@@ -227,7 +227,8 @@ static int r_trap_hit(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const u32 who = self_of(qs, c);
     const f32 dmg = af(c, 1, 0.f), push = af(c, 2, 0.f), stagger = af(c, 10, 0.f);
-    if (dmg > 0.f) osk_q_av_mod(qs, who, OSK_AV_IDX_HEALTH, -dmg);
+    /* (57 of armour in two pieces take 12.84 % off it in the game, as off any blow) */
+    if (dmg > 0.f) osk_q_av_mod(qs, who, OSK_AV_IDX_HEALTH, -dmg * (qs->wf.through_armor ? qs->wf.through_armor(qs->wf.user, who) : 1.f));
     if (who && (push > 0.f || stagger > 0.f) && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, 0.f); /* (0: staggers) */
     return done(c);
 }
@@ -622,13 +623,64 @@ void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name) {
     if (name && osk_script_latent_count(qs->vm, 0)) osk_script_latent_resume(qs->vm, OSK_QL_ANIM, sender, osk_rec_edid_hash(name), osk_script_bool(1));
 }
 
-/* ---- Game.FindClosest* / FindRandom*: references in the player's space (loaded area) ---- */
+/* ---- Game.FindClosest* / FindRandom*: references in the player's space (loaded area). Where a thing is comes first: that
+ * leaves a handful of thousands, and what it is costs more (moths picking flowers took up to 62 ms of a frame on the Vita) ---- */
 enum { FIND_ACTOR = 0, FIND_BASE = 1, FIND_LIST = 2 };
 static int find_match(OskQuestSys *qs, u32 ref, int what, u32 form) {
     if (!ref || osk_quest_ref_disabled(qs, ref)) return 0;
     if (what == FIND_ACTOR) return ref == OSK_PLAYER_REF || osk_q_form_type(qs, ref) == OSK_FOURCC('A', 'C', 'H', 'R');
     const u32 base = osk_q_ref_base(qs, ref);
     return what == FIND_BASE ? base == form : osk_q_form_in_list(qs, form, base);
+}
+static int find_near(OskQuestSys *qs, u32 ref, const f32 at[3], f32 radius, f32 *d2) {
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!osk_q_ref_loc(qs, ref, p, NULL, &w, &c) || c != qs->player_cell || (!c && w != qs->player_world)) return 0;
+    const f32 dx = p[0] - at[0], dy = p[1] - at[1], dz = p[2] - at[2];
+    *d2 = dx * dx + dy * dy + dz * dz;
+    return *d2 <= radius * radius;
+}
+/* The rows of the table within FIND_BOX of a place, kept: a script asks about the same place again and again. NULL: too many
+ * there, or too wide a search (the whole table then). */
+#define FIND_BOX 2048.f
+#define FIND_ROWS 1024u
+static const u32 *find_rows(const OskQuestSys *qs, const f32 at[3], f32 radius, u32 *n) {
+    static struct { const void *tab; u32 world, cell, n; f32 at[3]; u32 row[FIND_ROWS]; } k;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)h + h->rows_offset);
+    const u32 world = qs->player_world, cell = qs->player_cell;
+    if (radius > FIND_BOX) return NULL;
+    int have = k.tab == h && k.world == world && k.cell == cell;
+    for (int i = 0; i < 3 && have; i++) have = fabsf(at[i] - k.at[i]) + radius <= FIND_BOX;
+    if (!have) {
+        k.tab = h, k.world = world, k.cell = cell, k.n = 0;
+        memcpy(k.at, at, 12);
+        for (u32 i = 0; i < h->count && k.n <= FIND_ROWS; i++) {
+            if (rows[i].cell != cell || (!cell && rows[i].world != world)) continue; /* placed elsewhere (moved refs: their RefState) */
+            if (fabsf(rows[i].pos[0] - at[0]) > FIND_BOX || fabsf(rows[i].pos[1] - at[1]) > FIND_BOX || fabsf(rows[i].pos[2] - at[2]) > FIND_BOX) continue;
+            if (k.n < FIND_ROWS) k.row[k.n] = i;
+            k.n++;
+        }
+    }
+    if (k.n > FIND_ROWS) return NULL;
+    *n = k.n;
+    return k.row;
+}
+/* what never moved and is nobody stands where the table has it */
+static int find_in_table(const RefState *r, const OskRecRefLoc *l) { return l && !(r->flags & (RS_MOVED | RS_DYNAMIC)) && !(l->flags & OSK_REFL_ACTOR); }
+/* A state with nothing to look at: a thing that never moved (the table has it), or one that was put into another space. That
+ * is all but some hundred of thousands. People are always looked at, they walk; who is none is remembered by slot. */
+static int find_skips(OskQuestSys *qs, u32 slot) {
+    static u32 thing[8192];
+    const RefState *r = &qs->refs[slot];
+    const u32 is = r->form ^ (r->base * 2654435761u);
+    if (slot >= OSK_ARRAY_COUNT(thing) || thing[slot] != is) {
+        const OskRecRefLoc *l = osk_q_refl(qs, r->form);
+        if (l ? l->flags & OSK_REFL_ACTOR : !(r->flags & RS_DYNAMIC) || (qs->t.npc && osk_rec_find(qs->t.npc, r->base))) return 0;
+        if (slot < OSK_ARRAY_COUNT(thing)) thing[slot] = is;
+    }
+    if (!(r->flags & (RS_MOVED | RS_DYNAMIC))) return 1;
+    return r->cell != qs->player_cell || (!r->cell && r->world != qs->player_world);
 }
 static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 radius, int random) {
     if (what == FIND_LIST && !osk_q_is_flst(qs, form)) return 0;
@@ -637,12 +689,8 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
     const u32 world = qs->player_world, cell = qs->player_cell;
 #define FIND_TRY(ref)                                                                                              \
     do {                                                                                                           \
-        f32 p_[3];                                                                                                 \
-        u32 w_ = 0, c_ = 0;                                                                                        \
-        if (!find_match(qs, (ref), what, form) || !osk_q_ref_loc(qs, (ref), p_, NULL, &w_, &c_)) break; \
-        if (c_ != cell || (!c_ && w_ != world)) break;                                                             \
-        const f32 dx_ = p_[0] - at[0], dy_ = p_[1] - at[1], dz_ = p_[2] - at[2], d2_ = dx_ * dx_ + dy_ * dy_ + dz_ * dz_; \
-        if (d2_ > radius * radius) break;                                                                          \
+        f32 d2_;                                                                                                   \
+        if (!find_near(qs, (ref), at, radius, &d2_) || !find_match(qs, (ref), what, form)) break;                  \
         if (random) { /* reservoir: each one found as likely */                                                    \
             qs->rng = qs->rng * 1664525u + 1013904223u;                                                            \
             if ((qs->rng >> 8) % ++seen == 0) best = (ref);                                                        \
@@ -653,7 +701,9 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
         if (qs->ai_ref[i] && qs->ai_ref[i] != OSK_PLAYER_REF) FIND_TRY(qs->ai_ref[i]);
     for (u32 i = 0; i < qs->ref_cap; i++) {
         u32 rf = qs->refs[i].form;
-        if (!rf || rf == OSK_PLAYER_REF) continue;
+        if (!rf || rf == OSK_PLAYER_REF || find_skips(qs, i)) continue;
+        f32 d2;
+        if (!find_near(qs, rf, at, radius, &d2)) continue;
         int tracked = 0;
         for (u32 k = 0; k < OSK_Q_AI_MAX && !tracked; k++) tracked = qs->ai_ref[k] == rf;
         if (!tracked) FIND_TRY(rf);
@@ -662,12 +712,16 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
         const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
         const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
         const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
-        for (u32 i = 0; i < h->count; i++) {
+        u32 n = h->count;
+        const u32 *near_ = find_rows(qs, at, radius, &n);
+        for (u32 j = 0; j < n; j++) {
+            const u32 i = near_ ? near_[j] : j;
             if (rows[i].cell != cell || (!cell && rows[i].world != world)) continue; /* placed elsewhere (moved refs: their RefState) */
             if (what == FIND_ACTOR && !(rows[i].flags & OSK_REFL_ACTOR)) continue;
             if (fabsf(rows[i].pos[0] - at[0]) > radius || fabsf(rows[i].pos[1] - at[1]) > radius ||
                 fabsf(rows[i].pos[2] - at[2]) > radius) continue; /* cheap AABB reject before hash lookup */
-            if (keys[i] == OSK_PLAYER_REF || osk_q_ref(qs, keys[i], 0) != NULL) continue; /* already scanned above */
+            const RefState *r = osk_q_ref(qs, keys[i], 0);
+            if (keys[i] == OSK_PLAYER_REF || (r && !find_in_table(r, &rows[i]))) continue; /* already scanned above */
             int tracked = 0;
             for (u32 k = 0; what == FIND_ACTOR && k < OSK_Q_AI_MAX && !tracked; k++) tracked = qs->ai_ref[k] == keys[i];
             if (!tracked) FIND_TRY(keys[i]);

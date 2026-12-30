@@ -95,6 +95,10 @@ int main(void) {
     CHECK(vi.fade_range_mult > pf.fade_range_mult && vi.actor_spawn_radius > pf.actor_spawn_radius && vi.actor_far_cull_px < pf.actor_far_cull_px);
     CHECK(vi.grass_radius <= 4096.f); /* 96 squares of 1024 (osk_grass_set_reach) */
     CHECK(osk_quality_parse(&q, "visuals lodblk=12") == 1 && q.id == OSK_QUALITY_VISUALS && feq(q.lodblk_px, 12.f));
+    CHECK(q.shadows_live == 1);
+    CHECK(osk_quality_parse(&q, "visuals shadows_live=0") == 1 && q.shadows_live == 0);
+    CHECK(osk_quality_parse(&q, "battery") == 1 && q.shadows_live == 0);
+    CHECK(osk_quality_parse(&q, "m3") == 1 && q.shadows_live == 0);
     printf("test_app_quality: ok\n");
     return 0;
 }

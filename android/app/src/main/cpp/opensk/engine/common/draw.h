@@ -54,6 +54,23 @@ typedef struct OskParticleDraw { /* sprites: of the item's world matrix only the
     u32 nverts, nidx;
 } OskParticleDraw;
 
+/* One submesh of the same material in many models at many places, in this order (the cloud banks, world_clouds.c): the item
+ * is the first of them; the renderer sets everything up once and changes only place and geometry. Frame memory. */
+#define OSK_MANY_MODELS 256u
+typedef struct OskManyOne {
+    OskGpuMesh mesh;
+    const f32 *world;
+    const f32 *ball;      /* centre and radius in the world */
+    u8 tint[4];           /* as OskDrawItem.tint */
+    u16 model;            /* < OSK_MANY_MODELS: the same for the same mesh */
+    u16 submesh;
+    u16 id;               /* its own number, the same in every frame (gfx/gfx_unseen.h) */
+} OskManyOne;
+typedef struct OskManyDraw {
+    const OskManyOne *one;
+    u32 count;
+} OskManyDraw;
+
 typedef struct OskDrawItem {
     u64 sort_key;
     OskGpuMesh mesh;      /* mesh or terrain handle */
@@ -69,6 +86,7 @@ typedef struct OskDrawItem {
                                * Non-NULL items are never instanced (the !bones tests of the instancing paths). */
         const OskParticleDraw *particles; /* T-PARTICLES: items of an OSK_SYNTH_PARTICLE mesh (translucent pass, world
                                * NULL, lod 0): the emitter's live particles; NULL = nothing drawn */
+        const OskManyDraw *many; /* snow = OSK_DRAW_MANY */
     };
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
                            * (emissive / effect base colour) is multiplied by tint[0..2] / 255 and its alpha by
@@ -97,6 +115,7 @@ typedef struct OskDrawItem {
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #define OSK_DRAW_BODY 255u
 #define OSK_DRAW_LODRIM 254u /* snow of a distant land block (lod 4, Android): its cells under the edge of the real land, drawn behind everything */
+#define OSK_DRAW_MANY 253u /* (not made here: the cloud banks go one by one, world.c) */
 /* The tint is the colour of a placement's external emittance (not a body's or a sky model's fade): Skyrim then leaves the
  * room's light and every lamp off the effect (TESV.exe 0xc75700 clears Effect_Lighting). */
 #define osk_draw_emittance(it) ((it)->tint[3] && (it)->snow != OSK_DRAW_BODY && (it)->pass != OSK_PASS_SKY)
@@ -261,6 +280,7 @@ typedef struct OskFrameView {
     f32 cloud_color[2][4];    /* rgb, alpha */
     f32 water_mult[3];        /* WTHR water multiplier: the weather's tint on every water colour (env_valid only) */
     f32 effect_light[3];      /* WTHR effect lighting: what Effect_Lighting effects are lit by (indoors the cell's directional colour; env_valid only) */
+    f32 room_mirror[3];       /* indoors: the colour water mirrors (CELL XWEM), 0 0 0 = none (env_valid only) */
     /* Up to 4 point lights for the frame (nearest/brightest chosen by the producer; shader_abi
      * OSK_F_POINT_LIGHT): world position + radius, linear rgb colour * fade. */
     u32 interior;             /* 1 = interior cell: no sky pass (engine/env sky_visible == 0 or app XCLL path) */

@@ -125,9 +125,11 @@ int app_magic_set_item(int hand, u32 item, u32 ench);
 /* NPC combat magic. app_magic_npc_combat: every frame for an NPC that fights: hands its combat AI the spells it knows (its
  * NPC_ and race spell lists, leveled lists at its level, the staff in its hand), its combat style (CSTY) and its health
  * and magicka (av). Returns the far edge of a caster's optimal range (where it stops closing in), *near the near edge
- * (nearer, it backs away); 0: no stand-off (it closes to its reach). app_magic_npc_cast: the actor combat event of a spell
+ * (nearer, it backs away); 0: no stand-off (it closes to its reach: `stand` has its blade and how far off its target is). app_magic_npc_cast: the actor combat event of a spell
  * leaving its hand (OSK_ACTOR_CEV_CAST / HEAL / STAFF, at = the target's feet): cast through engine/magic. */
-f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, f32 *near);
+struct OskCombatStand;
+f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, struct OskCombatStand *stand, f32 *near);
+f32 app_magic_hand_range(void); /* how far the attack spells in the player's hands reach, 0 none */
 int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]);
 /* `ref` breathes on the player for `dt` seconds: the spell of the shout's first word (a dragon's three are the same),
  * with its damage a second, what it drains, slows and is resisted by. first: the breath has just reached the player. */
@@ -195,6 +197,7 @@ f32 app_magic_player_regen_av(s32 skyrim_av);
 /* Player only: app_magic_av_bonus without what stones, shrines, the base diseases and vampire / werewolf abilities give:
  * use this one wherever the OskBlessings bonuses are added as well, else those count twice. */
 f32 app_magic_av_bonus_own(s32 skyrim_av);
+f32 app_magic_ability_bonus(s32 skyrim_av); /* the same of his abilities alone */
 f32 app_magic_time_scale(void);
 f32 app_magic_player_time_scale(void); /* the player's, in his own Slow Time */
 int app_magic_has_status(u32 target, u8 archetype);
@@ -226,6 +229,7 @@ u32 app_magic_race(void); /* whose abilities the player has (app_magic_set_race)
 u32 app_magic_abilities(u32 *out, u32 cap);
 int app_magic_has_power(u32 form);
 u32 app_magic_powers(u32 *out, u32 cap);
+f32 app_magic_player_resists(s32 av); /* what is left of something harmful he eats that `av` (40..45, -1: magic alone) resists */
 const f32 *app_magic_player_resist(void); /* OSK_MAGIC_RES_COUNT floats: Fire, Shock, Frost, Magic (%) */
 int app_magic_is_soul_trapped(u32 ref); /* a Soul Trap is on them now */
 int app_magic_outlasts_death(u32 mgef);

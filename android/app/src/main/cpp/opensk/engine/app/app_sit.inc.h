@@ -141,6 +141,19 @@ static int sit_is_seat(const OskNavFurn *f, const OskNavMarker *mk) {
     return (f->kind == OSK_FURN_CHAIR || f->kind == OSK_FURN_BENCH) && f->marker_count && (!(f->flags & OSK_FURNF_NIF_MARKERS) || fabsf(mk->pos[2] - f->pos[2]) > 12.f);
 }
 
+/* A bed that somebody lies in, or that is somebody's (TESV.exe 0x739a90): 1 = he was told so. */
+static int bed_barred(u32 ref, u32 base, int owned) {
+    OskRecFurn fu;
+    if (!ui_row("UFRN", base, &fu, sizeof fu) || !fu.sleep) return 0;
+    OskNavFurnView v;
+    const OskNavFurn *f = sit_furn(ref, &v);
+    int room = !f || !f->marker_count;
+    for (u32 m = 0; f && m < f->marker_count; m++) room |= osk_actors_furn_free(ref, m);
+    if (room && !owned) return 0;
+    osk_app_message(room ? "You cannot sleep in an owned bed." : ui_text("sObjectInUse", "This object is already in use by someone else."));
+    return 1;
+}
+
 /* Where he sits (stands at work) and where he begins to, by one entry of one marker. */
 static void sit_places(const OskNavFurn *f, const OskNavMarker *mk, int kind, f32 seat[3], f32 *seat_h, f32 from[3], f32 *from_h) {
     memcpy(seat, mk->pos, 12);
@@ -197,7 +210,12 @@ static int sit_use(u32 ref, u32 base) {
         }
     }
     if (best > 1e29f) {
-        if (taken) osk_app_message(ui_text("sObjectInUse", "Someone else is using this."));
+        if (!taken) return 0;
+        /* TESV.exe 0x73aa90, 0x739a90: a bed says that somebody is in it; from a workbench he gets up for the player */
+        OskRecFurn fu;
+        if (ui_row("UFRN", f->base, &fu, sizeof fu) && fu.bench) osk_actors_furn_vacate(ref);
+        osk_app_message(ui_text("sFailedActivation", "This object cannot be activated right now."));
+        OSK_LOGI("app: somebody is at furniture %08x", (unsigned)ref);
         return taken;
     }
     if (!sit_seat_kind(SU.kind) && !sit_once(SU.kind) && CB.pc.in_combat) {

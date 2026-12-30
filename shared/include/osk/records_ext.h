@@ -195,7 +195,8 @@ typedef struct OskRecPlcm {
 enum { OSK_PERK_ENTRY_QUEST = 0, OSK_PERK_ENTRY_ABILITY = 1, OSK_PERK_ENTRY_POINT = 2 };
 enum { /* EPFT */
     OSK_PERK_PARAM_NONE = 0, OSK_PERK_PARAM_FLOAT = 1, OSK_PERK_PARAM_FLOAT2 = 2, OSK_PERK_PARAM_LVLI = 3,
-    OSK_PERK_PARAM_SPEL = 4, OSK_PERK_PARAM_TEXT = 5, OSK_PERK_PARAM_LSTRING = 6, OSK_PERK_PARAM_AV_FLOAT = 7
+    OSK_PERK_PARAM_CHOICE = 4 /* an activate choice's SPEL, with EPF2 and EPF3 */, OSK_PERK_PARAM_SPEL = 5,
+    OSK_PERK_PARAM_TEXT = 6, OSK_PERK_PARAM_LSTRING = 7
 };
 typedef struct OskRecPerkEntry {
     u8 type;               /* PRKE @0 OSK_PERK_ENTRY_* */
@@ -206,10 +207,9 @@ typedef struct OskRecPerkEntry {
     u8 param_type;         /* EPFT OSK_PERK_PARAM_* */
     u8 cond_tabs;          /* DATA @2 (number of condition tabs of the entry point) */
     u8 pad0;
-    u32 form;              /* quest: QUST; ability: SPEL; entry point: EPFD form (LVLI, SPEL); AV_FLOAT: the first
-                            * EPFD word, i.e. the BITS of the actor value index as a float (145.0f) */
+    u32 form;              /* quest: QUST; ability: SPEL; entry point: EPFD form (LVLI, SPEL) */
     u32 stage_or_flags;    /* quest: stage; entry point: EPF3 script flags */
-    f32 value[2];          /* EPFD floats (FLOAT, FLOAT2, AV_FLOAT value in [0]) */
+    f32 value[2];          /* EPFD floats (FLOAT2 of an actor value function: its index as a float, 145.0f, and the factor) */
     u16 cond_first;        /* into OskRecPerkEntries.conds, relative to this perk */
     u16 cond_count;
     OskRecStr label;       /* EPF2 button label (localized) or EPFD text */

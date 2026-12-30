@@ -1,5 +1,24 @@
 # ouyaRim changelog
 
+## 1.4.0
+
+- Engine updated to OpenSK-Vita 1.4.0. The most noticeable of it:
+  - Quests: the side quests were played to their ends and many faults on the way are gone. A completed quest no longer points at an open objective, and quests that ended in an older save name the people in them.
+  - People: guards walk their whole patrol, people go to the post they are meant to have, stay on the floor and inside their room, and enemies give up when you are out of reach.
+  - Merchants sell where and when their faction says.
+  - Fighting: stray hits on friends count as in the original, whoever is on the alert keeps the weapon in hand, and perks that cast a spell do so (Paralyzing Strike, Bullseye, bleeding axes and more).
+  - Magic and things: effects of what is worn, eaten and drunk count as in the original, only one blessing or cloak of a kind works at a time, and Clear Skies opens the wind wall.
+  - Books and notes show their pictures and end on their last page. Spell tomes lying about can be taken, dropped books can be read.
+  - The crosshair picks the thing it is on instead of its neighbour. Large stairs can be climbed, and whoever falls into a hole without a way out is put back on the last path.
+  - The statistics page of the journal counts.
+  - Dwemer gears and fans turn, hawks fly, and distant land seen from the walled cities is whole.
+- Water in caves and rooms reflects the light of the room.
+- Everything ouyaRim corrected or added is still in it: the preview pictures of saved games, the pick in the keyhole, object shadows, the Performance page and the speed-ups of 1.3.0b.
+- The clouds around the mountains stay. OpenSK-Vita 1.4.0 took them out for speed; here they can be switched off under Settings, Performance.
+- About as fast as 1.3.0b.
+- Your saves carry on, and game data made for 1.1.0 or later still works; the game says once that it is older. New data from the [converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0) adds what needs it: the pictures in books, the patrols of guards, turning machines, and bodies that lie as they were placed. The converter does only the changed parts again. Coming from the data of 1.3.0 these are 8 files with about 140 MB, and `opensk_manifest.txt`.
+- Not included, as they are made for the Vita's graphics chip: its visibility test, its live shadow quality and its Graphics Mode.
+
 ## 1.3.0c
 
 - Saved games now have a preview picture, as in the original game. It is shown in the frame beside the list: in the journal under Save and Load, and in the start menu under Load.

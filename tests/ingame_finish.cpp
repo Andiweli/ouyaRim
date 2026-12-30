@@ -199,6 +199,24 @@ void ig_finish(const std::string &data) { // 30
         IG_CHECK(jump < 3.f && ig_dist(eye(), me) < 420.f, "the view glides (%.1f in a frame at most, %.0f in all)", (double)jump, (double)ig_dist(at, eye()));
         IG_CHECK(std::fabs((f32)n * IG_DT - 6.25f) < 0.2f, "after %.1f s the last save is loaded", (double)((f32)n * IG_DT));
     }
+    // Dragonrend on one that is out over the edge of Dragonsreach's porch: it comes down where the player can get at it, not on the rocks
+    // 2600 units below (there Odahviing stood for good, and MQ301 went no further)
+    if (ig_travel(0x00046033u, 0, {30351.f, 3829.f, -200.f}, 1.57f)) {
+        ig_console("player.restoreav health 10000"), ig_console("tgm");
+        const IgV3 me = ig_player();
+        const f32 out[3] = {me.x + 2700.f, me.y - 500.f, me.z + 900.f};
+        const u32 r2 = osk_quest_spawn(ig_qs(), 0x0001CA03u, out, 4.7f, 0);
+        OskActorState s{};
+        ig_until(600, [&] { return osk_combatant_get(r2) && osk_actors_get_loaded(r2, &s); });
+        ig_until(1200, [&] { return osk_actors_get_loaded(r2, &s) && s.combat != 0; });
+        osk_actors_dragon_rend(r2, 30.f);
+        IG_CHECK(ig_until(900, [&] { return osk_actors_get_loaded(r2, &s) && !s.flies; }), "it comes down");
+        ig_idle(60);
+        osk_actors_get_loaded(r2, &s);
+        IG_CHECK(std::fabs(s.pos[2] - me.z) < 400.f, "on the porch, not on the rocks below (%.0f %.0f %.0f, he is at %.0f %.0f %.0f)", (double)s.pos[0], (double)s.pos[1], (double)s.pos[2],
+                 (double)me.x, (double)me.y, (double)me.z);
+        ig_console("killall");
+    } else IG_CHECK(false, "to Dragonsreach's porch");
 }
 
 // 32: the arrow (or the spell) that is about to kill the last one of a fight is shown: the camera flies with it, then stays with whom it

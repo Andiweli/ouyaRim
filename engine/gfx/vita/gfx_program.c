@@ -662,6 +662,7 @@ s16 g_gfx_twin_water[3][GFX_MAX_PROGRAMS]; /* water twins: 0=noglint, 1=far opaq
 static s16 s_skin_compact[4][GFX_MAX_PROGRAMS]; /* 0=b1, 1=b4w2, 2=b4, 3=b24 compact skinned palette twins */
 s16 g_gfx_twin_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 s16 g_gfx_twin_plx[GFX_MAX_PROGRAMS]; /* effects lit per pixel */
+s16 g_gfx_twin_plx_few[2][GFX_MAX_PROGRAMS]; /* ... by one lamp, by two */
 s16 g_gfx_twin_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
 s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS]; /* lit_nt_*: per-vertex lit twins that keep a normal map's mean tilt */
 s16 g_gfx_twin_nosun[GFX_MAX_PROGRAMS];  /* interior zero-sun twins (drops vSunTS varying & sun lighting) */
@@ -1046,6 +1047,26 @@ int gfx_program_plx(int idx) {
     }
     return s_plx[idx] > 0 ? s_plx[idx] - 1 : -1;
 }
+
+/* Its twin for one or two lamps, with all but the share of each worked out per vertex (effect2_v.cg OSK_LAMPS): the fitted colours only. */
+static int plx_few(int idx, int lamps) {
+    GfxProgram *p = gfx_program(idx);
+    s16 *twin = g_gfx_twin_plx_few[lamps - 1];
+    if (!p || !p->used) return -1;
+    if (!twin[idx]) {
+        char fs[sizeof p->fname + 4];
+        int t = -1;
+        const char *f = strstr(p->fname, "_px_f");
+        if (f && !strcmp(p->vname, "effect2_fit_px_v")) {
+            snprintf(fs, sizeof fs, "%.*s_px%d_f", (int)(f - p->fname), p->fname, lamps);
+            t = twin_get(lamps == 1 ? "effect2_fit_px1_v" : "effect2_fit_px2_v", fs, p->layout, p->blend);
+        }
+        twin[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return twin[idx] > 0 ? twin[idx] - 1 : -1;
+}
+int gfx_program_plx_one(int idx) { return plx_few(idx, 1); }
+int gfx_program_plx_two(int idx) { return plx_few(idx, 2); }
 
 /* T-NEON2 (Plan #5, foliage_nosoft.txt): soft-light-free twin of foliage_v (exact when PARAMS.z == 0). */
 int gfx_program_foliage_nosoft(int idx) {
@@ -1650,6 +1671,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin */
     {"lodmsn_nosm_v", "lodmsn_f", 1, 0},
     {"lod_v", "lit_nosh_f", 1, 0}, {"lodsnow_v", "lit_nosh_f", 1, 0}, {"lodsnowpx_v", "lodsnowpx_f", 1, 0}, /* object LOD (T-LODSNOW) + their cut twins */
+    {"lod_v", "lit_at_nosh_f", 1, 0}, {"lodsnow_v", "lit_at_nosh_f", 1, 0}, /* the blocks with holes (asset/lod_holes.h) */
     {"terrain_v", "terrain_f", 4, 0},
     {"terrain_v", "terrain4_f", 4, 0}, {"terrain_v", "terrain3_f", 4, 0},
     {"terrain_v", "terrain2_f", 4, 0}, {"terrain_v", "terrain1_f", 4, 0},
@@ -1759,7 +1781,8 @@ static void programs_prewarm(void) {
                 }
             }
             if (g_gfx.light_sets) { /* T-LIGHTSETS per-vertex lit twins (+ fast_frag / nosh / inst) */
-                if (gfx_program_plx(pi) >= 0) made++;
+                const int px = gfx_program_plx(pi);
+                if (px >= 0) made += 1 + (gfx_program_plx_one(px) >= 0) + (gfx_program_plx_two(px) >= 0);
                 int pv = gfx_program_plv(pi);
                 if (pv >= 0) {
                     made++;
@@ -1959,6 +1982,7 @@ void gfx_programs_shutdown(void) {
     memset(s_pl1, 0, sizeof s_pl1);
     memset(s_plv, 0, sizeof s_plv);
     memset(s_plx, 0, sizeof s_plx);
+    memset(g_gfx_twin_plx_few, 0, sizeof g_gfx_twin_plx_few);
     memset(s_fol_nosoft, 0, sizeof s_fol_nosoft);
     memset(s_no_spec, 0, sizeof s_no_spec);
     memset(s_nosh, 0, sizeof s_nosh);

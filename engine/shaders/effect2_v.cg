@@ -1,5 +1,8 @@
 /* effect2_v.cg - T-EFFECT2: effect_v with the colour folded (inc_effect2_vert.cg). Pairs with effect2_f / effect2_pa_f
- * (effect2_fit_v: effect2_fit_f / effect2_fit_pa_f), alpha blended or additive. */
+ * (effect2_fit_v: effect2_fit_f / effect2_fit_pa_f), alpha blended or additive.
+ *   OSK_LAMPS   1, 2: OSK_FIT + OSK_LIGHT_PX for that many lamps, worked out and graded here but for how much of each lamp a pixel gets
+ *               (inc_effect2_frag.cg): vMul, vAdd = without them, vMul1, vAdd1 = what all of the lamp adds, vWay1 = the way to it
+ *               over its reach. */
 #include "inc_common.cg"
 #include "inc_effect2_vert.cg"
 
@@ -15,7 +18,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifndef OSK_ADDITIVE
           , out half3 vAdd : TEXCOORD2
 #endif
-#ifdef OSK_LIGHT_PX
+#ifdef OSK_LAMPS
+          , out half3 vMul1 : TEXCOORD3, out half3 vAdd1 : TEXCOORD4, out half3 vWay1 : TEXCOORD5
+#if OSK_LAMPS > 1
+          , out half3 vMul2 : TEXCOORD6, out half3 vAdd2 : TEXCOORD7, out half3 vWay2 : TEXCOORD8
+#endif
+#elif defined(OSK_LIGHT_PX)
           , out half4 vX : TEXCOORD3, out half4 vY : TEXCOORD4, out half4 vZ : TEXCOORD5
 #ifdef OSK_FIT
           , out half3 vFogAdd : TEXCOORD6
@@ -44,13 +52,31 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_ADDITIVE
     osk_effect2_add(col, lit, cpos, vMul);
 #else
-#if defined(OSK_FIT) && defined(OSK_LIGHT_PX)
+#ifdef OSK_LAMPS
+    half4 mul;
+    half3 add, fogadd;
+    osk_effect2(col, lit, cpos, mul, add, fogadd);
+    const float z = uMat[OSK_M_PARAMS].z;
+    const half3 dark = (half3)(uFrame[OSK_F_EFFECT_LIGHT].rgb * z + (1.0 - z));
+    const half3 l1 = (half3)(uFrame[OSK_F_POINT_LIGHT + 1].rgb * z);
+    vMul = half4(osk_grade(mul.rgb * dark), mul.a);
+    vAdd = osk_grade(add * dark + fogadd);
+    vMul1 = osk_grade(mul.rgb * l1);
+    vAdd1 = osk_grade(add * l1);
+    vWay1 = (half3)((uFrame[OSK_F_POINT_LIGHT].xyz - wp) * uFrame[OSK_F_POINT_LIGHT].w);
+#if OSK_LAMPS > 1
+    const half3 l2 = (half3)(uFrame[OSK_F_POINT_LIGHT + 3].rgb * z);
+    vMul2 = osk_grade(mul.rgb * l2);
+    vAdd2 = osk_grade(add * l2);
+    vWay2 = (half3)((uFrame[OSK_F_POINT_LIGHT + 2].xyz - wp) * uFrame[OSK_F_POINT_LIGHT + 2].w);
+#endif
+#elif defined(OSK_FIT) && defined(OSK_LIGHT_PX)
     osk_effect2(col, lit, cpos, vMul, vAdd, vFogAdd);
 #else
     osk_effect2(col, lit, cpos, vMul, vAdd);
 #endif
 #endif
-#ifdef OSK_LIGHT_PX
+#if defined(OSK_LIGHT_PX) && !defined(OSK_LAMPS)
     vX = (half4)OSK_EFFECT_WAYS(x, wp);
     vY = (half4)OSK_EFFECT_WAYS(y, wp);
     vZ = (half4)OSK_EFFECT_WAYS(z, wp);

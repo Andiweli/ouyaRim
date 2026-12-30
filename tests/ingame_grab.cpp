@@ -106,6 +106,18 @@ void ig_grab(const std::string &data) {
     near_to(lying);
     ig_aim(lying, 60);
     IG_CHECK(ig_offered() == ref, "the body is offered (%08x, %s)", (unsigned)ig_offered(), ig_prompt().c_str());
+    // it is where its limbs are, not a pillar as tall as he was: the air above it is nobody's
+    for (const char *bone : {"NPC Head [Head]", "NPC Pelvis [Pelv]", "NPC L Foot [Lft ]", "NPC R Foot [Rft ]", "NPC Spine2 [Spn2]"}) {
+        f32 m[12];
+        if (!osk_actors_node_xform(ref, osk_anim_name_hash(bone), m)) { IG_CHECK(false, "no %s", bone); continue; }
+        ig_stand({m[3] - 100.f, m[7], at.z}, 0.f);
+        const u32 on = ig_aim({m[3], m[7], m[11]}, 60);
+        IG_CHECK(on == ref, "%s at (%.0f %.0f, %.0f up) is offered (%08x)", bone, (double)m[3], (double)m[7], (double)(m[11] - a.pos[2]), (unsigned)on);
+        const u32 above = ig_aim({m[3], m[7], m[11] + 70.f}, 60);
+        IG_CHECK(above != ref, "and 70 above it nothing is (%08x)", (unsigned)above);
+    }
+    near_to(lying);
+    ig_aim(lying, 60);
     OskInput press = hold;
     press.pressed = OSK_BTN_CROSS;
     ig_step(press);

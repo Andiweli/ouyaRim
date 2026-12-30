@@ -175,7 +175,7 @@ int osk_sched_entry_dest(const OskSchedTables *t, const OskRecActorSched *row, u
     const OskRecSchedEntry *e = osk_sched_entry(t, row, i);
     if (!e) return 0;
     const OskRecPackage *p = osk_sched_package(t, e->package);
-    if (p && ((p->flags & OSK_PACKF_ALIAS) || ((e->flags & OSK_SCHED_F_STAY) && !stay_proc(p->proc))) &&
+    if (p && ((p->flags & OSK_PACKF_ALIAS) || ((e->flags & OSK_SCHED_F_STAY) && !stay_proc(p->proc)) || (e->flags & OSK_SCHED_F_TREE)) &&
         hook_target(e->package, ref, loc, pos))
         return 1;
     if (e->flags & OSK_SCHED_F_STAY) return 0;

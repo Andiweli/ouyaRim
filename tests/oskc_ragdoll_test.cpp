@@ -102,6 +102,34 @@ int main() {
             CHECK_NEAR(prims[0].a[0], 0, 1e-3); CHECK_NEAR(prims[0].a[1], kUnit, 1e-3); CHECK_NEAR(prims[0].a[2], 2 * kUnit, 1e-3);
         }
     }
+    {  // whose bones a placed body's pose is: a row to spare is fine, an older draugr's neck too, another body part is not
+        const std::vector<u8> man = {2, 8, 9, 0, 1}, beast = {2, 8, 9, 0, 0, 0, 1};
+        CHECK(pose_of({2, 8, 9, 0, 1}, man)); CHECK(pose_of({2, 8, 9, 0, 1, 0}, man)); CHECK(pose_of({2, 8, 9, 1, 1}, man));
+        CHECK(!pose_of({2, 8, 9, 0}, man)); CHECK(!pose_of({2, 8, 8, 0, 1}, man)); CHECK(!pose_of({2, 8, 9, 0, 1, 3}, man));
+        CHECK(pose_of({2, 8, 9, 0, 0, 0, 1, 0}, beast));
+        CHECK(plain({0, 0})); CHECK(!plain(man));
+    }
+    {  // the turn of a row: x, then y, then z, each the other way round, as a reference's own
+        const f32 z90[3] = {0, 0, 1.5707963f};
+        f32 q[4];
+        s16 s[3];
+        turn_quat(z90, q);
+        CHECK_NEAR(q[2], -0.70710678f, 1e-5); CHECK_NEAR(q[3], 0.70710678f, 1e-5);
+        const f32 xy[3] = {1.5707963f, 1.5707963f, 0};
+        turn_quat(xy, q);
+        CHECK_NEAR(q[0], -0.5f, 1e-5); CHECK_NEAR(q[1], -0.5f, 1e-5); CHECK_NEAR(q[2], 0.5f, 1e-5); CHECK_NEAR(q[3], 0.5f, 1e-5);
+        const f32 neg[4] = {0.6f, 0, 0, -0.8f};
+        quat_pack(neg, s);
+        CHECK(s[0] == -(s16)std::lround(0.6f * 32767.f) && !s[1] && !s[2]);
+    }
+    {  // a body thrown about has no pose
+        std::vector<u8> x(kPoseRow * 2);
+        PoseRows o{};
+        CHECK(pose_rows(x.data(), x.size(), o)); CHECK(o.parts.size() == 2);
+        const f32 far = 900.f;
+        std::memcpy(x.data() + 4, &far, 4);
+        CHECK(!pose_rows(x.data(), x.size(), o)); CHECK(!pose_rows(x.data(), 27, o)); CHECK(!pose_rows(x.data(), 0, o));
+    }
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("oskc ragdoll tests ok\n");
     return 0;

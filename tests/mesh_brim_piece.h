@@ -12,7 +12,8 @@ static const u32 kPieceSquares = 32; // per side of a submesh
 
 // `subs` submeshes side by side with an edge in common (each has its own vertices there); level l leaves out all but every
 // 2^(l + 1)th corner. closed = the submesh is the wall and its back, sewn together all around. flags: of the last material.
-static std::vector<u8> make_piece(u32 subs, bool closed = false, u32 flags = 0) {
+// Its open edges are uneven but lie in a plane each, where the next piece begins; ragged = they do not, as the hem of a rock.
+static std::vector<u8> make_piece(u32 subs, bool closed = false, u32 flags = 0, bool ragged = false) {
     const u32 n = kPieceSquares, row = n + 1, sheet = row * row, sides = closed ? 2 : 1, nv = sheet * sides, stride = 20;
     std::vector<u16> lists[3];
     for (u32 l = 0; l < 3; l++) {
@@ -67,8 +68,9 @@ static std::vector<u8> make_piece(u32 subs, bool closed = false, u32 flags = 0) 
             const u32 x = v % sheet % row, y = v % sheet / row;
             const bool rim = !x || !y || x == n || y == n;
             const f32 u = (f32)(s * n + x), w = (f32)y; // the same on both sides of an edge that two submeshes share
-            const f32 p[3] = {u * 10.f + 3.f * std::sin(w * 1.7f), (v >= sheet && !rim ? 30.f : 0.f) + 4.f * std::sin(u * 0.9f + w),
-                              w * 10.f + 3.f * std::sin(u * 1.3f)};
+            const f32 far = ragged ? 12.f : 3.f, du = !ragged && (!x || x == n) ? 0.f : far, dw = !ragged && (!y || y == n) ? 0.f : far;
+            const f32 p[3] = {u * 10.f + du * std::sin(w * 1.7f), (v >= sheet && !rim ? 30.f : 0.f) + (ragged ? 15.f * std::sin(u * 2.1f + w * 2.6f) : 4.f * std::sin(u * 0.9f + w)),
+                              w * 10.f + dw * std::sin(u * 1.3f)};
             u8 *o = m.data() + h.vertex_offset + (s * nv + v) * stride;
             for (int a = 0; a < 3; a++) {
                 const s16 q = (s16)std::lround(p[a] / h.pos_scale[a]);

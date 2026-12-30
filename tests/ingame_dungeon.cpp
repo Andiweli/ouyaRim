@@ -226,14 +226,24 @@ static void fights() {
     IG_CHECK(ig_health(IG_PLAYER) < 0.f || osk_app_combat_info()->hits_taken > 0 || osk_app_combat_info()->av[0] < 4000.f, "they strike back (health %.0f)", (double)osk_app_combat_info()->av[0]);
     ig_lower();
 
-    // the body is searched
+    // the body is searched, once nobody stands over it (then he is the one the crosshair is on; the spider comes down here)
+    for (const char *who : {"Draugr", "Spider"})
+        for (u32 o; (o = living(who, {8822.f, -5240.f, -2048.f})) != 0;) {
+            OskActorState at{};
+            if (!osk_actors_get(o, &at) || ig_dist({at.pos[0], at.pos[1], at.pos[2]}, {8822.f, -5240.f, -2048.f}) > 1500.f) break;
+            char line[48];
+            std::snprintf(line, sizeof line, "prid %08x", o);
+            ig_console(line), ig_console("kill"), ig_console("prid"), ig_idle(5);
+            if (!osk_actors_is_dead(o)) break;
+        }
     OskActorState d{};
     if (osk_actors_get(s_killed, &d) && d.loaded) {
         bool on = false;
-        for (int k = 0; k < 8 && !on; k++) {
+        for (int k = 0; k < 16 && !on; k++) {
             const f32 h = (f32)k * (f32)M_PI / 4.f;
             osk_actors_get(s_killed, &d); // (it is still falling)
-            ig_stand({d.pos[0] - std::sin(h) * 90.f, d.pos[1] - std::cos(h) * 90.f, d.pos[2] + 10.f}, h);
+            const f32 off = k < 8 ? 90.f : 60.f;
+            ig_stand({d.pos[0] - std::sin(h) * off, d.pos[1] - std::cos(h) * off, d.pos[2] + 10.f}, h);
             for (int up = 10; up <= 40 && !on; up += 15) on = ig_aim({d.pos[0], d.pos[1], d.pos[2] + (f32)up}, 30) == s_killed; // (its middle may lie a little under the floor)
         }
         if (!on) ig_note("it lies at (%.0f %.0f %.0f), the player at (%.0f %.0f %.0f)", (double)d.pos[0], (double)d.pos[1], (double)d.pos[2], (double)ig_player().x, (double)ig_player().y, (double)ig_player().z);
@@ -451,6 +461,17 @@ static void claw_door() {
             if (!open) ig_note("%08X stands at z %.0f in \"%s\"", r, (double)z, st.anim ? st.anim : "");
             least = std::min(least, open ? 1.f : 0.f);
         }
+        u32 offered = 0;
+        for (f32 back : {150.f, -150.f}) { // from before it and from behind it
+            const f32 h = back > 0.f ? side : side + (f32)M_PI;
+            ig_stand({door.x - std::sin(side) * back, door.y - std::cos(side) * back, door.z + 8.f}, h);
+            for (f32 up = 20.f; up < 330.f; up += 18.f) {
+                const u32 at = ig_aim({door.x, door.y, door.z + up}, 12);
+                for (u32 r : {DOOR, HOLE, RING[0], RING[1], RING[2]})
+                    if (at == r) offered = r;
+            }
+        }
+        IG_CHECK(!offered, "%s: nothing of it is offered any more (%08X)", when, offered);
         ig_stand({278.f, -320.f, -248.f}, side);
         ig_walk_to({-100.f, -320.f, -256.f}, 50.f, 160);
         IG_CHECK(least > 0.f && ig_player().x < 60.f, "%s: the whole door is down, and one walks through (to x %.0f)", when, (double)ig_player().x);
@@ -692,6 +713,47 @@ static void as_new() {
     IG_CHECK(osk_quest_location_shows_cleared(ig_qs(), LOCATION), "it was cleared once, and the map says so for good");
 }
 
+// What scripts did to a place is as new too: OnReset fills the vein, sets the trigger and lays the ambush again (Halldir's Cairn).
+static void scripts_as_new() {
+    static const u32 CAIRN = 0x15265, VEIN = 0x10EA98, TRIGGER = 0xF776F, DRAUGR = 0xB2821;
+    const IgV3 in{3470.f, -1012.f, 175.f}, out{23260.f, -44476.f, -8.f};
+    const auto call = [](u32 ref, const char *cls, const char *fn, const char *arg) {
+        OskScriptVM *vm = osk_quest_app_vm();
+        const OskScriptInst at = osk_script_instance_find(vm, ref, 0, osk_script_name(vm, cls));
+        OskScriptValue v = osk_script_string(vm, arg ? arg : "");
+        if (at) osk_script_call(vm, at, osk_script_name(vm, fn), &v, arg ? 1 : 0);
+        ig_idle(30);
+        return at != 0;
+    };
+    const auto lies_in_wait = [] { f32 v = -1.f; osk_quest_actor_value(ig_qs(), DRAUGR, 68, 0, &v); return (double)v; };
+    ig_console("tgm");
+    IG_CHECK(ig_travel(0, CAIRN, in, 0.f), "Halldir's Cairn loads");
+    ig_idle(120);
+    osk_quest_aimed_at(ig_qs(), VEIN), osk_quest_aimed_at(ig_qs(), TRIGGER);
+    ig_idle(60);
+    for (int i = 0; i < 40 && ig_var(VEIN, "ResourceCountCurrent") != 0; i++) IG_CHECK(call(VEIN, "mineorescript", "proccessStrikes", nullptr), "the pickaxe strikes");
+    IG_CHECK(ig_var(VEIN, "ResourceCountCurrent") == 0, "the vein is mined out (%d left)", ig_var(VEIN, "ResourceCountCurrent"));
+    const auto set = [] {
+        OskScriptVM *vm = osk_quest_app_vm();
+        const char *s = osk_script_name_str(vm, osk_script_instance_state(vm, osk_script_instance_find(vm, TRIGGER, 0, osk_script_name(vm, "defaultactivatetogglelinkedrefonce"))));
+        return s && !strcasecmp(s, "PreActivation");
+    };
+    IG_CHECK(set() && call(TRIGGER, "defaultactivatetogglelinkedrefonce", "GotoState", "PostActivation") && !set(), "the trigger is used up");
+    IG_CHECK(call(DRAUGR, "masterambushscript", "GotoState", "allDone") && lies_in_wait() == 1., "the draugr is up (%.0f)", lies_in_wait());
+    const auto away_for = [&](int days) {
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, out, 0.f), "out");
+        pass_days(days);
+        IG_CHECK(ig_travel(0, CAIRN, in, 0.f), "back after %d days", days);
+        ig_idle(240);
+    };
+    away_for(8);
+    IG_CHECK(ig_var(VEIN, "ResourceCountCurrent") == 0 && !set() && lies_in_wait() == 1., "all is as it was left (%d ore, trigger %d, draugr %.0f)", ig_var(VEIN, "ResourceCountCurrent"), set(), lies_in_wait());
+    away_for(11);
+    IG_CHECK(ig_var(VEIN, "ResourceCountCurrent") == -1, "the vein is full again (%d)", ig_var(VEIN, "ResourceCountCurrent"));
+    IG_CHECK(set(), "the trigger is set");
+    IG_CHECK(lies_in_wait() == 0., "the draugr waits again (%.0f)", lies_in_wait());
+}
+
 // Dust falls from the barrow's roof as long as the player is there: each emitter's OnLoad is a loop that its OnUnload ends.
 // Without that event every visit left them all behind, and no script of the game had a thread left after some hours.
 static void visits() {
@@ -736,6 +798,7 @@ void ig_dungeon(const std::string &data) {
         else if (!std::strcmp(only, "claw")) { claw_door(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "standins")) { stand_ins(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "anew")) { as_new(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "scripts")) { scripts_as_new(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "karthspire")) { karthspire(); ig_shutdown(); return; }
     ig_read_boxes(true);
     ig_idle(60);
@@ -756,5 +819,6 @@ void ig_dungeon(const std::string &data) {
     karthspire();
     anew(), stand_ins();
     anew(), as_new();
+    anew(), scripts_as_new();
     anew(), visits();
 }

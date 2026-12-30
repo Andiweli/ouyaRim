@@ -7,6 +7,7 @@
 #include "gfx/gfx_meshlod.h"
 
 #define NONE 0xFFFFFFFFu
+#define BRIM_THIN (1.0f / 32.0f) /* of what the level is off by: a level that is off by 2 pixels leaves gaps of 0.06 at most */
 #define WAY_MAX 256u /* corners left out between two that stayed */
 
 typedef struct Edge { /* between two places, from a to b as its first triangle goes round */
@@ -207,16 +208,88 @@ static void fans(Brim *B, u16 lv) {
     }
 }
 
-/* What edge e of the full mesh adds to a level: a fan's triangle, seen from both sides (the corners left out may lie to either
- * side of the level's edge), or, where the level's edge went another way, the full mesh's own at the edge. */
-static u32 brim_at(Brim *B, Edge *e, u16 lv, u16 *out) {
+static void corner(const Brim *B, u32 sub, u32 v, f32 out[3]) {
+    s16 q[3];
+    memcpy(q, B->vb + (size_t)(B->sm[sub].vertex_first + v) * B->h->vertex_stride, sizeof q);
+    for (int a = 0; a < 3; a++) out[a] = (f32)q[a] * B->h->pos_scale[a];
+}
+
+/* n = the normal of triangle a, b, c, as long as twice its area. Returns its longest edge squared. */
+static f32 normal(const f32 a[3], const f32 b[3], const f32 c[3], f32 n[3]) {
+    const f32 u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    const f32 w[3] = {c[0] - b[0], c[1] - b[1], c[2] - b[2]};
+    const f32 uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2], vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+    n[0] = u[1] * v[2] - u[2] * v[1], n[1] = u[2] * v[0] - u[0] * v[2], n[2] = u[0] * v[1] - u[1] * v[0];
+    return uu > vv ? (uu > ww ? uu : ww) : (vv > ww ? vv : ww);
+}
+
+/* Up to `most` corners along the open edges from place p, coming over edge `at`, into out. */
+static u32 along(const Brim *B, u32 p, u32 at, u32 most, f32 out[][3]) {
+    u32 n = 0;
+    while (n < most && B->nopen[p] == 2u) {
+        at = B->open[p][0] == at ? B->open[p][1] : B->open[p][0];
+        const Edge *e = &B->full.e[at];
+        const u32 to = e->a == p ? e->b : e->a;
+        corner(B, e->sub, to == e->a ? e->ia : e->ib, out[n++]);
+        p = to;
+    }
+    return n;
+}
+
+/* Do these corners lie in one plane, whichever way it is turned? */
+static int in_plane(f32 (*p)[3], u32 c, f32 off) {
+    f32 n[3] = {0.f, 0.f, 0.f}, most = 0.f;
+    for (u32 i = 1; i < c; i++)
+        for (u32 j = i + 1u; j < c; j++) {
+            f32 m[3];
+            normal(p[0], p[i], p[j], m);
+            const f32 l = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+            if (l > most) most = l, memcpy(n, m, sizeof n);
+        }
+    for (u32 i = 1; i < c; i++) {
+        const f32 d = n[0] * (p[i][0] - p[0][0]) + n[1] * (p[i][1] - p[0][1]) + n[2] * (p[i][2] - p[0][2]);
+        if (d * d > off * off * most) return 0;
+    }
+    return 1;
+}
+
+/* Can another piece meet this one along open edge e? The pieces of walls, floors and caves end in a plane there. The hem of a
+ * mountain or a rock goes up and down and in and out, nothing fits it, and it is half of its triangles: a brim there doubled every
+ * mountain in sight. So: does e lie in one plane with JOINT_EDGES of the edges beside it (before it, after it or around it: a
+ * piece has corners)? */
+#define JOINT_EDGES 5u
+static int joint(const Brim *B, const Edge *e) {
+    f32 back[JOINT_EDGES][3], p[2u + 2u * JOINT_EDGES][3];
+    const u32 at = (u32)(e - B->full.e), before = along(B, e->a, at, JOINT_EDGES, back);
+    for (u32 i = 0; i < before; i++) memcpy(p[before - 1u - i], back[i], sizeof p[0]);
+    corner(B, e->sub, e->ia, p[before]), corner(B, e->sub, e->ib, p[before + 1u]);
+    const u32 c = before + 2u + along(B, e->b, at, JOINT_EDGES, p + before + 2u), many = c < JOINT_EDGES + 2u ? c : JOINT_EDGES + 2u;
+    const f32 off = 1.0f + 2.0f * (B->h->pos_scale[0] + B->h->pos_scale[1] + B->h->pos_scale[2]); /* units: the rounding here, and the modeller's */
+    for (u32 i = 0; i + many <= c; i++)
+        if (in_plane(p + i, many, off)) return 1;
+    return 0;
+}
+
+/* What edge e of the full mesh adds to a level: a fan's triangle, or, where the level's edge went another way, the full mesh's own
+ * at the edge. The fan's triangle is left out where it is thinner than `thin` (a straight wall loses corners that made no
+ * difference). One that lies in the surface is there for whoever sees the surface, and not at all where the level reaches past the
+ * full edge; any other is seen from both sides (the corners left out may lie to either side of the level's edge). */
+static u32 brim_at(Brim *B, Edge *e, u16 lv, f32 thin, u16 *out) {
     if (e->n != 1u) return 0;
     if (e->fan == lv) {
-        const u16 t[6] = {e->tip, e->ia, e->ib, e->tip, e->ib, e->ia};
+        const u16 t[6] = {e->tip, e->ia, e->ib, e->tip, e->ib, e->ia}, *f = B->ib + e->tri;
+        f32 p[3][3], q[3][3], n[3], m[3];
+        for (u32 k = 0; k < 3u; k++) corner(B, e->sub, t[k], p[k]), corner(B, e->sub, f[k], q[k]);
+        const f32 longest = normal(p[0], p[1], p[2], n), nn = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        if (nn <= longest * thin * thin) return 0; /* (its height over the longest edge) */
+        normal(q[0], q[1], q[2], m);
+        const f32 c = n[0] * m[0] + n[1] * m[1] + n[2] * m[2], cc = nn * (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        const int flat = c * c > 0.9f * cc; /* within 18 degrees */
+        if ((flat && c < 0.0f) || !joint(B, e)) return 0;
         memcpy(out, t, sizeof t);
-        return 6;
+        return flat ? 3 : 6;
     }
-    if (e->has == lv || edge_at(&B->lev, e->a, e->b)) return 0;
+    if (e->has == lv || edge_at(&B->lev, e->a, e->b) || !joint(B, e)) return 0;
     const u16 *t = B->ib + e->tri;
     const u32 *place = B->place + B->sm[e->sub].vertex_first;
     memcpy(out, t, 6);
@@ -306,7 +379,7 @@ OskMeshLevels *osk_mesh_levels_build(const void *payload, u32 size) {
             memcpy(out + n, B.ib + lr[s].index_first, (size_t)lr[s].index_count * 2u);
             n += lr[s].index_count;
             for (; i < B.full.n && B.full.e[i].sub <= s; i++) /* (they are in the submeshes' order) */
-                if (lr[s].index_count) n += brim_at(&B, &B.full.e[i], lv, out + n);
+                if (lr[s].index_count) n += brim_at(&B, &B.full.e[i], lv, lt->error[l] * BRIM_THIN, out + n);
             if (n - first > lr[s].index_count) {
                 brims++;
                 if (n - first >= B.sm[s].index_count && lr[s].index_count < B.sm[s].index_count) { /* then rather all of it */

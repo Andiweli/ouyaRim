@@ -220,6 +220,16 @@ int main(int argc, char **argv) {
         so.mesh = model;
         auto add_systems = [&](const NifFile &nif, const std::string &src, const f32 place[12], const NifValueNode *addon) {
             for (NifParticleSystem ps : nif.psys) {
+                // The one system in the game that hangs on a node a Havok clip moves: the flames of the Dwemer pillar, on its
+                // ring: up by 186.1, and round once in eight seconds. Their clip takes six: three quarters of it, and the four look alike.
+                if (!addon && model.find("/dwefirepillar/") != std::string::npos)
+                    for (NifParticleSystem::Clip &c : ps.clips) {
+                        c.place.clear();
+                        for (int i = 0; i <= 96; i++) {
+                            const f32 t = (f32)i / 16.f, a = -6.2831853f * t / 8.f;
+                            c.place.push_back({t, std::cos(a), -std::sin(a), 0.f, 0.f, std::sin(a), std::cos(a), 0.f, 0.f, 0.f, 0.f, 1.f, 186.1f});
+                        }
+                    }
                 if (addon) ps.ball = addon->ball;
                 if (addon) // the model's sequences carry it along and hide it (Fire Storm's flames run outwards)
                     for (const NifParticleSystem::Clip &c : addon->clips) {

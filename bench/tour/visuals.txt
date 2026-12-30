@@ -1,0 +1,136 @@
+limit 900
+wait 4
+console tgm
+console set timescale to 0
+console set gamehour to 12
+go 3c -30296 -86284 -3107 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -38640 66734 -13244 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 30808 106138 -13921 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 109208 102864 -9013 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -76000 1500 -4300 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -102148 82900 -12210 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 75298 -54369 10257 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 18350 -79481 9204 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -129040 9360 -7984 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -41375 35964 2602 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 18313 -10665 -4590 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -66223 98839 -13882 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 1482 -41162 5727 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 21900 -44800 350 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c 668 -52576 1728 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 3c -23080 88877 -13000 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 1a26f 26872 209 -1516 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 1a26f 21500 -7500 -3400 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 1a26f 24500 -6500 -3200 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 37edf -66000 105000 -8000 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 16bb4 173482 -99979 11662 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 16bb4 173500 -92500 11200 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 1691d 134899 41679 -11632 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 1691d 134500 37000 -12250 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 16d71 -178916 3565 -2043 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+go 16d71 -174024 5255 -3182 0
+wait 5
+spin 40
+pace 9 0 0 36
+spin 0
+quit

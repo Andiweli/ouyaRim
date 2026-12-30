@@ -7,6 +7,8 @@ osk_add_test(test_asset_mesh_brim mesh_brim_test.cpp LIBS osk_asset)
 # the wheels of the prisoners' cart, taken apart and turned
 osk_add_test(test_asset_cart_wheels cart_wheels_test.cpp LIBS osk_asset)
 osk_add_test(test_asset_fx_trim fx_trim_test.cpp LIBS osk_asset)
+osk_add_test(test_asset_fx_clear fx_clear_test.cpp LIBS osk_asset) # the parts of cloud banks that show nothing
+osk_add_test(test_asset_mesh_occluder mesh_occluder_test.cpp LIBS osk_asset) # the simple shapes for the test of what is hidden
 osk_add_test(test_asset_skin_view skin_view_test.cpp LIBS osk_asset)
 # T-ALPHA: atsolid.osk sidecar -> OSK_MAT_AT_SOLID hint
 osk_add_test(test_asset_atsolid asset_atsolid_test.cpp LIBS osk_asset)
@@ -32,3 +34,4 @@ if(TARGET osk-actorlod)
 endif()
 # T-LODSNOW: lodsnow.osk -> object-LOD normals + snow marks
 osk_add_test(test_asset_lodsnow asset_lodsnow_test.cpp LIBS osk_asset)
+osk_add_test(test_asset_lod_holes lod_holes_test.cpp LIBS osk_asset)

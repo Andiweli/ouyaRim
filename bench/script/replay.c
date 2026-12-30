@@ -282,6 +282,7 @@ static int replay_asked_first(OskQuestSys *qs, const OskRecInfo *in, u32 *lines,
     }
     return added != 0;
 }
+static int s_no_old; /* every other time not the stages before the one it is at: who asked for them may be gone (MS01 after Eltrys) */
 static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_setters, int again) {
     g_ntgt = g_ntgt2 = g_ntspk = 0;
     if (!have_setters) return;
@@ -294,7 +295,7 @@ static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_se
         if (g_want_stage > 0 && (k < 0 || k == nst || (s32)sg[k].index != g_want_stage)) continue;
         if (again && (k < 0 || k == nst || (s32)sg[k].index != st)) continue;
         if (!again && g_want_stage <= 0 && k >= 0 && k < nst && (osk_quest_stage_done(qs, q, sg[k].index) ||
-                       (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && stage_still_asked(qs, q, sg[k].index))))) continue;
+                       (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && !s_no_old && stage_still_asked(qs, q, sg[k].index))))) continue;
         const OskStageSetter *set[64];
         u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : k == nst ? OSK_SETTER_END : sg[k].index, set, 64);
         const int later = g_ntgt != 0;
@@ -344,6 +345,9 @@ static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_se
 /* (a stage that may come again and is set by each of many people, FreeformRiften05's pamphlets for 20 of Riften: who is left,
  * as long as nobody says what comes after it) */
 static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
+    static u32 was_q, turn;
+    static s32 was_st;
+    turn = q == was_q && st == was_st ? turn + 1u : 0u, was_q = q, was_st = st, s_no_old = (int)(turn & 1u);
     replay_dialogue_targets_(qs, q, st, have_setters, 0);
     const int qi = osk_q_index(qs, q);
     if (!g_app_does || !have_setters || st <= 0 || g_want_stage > 0 || qi < 0 || !(qs->qrows[qi].flags & OSK_QUST_F_ALLOW_REPEATED_STAGES) || !osk_quest_is_running(qs, q)) return;

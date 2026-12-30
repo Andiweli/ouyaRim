@@ -176,6 +176,7 @@ static void *build_spell_index(const u8 *mgef, const u8 *spel, const u8 *shou, c
             for (u32 e = 0; e < efl.count; e++) {
                 const OskRecMgef *m = (const OskRecMgef *)trow(mgef, ef[4 * e]);
                 if (m && !(m->flags & OSK_MGEF_F_NO_HIT_EVENT)) flags |= OSK_QSPELL_HITS;
+                if (pass && m && m->projectile && !rows[nr].projectile) rows[nr].projectile = m->projectile;
                 if (pass) fx[nf] = ef[4 * e];
                 nf++;
             }

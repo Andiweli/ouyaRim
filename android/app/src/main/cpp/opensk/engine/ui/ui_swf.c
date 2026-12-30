@@ -416,7 +416,10 @@ static void emit(void *user, const SwfQuad *q) {
         if (s_picture > 0) L.host.poly(s_picture, q);
         return;
     }
-    if (q->img == SWF_SAVE_PICTURE) { if (ui_swf_save_shown() > 0) L.host.poly(ui_swf_save_shown(), q); return; }
+    if (q->img == SWF_SAVE_PICTURE) {
+        if (ui_swf_save_shown() > 0) L.host.poly(ui_swf_save_shown(), q);
+        return;
+    }
     if (q->img == SWF_BUTTONS) { if (ui_swf_buttons()) L.host.poly(ui_swf_buttons(), q); return; }
     L.host.poly(ui_swf_quad_image(q, M.img, M.nimg), q);
 }
@@ -427,6 +430,7 @@ int osk_ui_swf_draw(void) {
     if (M.cur < 0 || s != k_menus[M.cur].screen) return menu_of(s) >= 0;
     if (W.p && W.menu->draw) W.menu->draw();
     if (W.p) swf_draw(W.p, emit, NULL);
+    if (W.p && W.menu->over) W.menu->over();
     return 1;
 }
 void osk_ui_swf_draw_box(void) {

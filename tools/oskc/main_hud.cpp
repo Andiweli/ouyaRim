@@ -30,6 +30,8 @@
 #include "texture.h"
 
 #include <osk/hud.h>
+#include <osk/bookpics.h>
+#include <osk/hash.h>
 #include <osk/letters.h>
 
 #include <algorithm>
@@ -1498,6 +1500,7 @@ int cmd_bake_racemenu(Interface &ui, const char *out_path, const char *preview) 
 #include "swf_pak.inc"
 
 #include "letters.inc"
+#include "bookpics.inc"
 
 }  // namespace
 
@@ -1513,6 +1516,7 @@ int main(int argc, char **argv) {
                 "       osk-hud timeline <data-dir> <movie> <export|id|instance.path>\n"
                 "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n"
                 "       osk-hud letters <data-dir> <out letters.osk> (Chinese, Japanese; 3 = not needed)\n"
+                "       osk-hud bookpics <data-dir> <out bookpics.osk> (the pictures in books and notes)\n"
                 "       osk-hud bake-racemenu <data-dir> <out racemenu.osk> [atlas-preview.png]\n");
         return 2;
     }
@@ -1532,6 +1536,7 @@ int main(int argc, char **argv) {
     if (cmd == "timeline" && argc > 4) return cmd_timeline(ui, argv[3], argv[4]);
     if (cmd == "swf" && argc > 4) return cmd_swf(ui, argv[3], argv[4], argc - 5, argv + 5);
     if (cmd == "letters") return cmd_letters(ui, argv[3]);
+    if (cmd == "bookpics") return cmd_bookpics(ui, argv[3]);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-menus") return cmd_bake_menus(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);

@@ -2200,6 +2200,204 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **Tested** with an invented Chinese (random common characters in every text) through the menus on the Mac and in Vita3K; there is no real Chinese copy here.
   Names are typed on the on-screen keyboard with Latin and Cyrillic letters only.
 
+## 1.4 (first meant as 1.3.1) (2026-12-29; branch lead/1.3.1): the speed of 1.2 back, with the picture of 1.3
+
+- **What had made 1.3 slow** (each measured on the Vita, none of it paid for with quality):
+  - *Clouds around the mountains*: up to four layers over the whole picture. The triangles whose texture is clear everywhere are left out
+    (engine/asset/fx_clear.h, fx_trim.c), and banks the graphics chip counted no pixel of are only asked about now and then (engine/gfx/gfx_unseen.h).
+    How long their edges are is worked out on the IO thread (engine/asset/mesh_edge.h): read back from graphics memory it held the game up 2 to 4 ms a bank.
+  - *Strips along the open edges* (mesh_brim.c) were laid on every distant mountain too; now only where another piece can meet the edge.
+  - *Mountains that never go out of range*: drawn in full behind hills and walls. See "What hides" below.
+  - *Shapes of what is behind something* (thread "osk_shapes") were made for things the table already knew, for ten seconds after every arrival. A thread below
+    all others still costs the game's thread 1 to 4 ms a frame, through the cache they share. Now those come after the others, with long rests
+    (`occ_todo[1]` in resource.c).
+  - *A corpse that settles* cost 2.6 ms a frame wherever it lay: ragdoll.c `find_contacts` skips what cannot touch, and out of sight or far off it takes a quarter
+    of the steps (`rag_far` in actor.c).
+  - *Cloud placements*: 775 records were read in every frame. Now only their spheres are, four at a time (world_clouds.c).
+  - How to measure: a profile of the simulator on the Mac (`sample PID 60 1`, both versions, the same script) shows which lines grew; only then the Vita.
+    Two runs of the same script do not show the same picture: people walk up and turn the camera. Compare tours, not single views.
+  - *Which clouds there are* is worked out for a wider view and kept for up to 8 frames (`clouds_look` in world.c); the renderer leaves out those beyond the
+    edge. A batch no longer vanishes with its first cloud (`item_outside` in gfx_submit.c). Script word `clouds 0|1`.
+  - *The game's thread*: locked doors asked about for every path (`bars_for` in nav.c keeps the answer for a while), shoulders felt for by people nobody sees
+    (`body_slide`), people in each other out of sight (`OskBody.unseen`: one call of four), the texture shares counted in one frame (`share_update`: over 16),
+    the hiding shapes copied anew for each frame (occ_async.c). And what 1.2 paid as well: a ray through the scene for every sound in every frame
+    (`voice_mix`, 7 % of the thread; the test runs are muted and never showed it), cells of the path net the game does not have looked up in every frame
+    (`stream_cells`), the floor under a goal on another storey, `locate_within`, `q3_ref_position`.
+  - *What hides was collected in nearly every frame* (`oa_lasts` in world.c): 1 to 1.6 ms of the game's thread in Markarth, Riften, Windhelm, though an
+    answer holds for three. Now every third frame while he stands or walks straight, every second while he turns.
+  - *The text of a conversation* was laid out anew in every frame, 1 ms (`keep_quad` in swf_text.c; 1.2 as well).
+  - *Mist lit by a camp fire* worked out four lamps in every pixel. For one or two it is folded into the vertices (`OSK_LAMPS` in effect2_v.cg, the same
+    colours), and the triangles no lamp reaches take the program without lamps (`fx_lit_split` in gfx_submit.c, `osk_fx_split`): 0.5 ms at Ustengrav.
+  - *Who attacks whom* asked for an actor's factions three times (`osk_quest_actor_aggro`); the floor under people nobody sees is felt for in one frame of four.
+  - Small bone palettes, shared blocks for animated materials, and the detail control's cut rule: gfx_submit.c.
+- **Known cuts** (the owner's decision, for speed; the original has them):
+  - *The cloud banks around the mountains* (775 see-through models the weathers list, new in 1.3.0) are not drawn, as in 1.2: `g_osk_world_clouds` in world.c.
+    With everything above they still took up to 3 ms of the graphics chip and 1 to 2 ms of the render thread in wide views (Karthwasten: 26 late frames of 540
+    against 5). They are only worth trying again with much cheaper pixels: the palette read is a third of it, one triangle a bank still costs half, a branch
+    round the clear pixels made it slower, a formula for the palette is off by up to 25 / 255. Half of the thread's share is fx_clear.h's lists.
+    The clouds of the sky itself are not part of this.
+- **Before every release** (1.3.0 went out without it): the tour of 26 places on the Vita against 1.2.0's numbers, `scripts/tour.py`, with and without the
+  fourth core, in Performance and in Visuals. When it says WORSE, `scripts/profile_compare.py` shows the functions that grew. Both end with 1.
+- **Menus**: the map, the lock and the books share a memory of their own again (`extra_mem_mb` 48 in quality.c, resource.c); 1.3 gave it to the world,
+  so the map came late and half white and locks and books not at all. `scripts/menu_load_test.py` and the script words `want` and `menu` measure how long
+  each takes. #195: ui_swf_menus.c.
+- **What hides**: a mesh's hiding shape is made from its own triangles as it is loaded (engine/asset/mesh_occluder.h) and is never larger than the mesh.
+  The table of 1.0 knew few walls: on top of Ustengrav everything below was drawn, 16 frames a second in Visuals. The IO thread only copies the points
+  (0.01 ms), the thread "osk_shapes" does the rest (0.2 ms, 5 ms at most); grass chunks are tested as well. Without a fourth core the test runs on cores
+  0 to 2 below everything else (`core3.txt`: 0 = off). Check: 74 views against an exact test, 20 % of the triangles hidden where 30 % are possible.
+  A tour of 26 places in Visuals has 0 to 2 late frames in nine seconds of turning, with or without the fourth core.
+- **Gates and saved games** (#184): a game saved while a gate moved loaded with gate and script at odds (`load_late` in quest_ai.c: OnLoad waits until the
+  script of the move is through). `trap_right_step` lets down Saarthal's bars in games saved like that. Test: scenario 35.
+  The number of part sets that 1.3.0 raised for this issue had nothing to do with it.
+  Confirmed with the reporter's own saved game: all of 1.3.0's shut bars open some four seconds after it loads.
+- **The wind on the way to the Throat of the World** (#198) stood after Clear Skies as well: its script asks which projectile it was hit by, and no spell or
+  shout said so. `OskQuestSpellRow.projectile`, `osk_quest_actor_hit_ex`; `spell_sent_out`: Clear Skies is a spell on oneself that sends another one out.
+  Test: scenario 35.
+- **Enemies give up** 4096 units from where they are (combat.c). **Bodies** are picked by how they lie, not by where they stood.
+- **Animals at idle markers** sleep, graze and lie (`kBeastSpots` in actor.c; clips in anims_turn.osk, stage "anims" 13). The game takes data of 1.3.0
+  (12) as well, animals then stand as before: a new entry of data_check.c has `since`.
+- **Compass** shows places not found yet; the **local map** has its cursor.
+- **Books** (#201): `getCharBoundaries` says nothing for a letter that is not there (swf_text.c). Skyrim's own page script asks for the line after the last;
+  we answered with the first line, and every book got one page more, with the whole text and its [pagebreak] tags on it. All 814 books checked.
+- **Things with scripts** (#208, the Ring of Hircine): such a thing is a reference in the game wherever it is. Here only what was picked up or taken out of
+  something had one, so what a quest gave, was bought or made never heard that it was worn or read. `scripted_ref`, `osk_q_own_ref` (quest_world.c); saves
+  of before get theirs when it is put on. And `items_changed` (app.c) tells of what is put on from the favorites or by a script. Test: scenario 21.
+- **Through a door with the player** (#202, Thorald in the rock at Northwatch Keep): everybody stood 96 to the south and the west of him, at 49 of 114 doors
+  behind a wall. Now they wait where he came out until floor and walls are there, then each has a place he can walk to, at his side first
+  (`beside_step` in quest_ai.c, `q3_beside` in app.c). Test: scenario 20, `IG_DOORS=120` for many doors.
+- **Distant land in the walled cities** (#200): a block of it is hidden where every cell of it has ground of its own that is drawn, and nowhere else
+  (`lod_block_cover` in world.c). Worlds with ground in few cells (Solitude 20 of 62) lost whole blocks: 438 in 13 worlds. Test: `land_holes` in world_stream_test.
+- **What moves by itself** (idle_motion.h): hawks fly their rounds (idle_hawks.inc: the path of their model, once a second), Dwemer fans and gears turn. Their
+  controllers run without a sequence, and the converter stores the rest pose. Still at rest or missing: the salmon that leap (fxambwatersalmon*, skinned: never
+  converted, 225 places), swaying cobwebs, the Eye of Magnus, Solitude's strings of flags. The hawks' wings do not beat (one submesh).
+- **A chair one was walking to** when called away to another place: he walked to it there (`sit_forget` in app.c). Test: called_away in ingame_guild.
+- **Flames of torches on the wall** counted as smoke and were the first to go when much burned (`is_flame` in particles.c).
+- **The sky** is drawn before cut-out decals (light bars, hanging roots); they showed a hole in it (gfx_submit.c).
+- **Rooms**: mist and beams take the cell's own directional colour unless it is lit by the sky (230 rooms, env.c); water mirrors the cube its cell names
+  (XWEM, 56 rooms) by the mean colour of its sides (`k_room_mirror` in env.c, OSK_F_EFFECT_LIGHT.w).
+- **People put back at their starting place**: a quest that took over somebody far away had him set out from where the editor put him, not from where his day had him
+  (`from_his_day` in quest_ai.c), and one whose move was undone walked from there (actor.c, "home again"). Pavo Attius left Left Hand Mine for his house beside
+  Kolskeggr and the Forsworn killed him: the quest could not be finished. Test: ingame_placed.
+- **Fights that never ended**: a save made during a fight between two others kept it for good, and every scene one of them was in held still (`fights_apart` in quest_ai.c ends
+  them, in old saves too). MQ302's council never began ("Take your seat") and MQ301 stopped at the trap in 1 of 4 runs. The log says now who holds a scene up. Test: ingame_placed.
+- **Dragonrend** on a dragon beyond an edge brought it down on the rocks below, for good if a quest kept it from flying (MQ301, Odahviing: 3 of 8 runs). It comes down at the quest's landing
+  marker, else on the player's level all round, and one stranded on another floor takes off again (`d_forced_landing`, `d_stranded` in actor.c). Test: ingame_finish.
+- **Drops of blood** on the screen are drawn as fitted octagons, not whole squares (gfx_post.c): 1.1 to 0.6 ms in a fight.
+- **Markers only the editor shows** ("This should not be visible", 1352 pickaxes at ore veins, and the water carriers' spots) could be used:
+  579 places offered "Use This should not be visible" beside a vein. `workers_only` in quest_use.c. Check: `hidden` in world_sweep.
+- **What the crosshair is on** (`osk_witems_pick`): things were picked by spheres and the nearest won, so in a heap of sacks, on a set table or a full shelf
+  the neighbour was offered (1000 of the things world_sweep tried). Now the first box (the model's bounds, where it lies now) the ray goes into comes first, then what lies
+  in or on that; spheres only when no box is hit. Things without a name (the plain knife and fork) are not for the player, as in the original.
+- **Holes nobody can leave** (`player_trapped`, app.c): between two cliff rocks under Fort Hraggstad (-114830 113745) the test player walked about for half an
+  hour. `player_held_log` frees only who cannot move a pace. Pushed about for 10 s, leapt three times, off every path, and no way out in 16 tried ones (three steps a frame): back to the
+  last path he stood on (`s_trod`).
+- **Scenes that begin and end every frame** (quest_scene.c): WIDragonKilledScene's end starts it again, and with somebody dead or in a fight it ended at once,
+  every frame for the rest of the quest (`scene_upset_lately`: two seconds of peace first); C04JorrvaskrCommotionActorBlock is empty and repeats: it stays on.
+  Each start had everybody's package chosen anew. Look for such things with a count of the log lines of `scripts/side_quests.py --all`.
+- **Who is hunted keeps looking** (`cb_hunted`, app.c): an animal's prey was asked whether it had noticed only at the moment it was picked.
+  Failing that a horse, a goat, a traveller stood by until it was bitten. Asked again now while the hunter is on it.
+- **Where people stroll** (`pick_wander`): a spot on the navmesh needs a floor too (beside a stair the mesh reaches into the wall: Nirya in the
+  Arcanaeum). Pieces of moving things that only stand in the way have no model and ask for none (`parts_in`).
+- **Merchants sell where and when their faction says** (`vendor_now`, app.c; TESV.exe 0x6b9e00, 0x5e7c30, 0x6beb80): hours, place (PLVD: a cell, round a marker, round
+  where he was put down, anywhere) and the faction's own conditions. Only the hours counted before, so they sold in the street and the inn, and who has two shops (a
+  spouse, a fence) opened the first in the file. Who has no chest (hunters, Dravynea, Ulundil) sells out of his own pack (`OskMerchantInfo.own`), without restocking.
+  Test: `merchants` in ingame_town. Not done: a shop with a chest lists the merchant's own pack and what lies about in it as well (0x43d7e0, 0x43d150).
+- **`world_sweep --only talk`** speaks to everybody in the game (4 minutes; `OSK_SWEEP_HOUR=20` for the evening): no empty, double or unfilled line is left. Without a talk are
+  only those whom a script (`defaultBlockActivation`), a scene or a fight keeps from it. Trainers of the College refuse who is no member: that is the original's.
+- **`world_sweep --only lines`** asks everybody every question (1,278, 4 minutes) and rents every bed; **scripts/things_sweep.py** eats, drinks and wears every
+  potion, food, ingredient and enchantment (771) and compares the actor values with the records. They found:
+  - an enchantment's fifth effect and later ones were cut (`OSK_ITEM_EFFECTS` 8 now, `OSK_MADE_EFFECTS` 4 for what he makes himself, as saves have it): Archmage's robes,
+    Diadem of the Savant, Saarthal Amulet;
+  - what is harmful in food and raw ingredients did nothing (Jarrin Root). It hurts now, he can die of it;
+  - HealRate / MagickaRate / StaminaRate of things eaten (Spriggan Sap) did not reach the regeneration.
+- **Two potions of a kind** (inventory.c `effect_slot`, `outdone`; TESV.exe 0x664060, 0x667300): only the same thing taken again replaces itself; of those that share a keyword and a
+  value the strongest counts while it lasts; soups add up. A weak potion used to replace a strong one.
+- **Resistance** (`osk_magic_resist_mult`, `resisted`; 0x6e93d0, 0x59bbc0): magic's (a poison: poison's) and the one the effect names, on all effects of a spell with a hostile one, so
+  slowing, fear and staggers too. 85 % at most for the player only; at 100 % nothing takes. A Nord is slowed by frost half as much.
+- **scripts/foes_sweep.py** sets every kind of enemy (889) on the player, 600 units off on open ground: does it fight, hurt, come near, take a blow, die, stay on the floor. Use a
+  save of a real playthrough (mq/1/MQ105.sav), not after_dragon_rising.sav (its Mirmulnir lives: it was made by skipping ahead). What still shows (15) is explained: tiny aggro
+  radii, hovering or scripted ones, dragons' bodies below the probe. It found:
+  - who has a ranged spell and a blade or claws kept its distance for ever (spiders, chauruses, Dwarven spiders, storm atronachs, Falmer shamans and spellswords). Now
+    `osk_combat_stands_off` decides (TESV.exe 0x7be7a0, 0x7ba520, 0x837de0): scores of blade (damage x skill x speed x style) and spell (magnitude x duration x style);
+    the better one alone when the other is worth < 0.1 of it, else it closes in when its target is within its own attack range + 512, or when the blade is worth 1.5 to 2.5 times
+    the spell (fCombatInventoryDesiredRangeScoreMult*). A spell that reaches under 1024 never stands off. `cb_stand`, `app_magic_npc_combat`.
+- **scripts/books_sweep.py** reads all 821 books (pages, skill, tomes learnt and gone); **scripts/walls_sweep.py** stands before all 43 word walls (one more word each; what still
+  shows is the maze's, which has no floor where the test looks, and Bleak Falls when Fus is known). world_sweep's `take` knows books too. They found:
+  - a spell tome lying in the world was opened as a book: it is taken (TESV.exe 0x4a36f0, `readable`), and a dropped book can be read where it lies;
+  - what lies on a dead body (skill books in Alftand and High Gate Ruins, notes) could hardly be picked: the limbs are met 6 units early and a thing was measured at its middle.
+    `OskWorldItemTarget.met` is where the ray goes into the thing itself (`items_target`).
+- **The placed dead lie as the level designers left them** (ACHR XRGD, 1,097 of them): hung in cages, on racks, curled round a note. Until now each fell from the standing pose and
+  covered what lay by it (Frostflow Abyss). osk-ragdoll writes `actors/ragdoll_poses.bin` into ragdoll.osk (osk/ragdoll.h; stage "anims", format 13), `rag_lay` puts the body there
+  and nothing is simulated. A row = body part, place, turn; the rows are the skeleton .nif's bodies in tree order; matrix Rx(-x) Ry(-y) Rz(-z) in the parent bone, the first one in the
+  reference's heading at the reference's place (TESV.exe 0x4895d0, 0x488d60). Left to fall as before: 28 thrown about, 60 in pieces (Dwarven spheres), 60 on skeletons with other
+  bodies than the game's own files have (Dwarven spiders, 34 rows). A script's `tai` keeps every corpse unseen for 30 s: do not use it for pictures of them.
+- **OnReset was never sent** (`osk_quest_ref_reset` had no caller; the game: 0x4cb1c0 out of TESObjectCELL::AttachReset). A place as new after 10 / 30 days gave back its things and its dead, but
+  what scripts keep stayed as it was: ore veins mined out for good (561), ambushes that had been sprung (677), traps, trip wires, soul gem traps, triggers. `cell_comes` tells the cell's things and
+  the people placed there (`osk_quest_people_reset`); a cell also counts as changed when somebody in it hears OnReset. Doors stand as placed again (0x44bcf0). 91 levers and gates never come back
+  (REFR flag 0x40000000): stage "records" writes that for ACTI, too. Test: scenario 1 (`OSK_INGAME_ONLY=scripts`, Halldir's Cairn). OnClose is still not sent: five books, whose OnActivate does the same.
+- **The page of statistics**: 25 of its lines never counted (things made, improved and mixed, bounties, murders, assaults, trespasses, jail, words and shouts, souls, training, chests, soul gems
+  used ...). They do where the game counts them. "Favorite Weapon / Spell / School / Shout" don't yet (`osk_stat_used` has no caller).
+- **Perks that cast a spell did nothing** (65 entries: Paralyzing Strike, Bullseye, Warmaster, Trick Shot, Disarming Bash, Hack and Slash, Limbsplitter, Dark Souls, the Falmer's poison,
+  torches' and some shields' bash). The converter had the kinds of EPFT one off: 4 is an activate choice's spell, 5 a spell, 6 a text, 7 a localized one (`OSK_PERK_PARAM_*`).
+  Stage "records", format 27 (1 s); with data of 1.3.0 the game runs and these perks stay without effect. "verified" in docs/parity means a unit test: these had them.
+  - Nobody asked for four others: Green Thumb (`osk_pperk_harvest`), Sinderion's Serendipity (`osk_pperk_potions_made`, 0x855290), what one casts on oneself when beginning to
+    sneak (Shadow Warrior, Nightingales, 0x6abae0) and when struck at (Quick Reflexes, 0x6e3d50). Dark Souls: `also_cast` is given to whom one raises (0x6ecbb0).
+  - Disarming Bash was a sure thing by hand and is the record's one in two now. An ability that raises an NPC's health, magicka or stamina does (`osk_q_actor_ability`).
+  - Test: in-game scenario 24 (`OSK_INGAME_ONLY=perks`).
+- side_quests.py differs from run to run: which job Aela draws (CR10), a Guild member struck in a melee (TGBan, then Delvin says nothing: TGLarceny), a victim killed before it has
+  told (DBTorture*). Play such ones alone with an older sim before calling them regressions.
+- **scripts/spells_sweep.py** casts every tome's spell, power, scroll, shout (at three words) and staff of the game and strikes with every enchanted weapon and poison (485) at a
+  bandit; **things_sweep.py** also gives every ability, blessing, disease (`--kinds B`) and perk with an ability (`K`). What a pass leaves out is tried twice more (he can
+  miss), then reported. What still shows is explained: summoned thralls' own effects, wereforms, resistances of the Nord bandit, effects round the caster. They found:
+  - a second shrine's blessing, cloak or mind spell stood beside the first: MGEF flag 0x100 (`OSK_MGEF_F_ONE_OF_KIND`, start_active; TESV.exe 0x664060, 0x663cc0, 0x662c90)
+    dispels what other spells left with a keyword of the new effect;
+  - wards gave their pool as armour on top of the armour effect they have (92 instead of 40);
+  - Extra Pockets counted twice (perk and its ability), in the load and in the menu;
+  - abilities that raise health, magicka or stamina did nothing (`app_magic_ability_bonus`): Highborn worked only through the race's row.
+- **Benches and beds in use** (`sit_use`, `bed_barred`; 0x73aa90, 0x739a90): who only walks to it does not hold it against the player; who works at it gets up for him; a bed with
+  somebody in it is refused.
+- **Dragons on a porch, a roof, a bridge** counted as flying (height over the terrain), so they took off as soon as they had landed; Dragonrend on one that had seen nobody yet was
+  lost in the same frame (`dragon_behave`).
+- `quest_50_full` replays journals without fighting; MQ204, MQ206 and CR02 stay red there and are finished by mq_chapters.py and side_quests.py. Yngol Barrow: the side bot's own
+  jump lands behind a wall; nobody falls there on foot. Viola Giordano's and the Clan Cruel-Sea's ice stain (`whicedecal01.dds`) is missing in the original's archives too.
+- `dunRebelsCairnQST` is the one side quest the bot does not play: it wants Red Eagle's Fury carried to its slot. By hand (sword, `use a05c0`) it ends.
+- **Stairs placed larger than made** (123, up to 1.5 times) have steps higher than the 32 units he climbs; Bthardamz's workshop held him for good. What he
+  climbs grows with the scale, to 38 at most, and only onto a level top of the large thing itself (`large_step_up` in player.c). Test: game_player.
+- **scripts/world_sweep.py** visits 952 places with a player that walks, takes, uses and opens. Run it without a save. One process visits twelve places and what
+  happened in one can follow him to the next: repeat a find alone (`--match PLACE --only CHECK`) before believing it. The mill lever of MG02 that seems to do
+  nothing does the same in the original.
+- **How broken a thing is** (`osk_q_destruction_stage`, `break_damage`; TESV.exe 0x448260): scripts get how many of its stages it has passed (-1: untouched),
+  not the number the stage carries in its record. The pawnbroker's urn waits for 3 and heard 2, so his quest stood still.
+- **A quest's item goes into a container of the same quest** (`osk_quest_container_takes`, 0x47d070), and into no other: Klimmek's supplies, the chest on High
+  Hrothgar. The side-quest player stores things without the menu, so it never saw this; `quest_things` in tests/ingame_effects.cpp uses the menu.
+- **Pictures in books and notes** were not drawn at all: the Dark Brotherhood's hand, every treasure map and some twenty more were empty pages. They are in
+  bookpics.osk now (shared/include/osk/bookpics.h, `osk-hud bookpics`, stage "records"), read when a page shows them. The game swaps red and blue in its PNGs,
+  so the converter does too. Without the file a painted letter is a big letter, as before.
+- **Names in what one reads** (`spoken_of`, `global_text` in quest.c): `<Alias=…>`, the pronouns, races and dates in letters, and names of things ("Letter
+  from …"). A letter keeps its names when its quest is over (`has_note`, KV_WASALIAS). `scripts/books_sweep.py` lists pages with nothing on them, pictures that
+  are missing and names not filled in.
+- **Who waits sitting for the player** (template ForceGreetFromSitting and two like it, 28 packages: Balgruuf, Paarthurnax, Kodlak, Astrid, guards) has its trigger as
+  "*Trigger Location" and a chair for a place; the converter read neither, so they walked up from anywhere and came along through every door (a guard of
+  Solitude's docks in Dragonsreach). Stage questai 12; test `left_behind()` in ingame_effects.cpp.
+- **A post named by a link** (package_records.cpp, `OSK_SCHED_F_TREE`; stage records 28). A garrison is set down in rows before its gate, and packages without a
+  location (AmbushPatrolLinkedRef…, DefaultMasterPackage's tree) send each to a linked reference. Such rows were dropped as "stays near", so Fort Snowhawk stood
+  outside and its necromancers never sprang their ambush. The row stays now and the tree is asked at run time. With it: links are taken by their keyword, not the
+  first; levelled people have the packages of their list; who names no default package list has the game's (DOBJ PLST); a package's conditions see that package's
+  data before he runs it (`pkg_conds_ok`), and IsLinkedTo knows package data. 448 people more have a routine.
+- **Patrols of the day** (`walk_round` in actor.c, `osk_quest_package_round`): a guard goes from marker to marker, stands at each as long as it says (XPRD, in
+  AREF's `param`; stage questai 14) and begins anew after the last; with one marker only he keeps to it. He used to stroll about at the first.
+- **Who keeps quiet** (PKDT's interrupt flags, `keeps_quiet`; stage questai 13): no greeting without bit 0, no idle chatter without bit 7 (TESV.exe 0x716100,
+  0x6ac730). A follower's package allows no hellos; Lydia said "I've got your back" every twenty seconds.
+- **On the alert** (Actor.SetAlert, 29 scripts: the Alik'r in Whiterun, the brawl in Jorrvaskr, the jarl's children with the Ebony Blade): the weapon stays in
+  hand as with the package's flag (`fill_dir`; TESV.exe 0x6dc790). The state was kept, and nobody read it.
+- **The picture of a save** (PR #216, THMB, 72 KB): one saved from the journal is made when that menu has just closed (`s_since_menu` in main_vita.c).
+- **Live shadows** (PR #215): Visuals only (`shadows_live`); Performance keeps its paced ones. Where the governor has to leave things out they go at the paced
+  rate as well (`live_or_not` in gfx_shadow.c): at Ustengrav 26 of 60 frames were late before.
+- **Contributions**: #205 and #211 went in with limits (what they add costs time in every frame; both are bounded now), #210 not. Compare speeds with AI off:
+  with it two runs of the same build differ by more than most changes do.
+- **Known small differences** (looked at next to the original): water in caves is less clear, the floor of ice caves lighter, snow gusts stronger, no shadows
+  of lamps indoors, the flames of the Dwemer fire pillars thin in Performance, the mist of Markarth's abandoned house bluish, Markarth's waterfalls pinkish.
+
 ## 1.3.0 (2026-12-28; branch lead/1.2.1, began as 1.2.1)
 
 - **People who came back for ever** (Falkreath's priest after the funeral): a script's MoveTo held for good, so whoever walked home stood at the
@@ -2240,7 +2438,7 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   (`osk_res_mesh_emit_info`): the distant blocks never were. `tex PATH` in a test script prints it all.
 - **Menus as bare text** after hours of play: what a menu could not load is asked for again (`UiSwf`), so are tables, water, shadows and camera tracks
   (`osk_rec_lookup_need`).
-- **Saarthal** (#184): its spikes stay down. **Map**: travel to a place a quest marked needs that place found, as in the original.
+- **Saarthal** (#184): not mended here, see 1.3.1. **Map**: travel to a place a quest marked needs that place found, as in the original.
 - **The dead** lie there when a room comes into view (PR #187). **Claw doors** (PR #188): the claw goes into the keyhole, turns and is gone.
 - **Weather of another world**: a region counts in the world it names and nowhere else (TESV.exe 0x7537e0; `find_region`). The parent world's region at the same
   numbers gave Shor's Hall Skyrim's snow clouds; every walled town, Blackreach and Skuldafn have regions of their own.
@@ -2251,9 +2449,8 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   walls of High Hrothgar's courtyard. meshes_lodblk.osk and lodsnow.osk are made again.
 - **Effects with a light source of their own** (XEMI: window beams, fog, waterfalls; 4,446 placements) take its colour and no lamps or room light at all
   (TESV.exe 0xc75700 clears Effect_Lighting; `osk_draw_emittance`). Effects without one are lit as before.
-- **Clouds around the mountains** (env 4, `env/clouds.bin`, world_clouds.c): each weather's cloud banks, drawn at any distance. docs/env/WEATHER_NOTES.md.
-  They cost up to 3 ms of GPU time (all of it pixels: up to four layers over the picture); leaving out their faint
-  triangles (opacity up to 0.08) saved 0.2 ms, so it isn't done.
+- **Clouds around the mountains** (1.3.0 only, off since 1.3.1: "Known cuts"; env 4, `env/clouds.bin`, world_clouds.c): each weather's cloud banks, drawn at any distance. docs/env/WEATHER_NOTES.md.
+  They cost up to 3 ms of GPU time (all of it pixels: up to four layers over the picture); 1.3.1 leaves out what is clear in them.
 - **"Loaded" comes before anything else that happens to a thing** (`osk_q_ref_load`, quest_ai.c). Load events are handed out a few an
   update, and whoever arrived inside a trigger's volume set that off first: the word wall of the Dark Brotherhood's sanctuary keeps
   itself in a variable on OnLoad and stayed dead. Now a script hears OnLoad once a visit, before the event that touches it; also when its
@@ -2383,8 +2580,8 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
     `script error: method call on None 'isenabled' in magictrap.firetrap @61` (MG chain 5x, DA09 6x), which is not in
     the test's `ORIGINAL_TOO` list and may belong there.
 - **`test_ingame_*` has never run on Linux** before the `jobs.h` fix (they all link `ingame_harness.cpp`), and the
-  harness starts 2 job workers: `test_ingame_16_horses` fails about half the time, pinned to one core as well as free,
-  on an idle machine. Rerun a failure alone, as CLAUDE.md says, before reading anything into it.
+  harness starts 2 job workers. (`test_ingame_16_horses` failed about half the time here and on the Mac: a real fault,
+  mended in 1.4, `cb_hunted`: whom an animal hunts was asked only once whether it had noticed.)
 - **Paths that only ever worked on one machine**: `osk-sim`, `osk-navmesh` and `env_report` defaulted to
   `/Users/jwalr/OpenSK-Vita-data/`, so every test that takes its data from a default skipped or failed elsewhere. They
   now take `$OSK_DATA`, else `OSK_DEFAULT_DATA`, and `osk-sim` appends the trailing slash `$OSK_DATA` may lack,

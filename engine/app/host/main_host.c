@@ -309,6 +309,7 @@ typedef struct StateDigest {
     u32 vm_bytes, vm_crc;       /* embedded script VM blob (osk_script_save) */
     u32 running;
     u32 inv_crc, witems_crc, loot_crc; /* I1: INVT / WITM / LOOT blobs */
+    const u8 *quest; /* its bytes, for quest_equal */
 } StateDigest;
 
 static void digest(StateDigest *d, const OskAppFrame *F) {
@@ -348,6 +349,12 @@ static void digest(StateDigest *d, const OskAppFrame *F) {
         d->quest_bytes = split;
         d->vm_crc = osk_crc32(0, qb + split, n - split);
         if (split >= 12) memset(qb + 8, 0, 4); /* total size field includes the VM blob */
+        static u8 *kept[8]; /* (a digest stays good until eight later ones) */
+        static u32 at;
+        at = (at + 1u) % 8u;
+        kept[at] = (u8 *)realloc(kept[at], split ? split : 1u);
+        if (kept[at]) memcpy(kept[at], qb, split);
+        d->quest = kept[at];
         d->quest_crc = osk_crc32(0, qb, split);
         d->vm_bytes = n - split;
         OskQuestStats st;
@@ -363,12 +370,26 @@ static void print_digest(const char *what, const StateDigest *d) {
            d->running, d->quest_bytes, d->quest_crc, d->vm_bytes, d->vm_crc, d->inv_crc, d->witems_crc, d->loot_crc);
 }
 
+/* The same quest state, but for whether somebody's scripts were told yet that they loaded (RS_LOADED, RS_UNLOADED: bits 17
+ * and 18 of a reference's flags): loading a game tells all who are there at once, a running one a few an update. */
+static int quest_equal(const StateDigest *a, const StateDigest *b) {
+    if (a->quest_bytes != b->quest_bytes) return 0;
+    if (a->quest_crc == b->quest_crc) return 1;
+    u32 told = 0;
+    for (u32 i = 0; a->quest && b->quest && i < a->quest_bytes; i++) {
+        const u8 x = a->quest[i] ^ b->quest[i];
+        if (x & ~6u) return 0;
+        told += x != 0;
+    }
+    if (told) printf("quest state: %u references told of their loading only by the load\n", (unsigned)told);
+    return told && told <= 64u;
+}
 static int digest_equal(const StateDigest *a, const StateDigest *b) {
     int ok = 1;
     for (int i = 0; i < 3; i++) ok &= fabsf(a->pos[i] - b->pos[i]) < 0.01f;
     ok &= a->interior == b->interior && a->location == b->location;
     ok &= fabsf(a->hour - b->hour) < 1e-3f && a->weather == b->weather;
-    ok &= a->quest_bytes == b->quest_bytes && a->quest_crc == b->quest_crc;
+    ok &= quest_equal(a, b);
     ok &= a->inv_crc == b->inv_crc && a->witems_crc == b->witems_crc && a->loot_crc == b->loot_crc;
     return ok;
 }
@@ -1269,7 +1290,7 @@ int main(int argc, char **argv) {
             if (void_every < 0) { const char *e = getenv("OSK_VOID"); void_every = e ? atoi(e) : 0; }
             if (void_every > 0 && F->view.interior && f % void_every == 0) occ_void_frame(&F->draws, &F->view, (u32)f);
         }
-        if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
+        if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2 || getenv("OSK_SIM_SCRIPT")) && f % occ_every == 0) {
             const f32 *const *cw = NULL;
             const u32 *cm = NULL;
             u32 nc = osk_world_occ_debug(&cw, &cm);

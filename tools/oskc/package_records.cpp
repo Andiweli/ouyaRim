@@ -114,6 +114,7 @@ struct Pack {
     u32 loc_form = 0;          // resolved
     s32 target_type = -1;
     u32 target_form = 0;
+    std::vector<u32> links;    // keywords of the linked references its inputs name (0 = the plain link)
     std::vector<std::string> procs;  // procedure types of the tree (PNAM after a branch ANAM)
     std::vector<std::array<u32, 4>> conds;
 };
@@ -161,6 +162,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     std::unordered_map<u32, std::vector<u32>> flst, otft;
     struct Lvli { u8 none = 0, flags = 0; std::vector<std::pair<u32, u32>> entries; };  // entries: level, form
     std::unordered_map<u32, Lvli> lvli;
+    std::unordered_map<u32, std::vector<u32>> lvln;        // LVLN: who is on it
+    u32 default_list = 0;                                  // DOBJ PLST: the package list of who names none (DefaultMasterPackageList)
     std::unordered_map<u32, std::pair<f32, f32>> style;    // CSTY: how much a melee / a ranged weapon is liked
     std::unordered_map<u32, std::array<u8, 3>> cls;        // CLAS: weights of One-handed, Two-handed, Archery
     struct Weap { std::string model; u8 anim = 0; u16 damage = 0; bool magic = false; };
@@ -176,10 +179,10 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         return s && s->size >= 16 && (rd32(s->data + 12) & 0x2u) != 0;
     };
     for (const Record &r : lo.records()) {
-        if (lo.winner(r.form_id) != &r || r.deleted()) continue;
+        if (r.deleted() || (lo.winner(r.form_id) != &r && r.type != tag("DOBJ"))) continue;  // (each file's default objects add to the others')
         const u32 t = r.type;
         if (t != tag("PACK") && t != tag("NPC_") && t != tag("FLST") && t != tag("WEAP") && t != tag("LVLI") &&
-            t != tag("OTFT") && t != tag("CSTY") && t != tag("CLAS") && t != tag("AMMO") && !(t == tag("ARMO") && A.shields.count(r.form_id)))
+            t != tag("LVLN") && t != tag("DOBJ") && t != tag("OTFT") && t != tag("CSTY") && t != tag("CLAS") && t != tag("AMMO") && !(t == tag("ARMO") && A.shields.count(r.form_id)))
             continue;
         if (!lo.read(r, d)) continue;
         if (t == tag("PACK")) {
@@ -213,7 +216,9 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                     p.has_loc = true;
                     p.loc_type = (s32)rd32(s.data);
                     u32 u = rd32(s.data + 4);
-                    p.loc_form = (p.loc_type == OSK_PLOC_NEAR_REF || p.loc_type == OSK_PLOC_IN_CELL || p.loc_type == OSK_PLOC_OBJECT_ID)
+                    if (p.loc_type == OSK_PLOC_NEAR_LINKED_REF) p.links.push_back(ref(r, u));
+                    p.loc_form = (p.loc_type == OSK_PLOC_NEAR_REF || p.loc_type == OSK_PLOC_IN_CELL || p.loc_type == OSK_PLOC_OBJECT_ID ||
+                                  p.loc_type == OSK_PLOC_NEAR_LINKED_REF)
                                      ? ref(r, u) : u;
                     std::memcpy(&p.loc_radius, s.data + 8, 4);
                 } else if (phase == 0 && s.type == tag("PTDA") && s.size >= 12 && !p.has_target) {
@@ -221,6 +226,10 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                     p.target_type = (s32)rd32(s.data);
                     u32 u = rd32(s.data + 4);
                     p.target_form = (p.target_type == 0 || p.target_type == 1) ? ref(r, u) : u;
+                    if (p.target_type == 3) p.links.push_back(ref(r, u));
+                } else if (phase == 0 && ((s.type == tag("PLDT") && s.size >= 12 && rd32(s.data) == OSK_PLOC_NEAR_LINKED_REF) ||
+                                          (s.type == tag("PTDA") && s.size >= 12 && rd32(s.data) == 3))) {
+                    p.links.push_back(ref(r, rd32(s.data + 4)));
                 } else if (phase >= 1 && s.type == tag("ANAM")) {
                     after_branch = true;
                     p.has_tree = true;
@@ -250,6 +259,13 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                 else if (s.type == tag("CNTO") && s.size >= 4) n.items.push_back(ref(r, rd32(s.data)));
             }
             npcs[r.form_id] = std::move(n);
+        } else if (t == tag("DOBJ")) {
+            if (const Subrecord *s = d.find(tag("DNAM")))
+                for (u32 i = 0; i + 8 <= s->size; i += 8)
+                    if (rd32(s->data + i) == tag("PLST") && rd32(s->data + i + 4)) default_list = ref(r, rd32(s->data + i + 4));
+        } else if (t == tag("LVLN")) {
+            for (const auto &s : d.subs())
+                if (s.type == tag("LVLO") && s.size >= 8) lvln[r.form_id].push_back(ref(r, rd32(s.data + 4)));
         } else if (t == tag("FLST")) {
             std::vector<u32> v;
             for (const auto &s : d.subs())
@@ -295,6 +311,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         for (int depth = 0; depth < 8 && cur; depth++) {
             if (p.procs.empty() && !cur->procs.empty()) p.procs = cur->procs;
             if (!p.has_loc && cur->has_loc) { p.has_loc = true; p.loc_type = cur->loc_type; p.loc_form = cur->loc_form; p.loc_radius = cur->loc_radius; }
+            if (p.links.empty() && !cur->links.empty()) p.links = cur->links;
             if (!p.has_target && cur->has_target) { p.has_target = true; p.target_type = cur->target_type; p.target_form = cur->target_form; }
             if (!cur->tmpl) break;
             auto it = packs.find(cur->tmpl);
@@ -329,15 +346,20 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         refpos[form] = rp;
         return rp;
     };
-    // Linked ref (XLKR) of an ACHR: first entry.
-    auto linked_ref = [&](u32 achr) -> u32 {
+    // Linked refs (XLKR) of an ACHR: (keyword, reference), keyword 0 = the plain link.
+    auto linked_refs = [&](u32 achr) {
+        std::vector<std::pair<u32, u32>> out;
         const Record *r = lo.winner(achr);
         RecordData rd;
-        if (!r || !lo.read(*r, rd)) return 0;
+        if (!r || !lo.read(*r, rd)) return out;
         for (const auto &s : rd.subs())
-            if (s.type == tag("XLKR") && s.size >= 8) return ref(*r, rd32(s.data + 4));
-            else if (s.type == tag("XLKR") && s.size >= 4) return ref(*r, rd32(s.data));
-        return 0;
+            if (s.type == tag("XLKR") && s.size >= 8) out.emplace_back(ref(*r, rd32(s.data)), ref(*r, rd32(s.data + 4)));
+            else if (s.type == tag("XLKR") && s.size >= 4) out.emplace_back(0u, ref(*r, rd32(s.data)));
+        return out;
+    };
+    auto is_actor_ref = [&](u32 form) {
+        const Record *r = form ? lo.winner(form) : nullptr;
+        return r && r->type == tag("ACHR");
     };
     // CELL info: interior flag + exterior grid.
     struct CellInfo { bool ok = false, interior = false; s32 gx = 0, gy = 0; u32 world = 0; };
@@ -387,7 +409,33 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     }
 
     // ---- per-NPC package lists (TPLT "use AI packages" 0x20, "use default package list" 0x400) ----
-    auto npc_packages = [&](u32 npc, u32 *used_npc) {
+    // A template may be a levelled list (every bandit and necromancer rolled there): whom it picks brings his packages. Most of a list
+    // have the same; those are taken.
+    std::unordered_map<u32, u32> stands_for;  // LVLN -> the one of them
+    std::function<std::vector<u32>(u32, u32 *)> npc_packages;
+    auto template_of = [&](const Npc &n) -> u32 {
+        if (!n.tplt || npcs.count(n.tplt)) return n.tplt;
+        if (auto it = stands_for.find(n.tplt); it != stands_for.end()) return it->second;
+        stands_for[n.tplt] = 0;  // (a list on itself)
+        std::vector<u32> todo{n.tplt}, who;
+        std::set<u32> seen;
+        for (size_t k = 0; k < todo.size(); k++) {
+            const auto it = lvln.find(todo[k]);
+            if (it == lvln.end() || !seen.insert(todo[k]).second) continue;
+            for (u32 e : it->second) (npcs.count(e) ? who : todo).push_back(e);
+        }
+        std::map<std::vector<u32>, std::pair<int, u32>> votes;
+        u32 best = 0;
+        int most = 0;
+        for (u32 w : who) {
+            u32 used = 0;
+            auto &v = votes[npc_packages(w, &used)];
+            if (!v.first++) v.second = w;
+            if (v.first > most) most = v.first, best = v.second;
+        }
+        return stands_for[n.tplt] = best;
+    };
+    npc_packages = [&](u32 npc, u32 *used_npc) {
         std::vector<u32> out;
         const Npc *n = nullptr;
         u32 cur = npc;
@@ -395,17 +443,21 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             auto it = npcs.find(cur);
             if (it == npcs.end()) break;
             n = &it->second;
-            if (!(n->tflags & 0x20) || !n->tplt || !npcs.count(n->tplt)) break;
-            cur = n->tplt;
+            const u32 t = n->tflags & 0x20 ? template_of(*n) : 0;
+            if (!t) break;
+            cur = t;
         }
         if (!n) return out;
         *used_npc = cur;
         out = n->pkid;
         const Npc *dn = &npcs[npc];
-        u32 dcur = npc;
-        for (int i = 0; i < 8 && (dn->tflags & 0x400) && dn->tplt && npcs.count(dn->tplt); i++) { dcur = dn->tplt; dn = &npcs[dcur]; }
-        if (dn->dplt)
-            for (u32 p : flst[dn->dplt])
+        for (int i = 0; i < 8 && (dn->tflags & 0x400); i++) {
+            const u32 t = template_of(*dn);
+            if (!t) break;
+            dn = &npcs[t];
+        }
+        if (const u32 list = dn->dplt ? dn->dplt : default_list)
+            for (u32 p : flst[list])
                 if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
         return out;
     };
@@ -428,12 +480,24 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         std::vector<u32> flat, my_packs, my_cells;
         int my_stay = 0, my_unresolved = 0;
         bool any_loc = false, moves = false;
-        u32 lref = 0;
-        bool lref_done = false;
+        const std::vector<std::pair<u32, u32>> lrefs = linked_refs(achr);
+        auto linked = [&](u32 keyword) -> u32 {
+            for (const auto &l : lrefs) if (l.first == keyword) return l.second;
+            return 0;
+        };
+        // in another place than he was put, or a walk away from it
+        auto elsewhere = [&](const RefPos &rp) {
+            if (rp.world != a.world || (!rp.world && rp.cell != a.cell)) return true;
+            const f32 dx = rp.pos[0] - a.pos[0], dy = rp.pos[1] - a.pos[1];
+            return dx * dx + dy * dy > 1024.f * 1024.f;
+        };
         for (u32 pf : plist) {
             auto pit = packs.find(pf);
             if (pit == packs.end()) continue;
             const Pack &p = pit->second;
+            // (What orbits, a dragon, is flown by its own logic, not sent to a link of his.)
+            const bool orbits = std::any_of(p.procs.begin(), p.procs.end(), [](const std::string &n) { return strcasecmp(n.c_str(), "Orbit") == 0; });
+            if (orbits && p.loc_type == OSK_PLOC_NEAR_LINKED_REF) continue;
             OskRecSchedEntry e{};
             e.package = pf;
             e.radius = p.loc_radius > 0 ? (f32)p.loc_radius : 512.f;
@@ -449,8 +513,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                 rp.cell = a.world ? 0 : a.cell;
                 break;
             case OSK_PLOC_NEAR_LINKED_REF:
-                if (!lref_done) { lref = linked_ref(achr); lref_done = true; }
-                rp = ref_pos(lref);
+                rp = ref_pos(linked(p.loc_form));
+                if (!rp.ok) e.flags |= OSK_SCHED_F_STAY;  // he has no such link: where he is
                 break;
             case OSK_PLOC_IN_CELL: {
                 CellInfo ci = cell_info(p.loc_form);
@@ -492,9 +556,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                 if (e.world) e.flags |= OSK_SCHED_F_EXTERIOR;
                 any_loc = true;
                 my_cells.push_back(e.world ? 0 : e.cell);
-                bool other_cell = e.world != a.world || (!e.world && e.cell != a.cell);
-                f32 dx = e.pos[0] - a.pos[0], dy = e.pos[1] - a.pos[1];
-                if (other_cell || dx * dx + dy * dy > 1024.f * 1024.f) moves = true;
+                if (elsewhere(rp)) moves = true;
             } else if (!(e.flags & OSK_SCHED_F_STAY)) {
                 my_unresolved++;
                 if (dbg == a.npc || dbg == pk_npc) std::fprintf(stderr, "  [unresolved] %08X %s loc %d %08X\n", pf, p.edid.c_str(), p.loc_type, p.loc_form);
@@ -502,6 +564,20 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             } else {
                 my_stay++;
             }
+            // A post the package names through a link instead of its location (AmbushPatrolLinkedRef...'s start, the linked reference
+            // DefaultMasterPackage's tree walks to): the tree says at run time whether he goes there. Fort Snowhawk's garrison stands in rows
+            // before the gate and is sent to its walls and rooms by nothing else.
+            if (!orbits && ((e.flags & OSK_SCHED_F_STAY) || p.loc_type == OSK_PLOC_NEAR_EDITOR || p.loc_type == OSK_PLOC_NEAR_LINKED_REF))
+                for (u32 kw : p.links) {
+                    const u32 to = linked(kw);
+                    if (!to || is_actor_ref(to)) continue;
+                    const RefPos at = ref_pos(to);
+                    if (!at.ok || !elsewhere(at)) continue;
+                    e.flags |= OSK_SCHED_F_TREE;
+                    any_loc = moves = true;
+                    my_cells.push_back(at.world ? 0 : at.cell);
+                    break;
+                }
             my_packs.push_back(pf);
             const u32 *w = (const u32 *)&e;
             flat.insert(flat.end(), w, w + 8);

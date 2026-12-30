@@ -226,6 +226,7 @@ int osk_script_call_latent(OskScriptCall *call, u32 kind, u32 a, u32 b, f32 seco
 u32 osk_script_latent_resume(OskScriptVM *vm, u32 kind, u32 a, u32 b, OskScriptValue ret);
 /* How many threads wait in osk_script_call_latent (of `kind`; 0 = any): cheap, for callers that can skip work. */
 u32 osk_script_latent_count(const OskScriptVM *vm, u32 kind);
+int osk_script_latent_on(const OskScriptVM *vm, u32 kind, u32 a); /* one of them waits for (kind, a, anything) */
 /* RAM pressure: releases classes nobody uses, least recently used first, until at most `target_bytes` of payloads are
  * loaded (needs release_class). Returns the bytes released. Not from inside a native. */
 size_t osk_script_trim_classes(OskScriptVM *vm, size_t target_bytes);

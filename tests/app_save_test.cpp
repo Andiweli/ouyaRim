@@ -107,6 +107,21 @@ int main() {
         u32 ver = 0;
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, &ver) != nullptr && ver == 3);
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_WSTA, &csz, &ver) != nullptr && csz == 32); // nothing moved: the header alone
+        // its picture, if there is one, is the first thing in the file
+        std::vector<u16> pic((size_t)OSK_SAVE_PICTURE_W * OSK_SAVE_PICTURE_H);
+        for (size_t i = 0; i < pic.size(); i++) pic[i] = (u16)(i * 31u);
+        OskSaveMeta mp = m;
+        mp.picture = pic.data(), mp.picture_w = OSK_SAVE_PICTURE_W, mp.picture_h = OSK_SAVE_PICTURE_H;
+        const u32 np = osk_app_save_state(b.data(), (u32)b.size(), &mp, nullptr, nullptr), psz = OSK_SAVE_PICTURE_W * OSK_SAVE_PICTURE_H * 2u;
+        OskSaveImage ip;
+        OskSaveThumbHeader th;
+        const void *px = nullptr;
+        u32 got = 0;
+        CHECK_EQ(osk_save_parse(b.data(), np, &ip), OSK_OK);
+        CHECK(np > na + psz && np < na + psz + 64u);
+        CHECK(osk_save_read_thumb(&ip, &th, &px, &got) == 1 && got == psz && th.width == OSK_SAVE_PICTURE_W && !memcmp(px, pic.data(), psz));
+        CHECK((const u8 *)px - b.data() < 1024);
+        CHECK(osk_save_read_thumb(&ia, &th, &px, &got) == 0);
         u32 isz = 0, wsz = 0, lsz = 0;
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_INVENTORY, &isz, nullptr) != nullptr);
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_WORLD_ITEMS, &wsz, nullptr) != nullptr);

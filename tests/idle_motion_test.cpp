@@ -45,7 +45,7 @@ static void wheels_turn() {
         osk_idle_world(m, w, (u8)(i + 1u), 0.0);
         apply(m, rim, a);
         for (int k = 0; k < 3; k++) CHECK_NEAR(a[k], b[k], 1e-2f); // starts as stored
-        osk_idle_world(m, w, (u8)(i + 1u), (double)r.period * 1000.5);
+        osk_idle_world(m, w, (u8)(i + 1u), (double)(r.period + r.stuck) * 1000. + (double)r.period * .5);
         apply(m, r.pivot, a);
         for (int k = 0; k < 3; k++) CHECK_NEAR(a[k], hub[k], 1e-2f); // the hub stays
         apply(m, rim, a);
@@ -53,6 +53,36 @@ static void wheels_turn() {
         for (int k = 0; k < 3; k++) moved += (a[k] - b[k]) * (a[k] - b[k]), radius += (a[k] - hub[k]) * (a[k] - hub[k]);
         CHECK(moved > 100.f); // half a turn later the rim is elsewhere,
         CHECK_NEAR(sqrtf(radius), 10.f, 1e-2f); // as far from the hub
+    }
+}
+
+// #200: "static dragons": hawks fly their round, inside the sphere they are culled by, as far in a second as they do in the original
+static void hawks_fly() {
+    const f32 w[12] = {.5f, 0, 0, 1000, 0, .5f, 0, -2000, 0, 0, .5f, 30}; // half as large
+    for (u32 i = 0; i < OSK_IDLE_HAWKS; i++) {
+        const OskIdleHawk &h = osk_idle_hawks[i];
+        OskSubmesh s;
+        std::memset(&s, 0, sizeof s);
+        CHECK(osk_idle_class(osk_path_key(h.model), &s) == 0); // the nest
+        s.flags = OSK_SUBMESH_ANIMATED;
+        CHECK(osk_idle_class(osk_path_key(h.model), &s) == h.idle);
+        CHECK(osk_idle_hawk(osk_path_key(h.model)) == &h);
+        f32 body[3], all[4], was[3] = {0, 0, 0}; // the body's own origin, in the model as it is stored
+        for (int a = 0; a < 3; a++) body[a] = -(h.rest[a] * h.rest[3] + h.rest[4 + a] * h.rest[7] + h.rest[8 + a] * h.rest[11]);
+        osk_idle_hawk_sphere(&h, w, .5f, all);
+        f32 way = 0, fastest = 0;
+        const int secs = h.idle == OSK_IDLE_HAWK ? 62 : 150;
+        for (int k = 0; k < secs * 10; k++) {
+            f32 m[12], at[3], d = 0, o = 0, det;
+            osk_idle_world(m, w, h.idle, k * .1);
+            apply(m, body, at);
+            for (int a = 0; a < 3; a++) d += (at[a] - was[a]) * (at[a] - was[a]), o += (at[a] - all[a]) * (at[a] - all[a]), was[a] = at[a];
+            CHECK(sqrtf(o) < all[3]);
+            det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+            CHECK_NEAR(det, .125f, 1e-3f); // neither bent nor stretched
+            if (k) way += sqrtf(d), fastest = fmaxf(fastest, sqrtf(d));
+        }
+        CHECK(way > 9000.f && fastest < 60.f); // no jumps
     }
 }
 
@@ -77,7 +107,7 @@ static void cloth_sways() {
 }
 
 int main() {
-    classes(), wheels_turn(), cloth_sways();
+    classes(), wheels_turn(), hawks_fly(), cloth_sways();
     std::printf(g_fail ? "test_idle_motion: FAILED\n" : "test_idle_motion: ok\n");
     return g_fail;
 }

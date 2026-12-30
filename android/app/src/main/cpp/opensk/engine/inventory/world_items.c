@@ -152,6 +152,9 @@ u32 osk_witems_revision(void) { return W.revision; }
 static u8 (*s_use_fn)(u32 base);
 void osk_witems_set_use_fn(u8 (*fn)(u32 base)) { s_use_fn = fn; }
 
+static int (*s_box_fn)(u32 cell_id, u32 ref_index, u32 ref, f32 mn[3], f32 mx[3], f32 world[12]);
+void osk_witems_set_box_fn(int (*fn)(u32, u32, u32, f32 *, f32 *, f32 *)) { s_box_fn = fn; }
+
 int osk_witems_ref_candidate(const OskCellRef *r) {
     if (r->flags & OSK_REFF_MARKER) return 0;
     if (osk_items_kind(r->base_form_id) != OSK_ITEM_NONE) return OSK_WORLD_CAND_ITEM;
@@ -253,12 +256,72 @@ static int big_target(u32 type, u8 kind) {
  * ray passes its centre. Long things (a bow's sphere) count near their middle only. */
 static int crosshair_on(f32 off, f32 radius) { return off <= (radius < 8.f ? 8.f : radius > 16.f ? 16.f : radius); }
 
+/* What the ray goes into (its box, a little larger: a fork is thin). */
+#define PICK_BOX 2.f
+#define PICK_BOXES 24u
+typedef struct PickBox { OskWorldItemTarget t; f32 at, volume, mn[3], mx[3], inv[9], pos[3], mid[3], sphere[4]; int big; } PickBox;
+static void into_box(const PickBox *b, const f32 p[3], f32 out[3]) { /* world -> object */
+    const f32 d[3] = {p[0] - b->pos[0], p[1] - b->pos[1], p[2] - b->pos[2]};
+    for (int k = 0; k < 3; k++) out[k] = b->inv[3 * k] * d[0] + b->inv[3 * k + 1] * d[1] + b->inv[3 * k + 2] * d[2];
+}
+static int pick_box(const IndexEnt *e, const f32 eye[3], const f32 dir[3], PickBox *b) {
+    f32 m[12];
+    if (!s_box_fn || !s_box_fn(e->cell_id, e->ref_index, e->ref, b->mn, b->mx, m)) return 0;
+    const f32 s2 = m[0] * m[0] + m[4] * m[4] + m[8] * m[8]; /* a turn and one scale */
+    if (!(s2 > 1e-6f)) return 0;
+    const f32 grow = PICK_BOX / sqrtf(s2), far_eye[3] = {eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]};
+    b->volume = s2 * sqrtf(s2);
+    for (int k = 0; k < 3; k++) {
+        b->pos[k] = m[4 * k + 3];
+        for (int j = 0; j < 3; j++) b->inv[3 * k + j] = m[4 * j + k] / s2;
+        b->volume *= b->mx[k] - b->mn[k] + 2.f * grow;
+    }
+    f32 o[3], q[3], t0 = 0.f, t1 = 1e9f;
+    into_box(b, eye, o), into_box(b, far_eye, q);
+    for (int k = 0; k < 3; k++) {
+        const f32 d = q[k] - o[k], lo = b->mn[k] - grow, hi = b->mx[k] + grow;
+        b->mid[k] = m[4 * k] * 0.5f * (b->mn[0] + b->mx[0]) + m[4 * k + 1] * 0.5f * (b->mn[1] + b->mx[1]) + m[4 * k + 2] * 0.5f * (b->mn[2] + b->mx[2]) + b->pos[k];
+        if (fabsf(d) < 1e-7f) {
+            if (o[k] < lo || o[k] > hi) return 0;
+            continue;
+        }
+        const f32 a = (lo - o[k]) / d, z = (hi - o[k]) / d;
+        t0 = fmaxf(t0, fminf(a, z)), t1 = fminf(t1, fmaxf(a, z));
+        if (t0 > t1) return 0;
+    }
+    b->at = t0;
+    return 1;
+}
+static int lies_in(const PickBox *what, const PickBox *in) { /* or on it */
+    f32 p[3];
+    into_box(in, what->mid, p);
+    for (int k = 0; k < 3; k++)
+        if (p[k] < in->mn[k] - 4.f || p[k] > in->mx[k] + 4.f) return 0;
+    return what->volume < in->volume;
+}
+/* The first box on the ray, or what lies in that: the cup on a tray, the apple in a basket. */
+static const PickBox *first_box(const PickBox *b, u32 n) {
+    const PickBox *r = NULL;
+    for (u32 i = 0; i < n; i++)
+        if (!r || b[i].at < r->at) r = &b[i];
+    for (u32 pass = 0; r && pass < 4; pass++) {
+        const PickBox *in = NULL;
+        for (u32 i = 0; i < n; i++)
+            if (&b[i] != r && lies_in(&b[i], r) && (!in || b[i].at < in->at)) in = &b[i];
+        if (!in) break;
+        r = in;
+    }
+    return r;
+}
+
 int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out) {
     u64 t0 = osk_time_us();
     memset(out, 0, sizeof *out);
     f32 best = 1e30f, best_on = 1e30f;
     OskWorldItemTarget on; /* the best small thing right under the crosshair */
     f32 in[4] = {0};       /* the sphere of the furniture in *out */
+    PickBox box[PICK_BOXES];
+    u32 boxes = 0;
     memset(&on, 0, sizeof on);
     W.st.picks++;
     for (u32 i = 0; i < W.nidx; i++) {
@@ -279,7 +342,8 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         if (osk_world_cell(e->cell_id) && !osk_world_ref_enabled(e->cell_id, e->ref_index)) continue; /* script-disabled / enable parent */
         f32 score = t + miss * 24.f; /* prefer what the crosshair is on */
         const int big = big_target(e->type, e->kind), hot = !big && score < best_on && crosshair_on(miss * r, e->sphere[3]);
-        if (score >= best && !hot) continue;
+        const int boxed = boxes < PICK_BOXES && pick_box(e, eye, dir, &box[boxes]) && box[boxes].at <= reach && occluder >= box[boxes].at - 10.f;
+        if (score >= best && !hot && !boxed) continue;
         if (e->type == OSK_WTARGET_ITEM && !osk_item_shown(e->base)) continue;
         OskWorldItemTarget c;
         memset(&c, 0, sizeof c);
@@ -291,6 +355,7 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         c.dist = t;
         c.cell = osk_world_cell(e->cell_id) ? osk_world_cell(e->cell_id)->form_id : 0;
         memcpy(c.pos, e->sphere, sizeof c.pos);
+        if (boxed) box[boxes].t = c, box[boxes].big = big, memcpy(box[boxes].sphere, e->sphere, sizeof in), boxes++;
         if (hot) best_on = score, on = c;
         if (score < best) {
             best = score, *out = c;
@@ -315,8 +380,20 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         n.count = d->count;
         n.dist = t;
         memcpy(n.pos, d->pos, sizeof n.pos);
+        if (hot && boxes < PICK_BOXES) {
+            static const f32 as_is[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+            PickBox *b = &box[boxes++];
+            b->t = n, b->big = 0, b->at = fmaxf(0.f, t - 8.f), b->volume = 16.f * 16.f * 16.f;
+            memcpy(b->inv, as_is, sizeof as_is), memcpy(b->pos, c, 12), memcpy(b->mid, c, 12);
+            for (int k = 0; k < 3; k++) b->mn[k] = -8.f, b->mx[k] = 8.f;
+        }
         if (hot) best_on = score, on = n;
         if (score < best) best = score, *out = n;
+    }
+    const PickBox *first = first_box(box, boxes);
+    if (first) {
+        *out = first->t;
+        if (first->big) memcpy(in, first->sphere, sizeof in);
     }
     /* issue #16: an open cupboard's middle is nearer, or nearer the crosshair, than the potion on its shelf. Behind the
      * furniture is another matter: what is out of it there keeps the score's order. */
@@ -324,6 +401,9 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         const f32 d[3] = {on.pos[0] - in[0], on.pos[1] - in[1], on.pos[2] - in[2]};
         if (on.dist <= out->dist || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= in[3] * in[3]) *out = on;
     }
+    out->met = -1.f;
+    for (u32 i = 0; i < boxes; i++)
+        if (box[i].t.type == out->type && box[i].t.ref == out->ref) out->met = box[i].at;
     W.st.last_pick_us = (u32)(osk_time_us() - t0);
     return out->type != OSK_WTARGET_NONE;
 }

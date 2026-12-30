@@ -329,6 +329,7 @@ anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/anima
 anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupr.hkx
 anim meshes/actors/atronachflame/character assets/skeleton.hkx meshes/actors/atronachflame/animations/summon.hkx
 anim meshes/actors/atronachfrost/character assets/skeleton.hkx meshes/actors/atronachfrost/animations/summon.hkx
+skeleton meshes/actors/atronachstorm/character assets/skeleton.hkx
 anim meshes/actors/atronachstorm/character assets/skeleton.hkx meshes/actors/atronachstorm/animations/summon.hkx
 anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/aggrowarning1.hkx
 anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/aggrowarning2.hkx
@@ -345,3 +346,25 @@ anim meshes/actors/spriggan/character assets/skeleton.hkx meshes/actors/spriggan
 anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/specialidle_h2h_flail.hkx
 anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/specialidle_h2h_intimidate.hkx
 anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/specialidle_h2h_roar.hkx
+# what animals do at the idle markers put down for them (actor.c kBeastSpots): lying, grazing, squatting
+anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/laydown.hkx
+anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/layloop.hkx
+anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/layexit.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/_sabrecat_idle_getdown.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/_sabrecat_idle_laydown.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/_sabrecat_idle_getup.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/_sabrecat_idle_sleep.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/_sabrecat_idle_laydownlookleft.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/_sabrecat_idle_laydownlookright.hkx
+skeleton meshes/actors/canine/character assets dog/skeleton.hkx
+anim meshes/actors/canine/character assets dog/skeleton.hkx meshes/actors/canine/animations/dog_spice_lay_start.hkx
+anim meshes/actors/canine/character assets dog/skeleton.hkx meshes/actors/canine/animations/dog_spice_lay_idle.hkx
+anim meshes/actors/canine/character assets dog/skeleton.hkx meshes/actors/canine/animations/dog_spice_lay_stop.hkx
+anim meshes/actors/canine/character assets dog/skeleton.hkx meshes/actors/canine/animations/dog_spice_lay_tail1.hkx
+anim meshes/actors/canine/character assets dog/skeleton.hkx meshes/actors/canine/animations/dog_spice_lay_tail2.hkx
+anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/idle_enterfeed.hkx
+anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/idle_feed.hkx
+anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/idle_exitfeed.hkx
+anim meshes/actors/falmer/character assets/skeleton.hkx meshes/actors/falmer/animations/idlesquatintro.hkx
+anim meshes/actors/falmer/character assets/skeleton.hkx meshes/actors/falmer/animations/idlesquatloop.hkx
+anim meshes/actors/falmer/character assets/skeleton.hkx meshes/actors/falmer/animations/idlesquatoutro.hkx

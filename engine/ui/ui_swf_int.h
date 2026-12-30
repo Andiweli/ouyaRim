@@ -20,6 +20,7 @@ typedef struct SwfMenu {
     void (*tick)(f32 dt);        /* optional */
     void (*close)(void);         /* optional */
     void (*draw)(void);          /* optional: what is behind the movie */
+    void (*over)(void);          /* optional: what is before it */
 } SwfMenu;
 
 typedef struct SwfUi {
@@ -80,6 +81,9 @@ int ui_swf_numbers(SwfVal array, double *out, int cap);
 /* ui_swf_journal.c: save lists (the title screen has one too) */
 u32 ui_swf_save_list(SwfVal list, int *slots);
 void ui_swf_save_info(SwfVal entry, int slot);
+void ui_swf_save_picture(int slot); /* its picture goes into the frame beside the list; none: the frame stays empty */
+int ui_swf_save_shown(void);        /* the image of that, 0 = none */
+void ui_swf_save_picture_away(void); /* the menu closes */
 /* ui_swf_map.c */
 const f32 *ui_map_quest_at(const OskQuestTarget *t, u32 *door); /* on the world map, NULL = it is not */
 void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
@@ -89,6 +93,7 @@ void ui_inv_activate_stack_hand(u32 idx, int hand); /* hand 0 right, 1 left */
 void ui_inv_drop_stack(u32 idx, s32 count);
 OskInventory *ui_inv_container(const char **name); /* the open container */
 int ui_inv_container_owned(void);             /* 1 = taking from open container is stealing */
+u32 ui_inv_container_ref(void);               /* the container (a person pickpocketed or given to) that is open */
 const OskUiBarter *ui_inv_barter(void);
 s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price); /* pays too; price for all of it */
 s32 ui_inv_move(int take, u32 idx, s32 count); /* take from / put into it; count 0 = the whole stack */
@@ -109,5 +114,6 @@ f32 ui_alchemy_power(f32 skill, f32 perks, f32 fortify_pct);  /* what an ingredi
 f32 ui_enchant_strength(f32 skill, f32 fortify_pct, f32 perks);
 f32 ui_enchant_strike_cost(f32 cost_sum, f32 skill);          /* charge one hit takes; cost_sum of all its effects */
 f32 ui_enchant_max_charge(u32 soul);                          /* 1 petty .. 5 grand */
+extern const char *const ui_soul_name[6];                     /* the same, 0 none */
 
 #endif

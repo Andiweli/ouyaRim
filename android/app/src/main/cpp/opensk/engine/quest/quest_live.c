@@ -101,7 +101,7 @@ void osk_quest_actor_motion(OskQuestSys *qs, u32 actor, u32 motion) {
     QLive *l = osk_q_live_set(qs, actor, OSK_QLIVE_MOTION, OSK_Q_LIVE_STAYS);
     if (l) l->b = motion;
 }
-/* One blow: until the fight is over (osk_q_combat_over) the victim remembers the last, and how many came from friends. */
+/* One blow: until the fight is over (osk_q_combat_over) the victim remembers the last. */
 void osk_q_live_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 flags) {
     if (!victim || !aggressor || victim == aggressor) return;
     QLive *l = osk_q_live_set(qs, victim, OSK_QLIVE_HIT, OSK_Q_LIVE_STAYS);
@@ -109,9 +109,6 @@ void osk_q_live_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 
     l->a = aggressor;
     l->b = flags;
     l->src = source;
-    const u32 *mate = osk_q_kv(qs, KV_TEAMMATE, aggressor == OSK_PLAYER_REF ? victim : aggressor, 0, 0);
-    const int friendly = (mate && *mate && (aggressor == OSK_PLAYER_REF || victim == OSK_PLAYER_REF)) || osk_q_actor_relation(qs, victim, aggressor) >= 2;
-    if (friendly && (l = osk_q_live_set(qs, victim, OSK_QLIVE_FRIEND_HIT, OSK_Q_LIVE_STAYS)) != NULL) l->v += 1.f;
 }
 /* [ASSUMED] as long as the shouting lasts: the game runs its "alarm" package for it */
 #define ALARM_S 10.f
@@ -146,7 +143,6 @@ void osk_q_live_reported(OskQuestSys *qs, u32 victim, u32 trespasser) { /* no mo
 }
 void osk_q_live_combat_over(OskQuestSys *qs, u32 actor) {
     osk_q_live_clear(qs, actor, OSK_QLIVE_HIT);
-    osk_q_live_clear(qs, actor, OSK_QLIVE_FRIEND_HIT);
 }
 
 void osk_q_live_arrest_over(OskQuestSys *qs, u32 who) { /* the guard's, or the prisoner's */

@@ -155,6 +155,9 @@ typedef struct OskSweepHit {
 /* Continuous sweep (conservative advancement): cannot tunnel at any speed. Stops `skin` short. */
 int osk_collision_sweep_capsule(const OskCollisionWorld *w, const OskCapsule *cap, const f32 feet[3],
                                 const f32 motion[3], f32 skin, OskSweepHit *hit);
+/* How much larger than made the largest thing in the box is placed (1 when nothing there is), of `owner`'s shape
+ * `shape` alone when given. */
+f32 osk_collision_scale_in(const OskCollisionWorld *w, const f32 mn[3], const f32 mx[3], const OskColShape *shape, u32 owner);
 /* Downward sweep from `feet`. */
 int osk_collision_ground_probe(const OskCollisionWorld *w, const OskCapsule *cap, const f32 feet[3],
                                f32 max_dist, f32 skin, OskSweepHit *hit);
@@ -211,6 +214,7 @@ typedef struct OskBody {
     f32 max_move;                  /* how far it may be moved by one call */
     f32 side;                      /* walking: how much of a push becomes a step to the side (0 = none) */
     u32 group;                     /* bodies of one group (not 0) never push each other: a rider and his horse */
+    u8 unseen;                     /* not 0 (1 + any number that stays his): two such are looked at in one call of four */
     f32 moved;                     /* out: how far it was moved */
     u8 contact;                    /* out: touches another body (within OSK_BODY_TOUCH) */
 } OskBody;

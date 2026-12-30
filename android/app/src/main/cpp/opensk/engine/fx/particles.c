@@ -93,6 +93,7 @@ typedef struct Slot {
     f32 est_px, band_px; /* band_px: a strip's ribbons, only for the log */
     u16 glow;          /* 1 + the curve of its placement's external emittance (osk/emittance.h), 0 = none */
     u8 visible, additive;
+    u8 fire; /* additive or a flame of the game's (is_flame): never thinned out like smoke */
     u8 stopped;        /* issue #4: no more births (a stopped gameplay effect) */
     f32 last;          /* ... but for so much of this frame its time still ran (one of 0.1 s may be over in a single slow one) */
     u8 fx;             /* issue #4: a gameplay effect's emitter: its own fill share (FX_BUDGET), never thinned */
@@ -113,7 +114,7 @@ typedef struct MatMesh {
     OskResMesh res;
     u32 last_frame;
     u8 want; /* T-RTIDLE: make it in osk_particles_idle */
-    f32 cost, scale;  /* fill budget: smoothed estimated pixels; current quad scale (additive) or drawn share of the
+    f32 cost, scale;  /* fill budget: smoothed estimated pixels; current quad scale (fires) or drawn share of the
                        * particles (blended); 0 = left out */
     u32 budget_frame; /* P.frame of both; not last frame = start over */
     f32 fx_keep;      /* gameplay effects' additive sprites that fill too much: this part of them, brighter ... */
@@ -705,6 +706,27 @@ static void own_reset(Slot *s) {
         s->own[OSK_PSYS_DRIVE_FORCE + n] = P.force[i].strength;
 }
 
+/* Torches', campfires' and braziers' flames are partly blended like smoke; the fire palette they take their colours from
+ * tells them apart (gradsteamthick_grayfire is a smoke's). Lit by the weather: never a flame. */
+static int is_flame(const OskMaterial *m) {
+    static const char *const name[] = {
+        "gradflame01", "gradflamethin01", "gradflameench", "gradflamesovn", "gradblueflame01", "gradpurpleflame01", "gradfireexplosion",
+        "gradfireatronach", "gradfirecloak01", "gradfirecloak02", "gradfiredrauger", "gradfirestream02", "gradfirestream03",
+        "gradfirestream04", "gradbluefirestream04", "graddwarvenfiregreenblue", "gradportalfire",
+    };
+    static u64 key[sizeof name / sizeof *name];
+    if (!key[0])
+        for (u32 i = sizeof name / sizeof *name; i-- > 0;) {
+            char path[96];
+            snprintf(path, sizeof path, "textures/effects/gradients/%s.dds", name[i]);
+            key[i] = osk_path_key(path);
+        }
+    if (!(m->flags & OSK_MAT_ALPHA_BLEND) || !(m->flags & OSK_MAT_PALETTE_COLOR) || (m->flags & OSK_MAT_EFFECT_LIT)) return 0;
+    for (u32 i = 0; i < sizeof name / sizeof *name; i++)
+        if (key[i] == m->env_mask_key) return 1;
+    return 0;
+}
+
 static void activate(u32 ci, u32 rng_seed) {
     Cand *k = &P.cand[ci];
     const OskPsysSet *set = &P.sets[k->set];
@@ -785,6 +807,7 @@ static void activate(u32 ci, u32 rng_seed) {
         s->dist = k->dist_c;
         const OskMaterial *m = &P.mats[e->material];
         s->additive = (m->flags & OSK_MAT_ALPHA_BLEND) && m->blend_dst == 0;
+        s->fire = s->additive || is_flame(m);
         memcpy(s->center, k->center, sizeof s->center);
         s->bound = k->radius;
         k->slots++;
@@ -1291,7 +1314,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 births = s->stopped ? s->last : dt;
     s->last = 0.f;
     if (births > 0.f && (s->rate >= 0.f || emitting(e, tc))) {
-        s->accum += (s->rate >= 0.f ? s->rate : birth_rate(e, tc)) * s->rate_scale * s->lod_emit * (s->additive ? 1.f : P.cfg.birth_scale) * births; /* flames keep their rate: few particles, a lower one flickers */
+        s->accum += (s->rate >= 0.f ? s->rate : birth_rate(e, tc)) * s->rate_scale * s->lod_emit * (s->fire ? 1.f : P.cfg.birth_scale) * births; /* flames keep their rate: few particles, a lower one flickers */
         u32 nb = (u32)s->accum;
         s->accum -= (f32)nb;
         if (nb > s->allow) nb = s->allow;
@@ -1315,7 +1338,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 turb = e->turbulence * s->scale * (P.exact && dt > 1e-4f ? sqrtf((1.f / 60.f) / dt) : 1.f);
     /* a fire the player stands at is not cut down; a gameplay effect in the first-person hand (40 units from the eye) gets
      * a generous cap so billowing spell streams (Flames, Frostbite) stay rich without filling the whole screen */
-    const f32 cap_px = s->additive && !s->fx ? 2.f * P.cfg.max_px : (s->fx ? 2.5f * P.cfg.max_px : P.cfg.max_px);
+    const f32 cap_px = s->fire && !s->fx ? 2.f * P.cfg.max_px : (s->fx ? 2.5f * P.cfg.max_px : P.cfg.max_px);
     const int grand = s->fx && !s->additive; /* a fireball's flames, 150 units across, may fill the screen */
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
     const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
@@ -1324,7 +1347,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const MatMesh *mm = &P.mm[e->material];
     const int by_palette = (P.mats[e->material].flags & OSK_MAT_PALETTE_COLOR) != 0;
     const f32 fewer = s->fx && s->additive && !s->trail && mm->fx_frame && mm->fx_frame + 1 == P.frame ? mm->fx_keep : 1.f;
-    const f32 keep = s->veil ? P.veil_keep : fewer < 1.f ? fewer : s->additive || s->fx || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
+    const f32 keep = s->veil ? P.veil_keep : fewer < 1.f ? fewer : s->fire || s->fx || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
     int step = 0;
     if (s->trail) {
         s->trail_t += dt;
@@ -1535,7 +1558,7 @@ static OskGpuMesh material_mesh(u32 mi) {
     return osk_res_mesh_gpu(m->res);
 }
 
-#define ADDITIVE_BUDGET 2.4f /* additive materials' fill budget, x the configured one (caps Alduin firestorm overdraw) */
+#define FIRE_BUDGET 2.4f /* fires' (additive materials' and flames') fill budget, x the configured one (caps Alduin firestorm overdraw) */
 
 typedef struct Batch {
     u32 material, band;
@@ -1543,7 +1566,7 @@ typedef struct Batch {
     u32 ninst;
     f32 dist_min, dist_sum, est_px;
     f32 share; /* fx, when they fill too much: how much of est_px it may (fx_shares) */
-    u8 additive, fx, veil;
+    u8 additive, fire, fx, veil;
     u16 glow; /* Slot.glow */
     u8 whole; /* ribbons: pieces that join, so never made smaller */
 } Batch;
@@ -1586,11 +1609,11 @@ static int slot_key_cmp(const void *a, const void *b) {
 typedef struct MatCost {
     u32 material, first, count; /* batches */
     f32 est;
-    u8 additive;
+    u8 fire;
 } MatCost;
 static int mat_cost_cmp(const void *a, const void *b) { /* fire and embers first, then the cheapest */
     const MatCost *x = (const MatCost *)a, *y = (const MatCost *)b;
-    if (x->additive != y->additive) return x->additive ? -1 : 1;
+    if (x->fire != y->fire) return x->fire ? -1 : 1;
     f32 cx = P.mm[x->material].cost, cy = P.mm[y->material].cost;
     return cx < cy ? -1 : (cx > cy ? 1 : 0);
 }
@@ -2093,7 +2116,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         b->first = i;
         b->count = j - i;
         b->dist_min = 1e30f;
-        b->additive = s0->additive;
+        b->additive = s0->additive, b->fire = s0->fire;
         b->fx = s0->fx, b->veil = s0->veil;
         b->glow = s0->glow;
         for (u32 k = i; k < j; k++) {
@@ -2107,7 +2130,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         i = j;
     }
     const f32 budget = P.cfg.fill_budget_px;
-    f32 fit[2] = {1.f, 1.f}; /* blended, additive */
+    f32 fit[2] = {1.f, 1.f}; /* smoke and the like, fire */
     u32 nb0 = nb; /* the ambient batches; gameplay effects' after them (slot_key_cmp) */
     f32 fx_px = 0.f, veil_px = 0.f;
     int fx_fit = 0; /* too much: each batch has its share */
@@ -2134,7 +2157,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
             memset(c, 0, sizeof *c);
             c->material = bt[i].material;
             c->first = i;
-            c->additive = bt[i].additive;
+            c->fire = bt[i].fire;
             for (; i < nb0 && bt[i].material == c->material; i++) c->est += bt[i].est_px;
             c->count = i - c->first;
             MatMesh *m = &P.mm[c->material];
@@ -2146,9 +2169,9 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         f32 want[2] = {0.f, 0.f}, drawn[2] = {0.f, 0.f};
         for (u32 i = 0; i < nm; i++) {
             MatMesh *m = &P.mm[mc[i].material];
-            /* additive materials (fires) have their own, larger share and never go */
-            const int add = mc[i].additive != 0;
-            f32 room = (add ? ADDITIVE_BUDGET * budget : budget) - want[add], t = 1.f;
+            /* fires have their own, larger share and never go */
+            const int add = mc[i].fire != 0;
+            f32 room = (add ? FIRE_BUDGET * budget : budget) - want[add], t = 1.f;
             /* too much: fires get smaller quads; smoke and mist get fewer, denser particles */
             if (m->cost > room) {
                 if (add) t = room >= 0.2f * m->cost ? sqrtf(room / m->cost) : 0.45f;
@@ -2185,9 +2208,9 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         }
         else if (budget > 0.f) {
             const f32 scale = P.mm[b->material].scale;
-            shrink = fit[b->additive != 0] * (b->additive ? scale : 1.f);
-            if (scale < (b->additive ? 0.05f : 0.01f)) { P.st.dropped_budget++; continue; }
-            b->est_px *= shrink * shrink * (b->additive ? 1.f : scale);
+            shrink = fit[b->fire != 0] * (b->fire ? scale : 1.f);
+            if (scale < (b->fire ? 0.05f : 0.01f)) { P.st.dropped_budget++; continue; }
+            b->est_px *= shrink * shrink * (b->fire ? 1.f : scale);
             if (shrink < 1.f || scale < 1.f) P.st.shrunk++;
         }
         if (!b->ninst) continue; /* first frame of a thinned material */

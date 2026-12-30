@@ -302,7 +302,7 @@ f32 osk_audio_snct_effective_volume(u32 snct_form_id)
 }
 
 /* Final volume, pan and occlusion low-pass of a voice from its settings and the listener. */
-static void voice_mix(OskAudio *a, const OskGameVoice *g, u32 slot, f32 *volume, f32 *pan, f32 *lpf)
+static void voice_mix(OskAudio *a, OskGameVoice *g, u32 slot, f32 *volume, f32 *pan, f32 *lpf)
 {
     f32 v = g->volume * a->master * a->category_volume[g->category] * s_cat_duck[g->category];
     if (g->snct_form_id && a->snct)
@@ -320,10 +320,13 @@ static void voice_mix(OskAudio *a, const OskGameVoice *g, u32 slot, f32 *volume,
         f32 att;
         osk_audio_spatialize(&a->listener, g->pos, &g->atten, &att, pan);
         v *= att;
+        if (att > 0.0f && a->occ_fn && (!g->occ_at || a->updates - g->occ_at >= 8u + (slot & 3u))) {
+            /* A ray through the whole scene for every sound that is heard: some six times a second is enough for each. */
+            g->occ = a->occ_fn(a->occ_user, a->listener.pos, g->pos);
+            g->occ_at = a->updates | !a->updates;
+        }
         if (v > 0.0f) {
-            f32 occ = 0.0f;
-            if (a->occ_fn)
-                occ = a->occ_fn(a->occ_user, a->listener.pos, g->pos);
+            f32 occ = a->occ_fn ? g->occ : 0.0f;
             f32 pocc = osk_audio_eval_portal_occlusion(a->listener.pos, g->pos);
             if (pocc > occ)
                 occ = pocc;
@@ -702,6 +705,7 @@ void osk_audio_set_occlusion_fn(OskAudioOcclusionFn fn, void *user)
     if (!a) return;
     a->occ_fn = fn;
     a->occ_user = user;
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++) a->game[i].occ_at = 0;
 }
 
 void osk_audio_set_portal_occlusion(u32 portal_id, const f32 pos[3], f32 radius, f32 occlusion)
@@ -939,6 +943,7 @@ void osk_audio_update(const OskAudioListener *listener)
     }
     if (listener)
         a->listener = *listener;
+    a->updates++;
     /* Commands that found the queue full. Losing one would leave a sound looping, a room's echo outdoors or a
      * category silent for good, so they are sent again (gain and pitch repeat themselves below). */
     if (a->pause_pending)

@@ -401,14 +401,13 @@ int main(void) {
     pc.weapon_drawn = 1;
     pc.perk_power_bash = 1;
     pc.perk_deadly_bash = 1;
-    pc.perk_disarming_bash = 1;
     step(&pc, &pl, S.btn_block, S.btn_block);
     step(&pc, &pl, S.btn_block | S.btn_attack, S.btn_attack);
     CHECK(pc.action == OSK_BODY_ACT_BASH_INTRO && !pc.bash_event); /* the arm goes back while the button is held */
     for (int i = 0; i < 60 && !pc.bash_event; i++) step(&pc, &pl, S.btn_block | S.btn_attack, 0);
     CHECK(pc.bash_event == 2 && pc.action == OSK_BODY_ACT_BASH_POWER); /* Power Bash: at the blow's HitFrame */
     OskHit bh = osk_pcombat_make_bash_hit(&pc, 1, NULL);
-    CHECK(bh.kind == OSK_HIT_BASH && bh.disarm == 1 && bh.weapon_damage > 17.f && bh.weapon_damage < 19.f); /* 20 x (0.1 + 0.15 x 15%) x 1.5 x 5 */
+    CHECK(bh.kind == OSK_HIT_BASH && bh.weapon_damage > 17.f && bh.weapon_damage < 19.f); /* 20 x (0.1 + 0.15 x 15%) x 1.5 x 5 */
     pc.bash_event = 0;
     idle(&pc, &pl, 0.5f);
     /* forward power attack classification */

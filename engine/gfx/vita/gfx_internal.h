@@ -181,7 +181,7 @@ extern s16 g_gfx_twin_no_spec[GFX_MAX_PROGRAMS], g_gfx_twin_nosh[GFX_MAX_PROGRAM
 extern s16 g_gfx_twin_nosm[GFX_MAX_PROGRAMS], g_gfx_twin_skin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_snow[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nosun[GFX_MAX_PROGRAMS];
-extern s16 g_gfx_twin_pl_omni[3][GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_pl_omni[3][GFX_MAX_PROGRAMS], g_gfx_twin_plx_few[2][GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_water[3][GFX_MAX_PROGRAMS];
 
 static inline int gfx_twin_lookup_q(const s16 *tab, int idx, int lazy, int (*slow)(int)) {
@@ -262,6 +262,11 @@ static inline int gfx_program_plv_q(int idx, int lazy) {
 int gfx_program_plx(int idx); /* a large lit effect's per-pixel twin */
 static inline int gfx_program_plx_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_plx, idx, lazy, gfx_program_plx);
+}
+int gfx_program_plx_one(int idx); /* the twin of that twin for one lamp, for two */
+int gfx_program_plx_two(int idx);
+static inline int gfx_program_plx_few_q(int idx, u32 lamps, int lazy) {
+    return lamps == 1u || lamps == 2u ? gfx_twin_lookup_q(g_gfx_twin_plx_few[lamps - 1u], idx, lazy, lamps == 1u ? gfx_program_plx_one : gfx_program_plx_two) : -1;
 }
 int gfx_program_foliage_nosoft(int idx);
 static inline int gfx_program_foliage_nosoft_q(int idx, int lazy) {
@@ -352,6 +357,7 @@ typedef struct GfxExtraStats {
     u32 ub_reuses;           /* default uniform buffers a draw found written already */
     u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
     u32 prep_us, blk_builds; /* T-V3b: key-build passes of sort_us; per-draw blocks built */
+    u32 step_us[8];          /* OskGfxExtraStats */
     u32 inst_draws, inst_items; /* T-M2: instanced draws, the items they drew */
     u32 terrain_draws, terrain_tex_binds;
     f32 scene_ms;            /* E5: sample frames, BeginScene -> fragment done (-1 elsewhere) */
@@ -384,6 +390,7 @@ typedef struct GfxExtraStats {
     u32 shadow_draws, shadow_tris, shadow_us;
     u32 fp_draws, decal_draws, precip_draws; /* 1st-person isolation switches, dynamic decal draws, rain/snow draws */
     u32 membrane_draws;
+    u32 unseen, clouds, clouds_us, clouds_new_us, clouds_cut;
     u32 shine_draws;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
@@ -465,6 +472,7 @@ typedef struct GfxSubDraw {
     u8 at_two;               /* armour and weapons with holes: program_solid is their normal-mapped program; on a body they draw in two
                                 steps, the holes first (gfx_program_at_depth), then that at the depth left */
     u8 shine;                /* GFX_SHINE_*: mirrors its surroundings (osk_material_shines): layer[2] = its mask, layer[3] = the cube */
+    u8 pal_level;            /* which level of its palette it reads (small_palette) */
     u8 sheer;                /* GFX_SHEER_*: blended by its material's alpha, which can be 0: nothing to draw then (gfx_sub_unseen) */
 } GfxSubDraw;
 enum { GFX_SHEER_GONE = 1 /* always 0 */, GFX_SHEER_ANIM = 2 /* as its tracks say */ };
@@ -506,6 +514,7 @@ typedef struct GfxMeshObj {
     u32 vertex_count;
     struct OskSkinView *skv;  /* asset/skin_view.h: spheres around a body's pieces (malloc), NULL = none */
     struct OskFxTrim *fx;     /* asset/fx_trim.h: haze whose transparent parts are left out (malloc), NULL = none */
+    GfxMem fx_mem;            /* its cloud bank's lists (clear_seen) */
     struct OskMeshRuns *runs; /* asset/mesh_runs.h: large index lists in runs with their boxes (malloc), NULL = none */
     void *cpu_skin_vb;       /* T-NEON: cached MAIN-RAM bind-pose vertex copy for OSK_VF_SKINNED (0 B CDRAM) */
     u32 cpu_skin_vb_bytes;
@@ -527,6 +536,9 @@ const void *gfx_matblock_acquire(const void *block128, u16 *slot);
 void gfx_matblock_release(u16 slot);
 const void *gfx_matblock_cpu(u16 slot, const void *gpu_block); /* cached copy of a shared block (else gpu_block) */
 void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 *pages);
+
+const void *gfx_sub_block(const GfxSubDraw *d, const f32 (**cpu)[4]); /* this frame's material block, and it in cached memory */
+int gfx_texture_alpha(OskGpuTexture h, u8 *a, u32 cap, u32 *w, u32 *hh);
 
 int gfx_resources_init(void);
 void gfx_resources_shutdown(void);
@@ -766,6 +778,7 @@ static inline int gfx_sort_legacy(void) { return g_gfx.sort_legacy; }
 /* submit/text internals */
 void gfx_state_reset(void);
 void gfx_clear_screen(void);
+void gfx_unseen_begin(void);
 void gfx_fade_screen(void);
 int gfx_text_init(void);
 u32 gfx_ui_image_kb(void); /* T-VMEM: GPU memory of the UI images (osk_gfx_ui_image), KB */
@@ -784,6 +797,8 @@ void gfx_post_shutdown(void);
 int gfx_post_wanted(void);
 void gfx_post_copy(void);
 void gfx_post_mix(void);
+int gfx_save_picture_wanted(void);
+void gfx_save_picture_copy(void);
 void gfx_blood_draw(void);
 void gfx_glow_set(const OskFrameView *view, const OskDrawList *list); /* with gfx_shadow_set_inputs, for this frame */
 void gfx_glow_render(void);      /* before the main scene */

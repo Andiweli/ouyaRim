@@ -23,6 +23,7 @@
 #include <osk/records_ai.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -182,6 +183,7 @@ struct Pack {
     u32 form = 0;
     std::string edid;
     u32 pkdt_flags = 0;
+    u8 quiet = 0;  // PKDT @8: what he may not say of himself
     u8 type = 0, speed = 0;
     s8 month = -1, dow = -1, hour = -1, minute = 0;
     u8 date = 0;
@@ -197,7 +199,7 @@ struct Pack {
 struct RefInfo {
     bool ok = false;
     u32 base = 0, world = 0, cell = 0, flags = 0;
-    f32 pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}, scale = 1.f;
+    f32 pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}, scale = 1.f, stay = 0.f;
     std::vector<std::pair<u32, u32>> linked;  // keyword, ref
 };
 
@@ -361,7 +363,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                     continue;
                 }
                 if (phase == 0) {
-                    if (st == tag("PKDT") && s.size >= 8) { p.pkdt_flags = rd32(s.data); p.type = s.data[4]; p.speed = s.data[6]; }
+                    if (st == tag("PKDT") && s.size >= 8) { p.pkdt_flags = rd32(s.data); p.type = s.data[4]; p.speed = s.data[6]; p.quiet = s.size > 8 ? (u8)~s.data[8] : 0; }
                     else if (st == tag("PSDT") && s.size >= 12) {
                         p.month = (s8)s.data[0]; p.dow = (s8)s.data[1]; p.date = s.data[2]; p.hour = (s8)s.data[3];
                         p.minute = (s8)s.data[4]; std::memcpy(&p.duration, s.data + 8, 4);
@@ -543,6 +545,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         row.month = p.month; row.day_of_week = p.dow; row.date = p.date; row.hour = p.hour; row.minute = p.minute;
         row.duration = p.duration;
         row.pkdt_flags = p.pkdt_flags;
+        row.keeps_quiet = p.quiet;
         row.quest = p.quest;
         row.flags = (u8)((p.quest ? OSK_PKAI_F_QUEST : 0) | (treep && treep != &p ? OSK_PKAI_F_TEMPLATE : 0) |
                          (p.vmad_frag ? OSK_PKAI_F_HAS_FRAGMENTS : 0) | (p.type == 19 ? OSK_PKAI_F_IS_TEMPLATE : 0) |
@@ -597,20 +600,36 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                     // other leaves of the template only: they go to the procedure's inputs with a role
                     if (lf.proc == OSK_AIPROC_FORCE_GREET)
                         for (int role = OSK_AIIN_ROLE_WAIT; role <= OSK_AIIN_ROLE_TRIGGER; role++) {
-                            const char *want = role == OSK_AIIN_ROLE_WAIT ? "npc wait location" : "trigger location";
+                            // the templates name them each their way: "NPC Wait Location (...)", "NpcWaitLocation",
+                            // "Trigger Location (...)", "*Trigger Location (...)", "TargetTriggerLocation"
+                            const char *want = role == OSK_AIIN_ROLE_WAIT ? "npcwaitlocation" : "triggerlocation";
                             const OskRecPkaiInput *v = nullptr;
                             for (const auto &nm : treep->names) {
-                                if (strncasecmp(nm.second.c_str(), want, std::strlen(want)) != 0) continue;
+                                std::string n;
+                                for (char ch : nm.second) if (std::isalpha((unsigned char)ch)) n += (char)std::tolower((unsigned char)ch);
+                                if (n.compare(0, 6, "target") == 0) n.erase(0, 6);
+                                if (n.compare(0, std::strlen(want), want) != 0) continue;
                                 for (const Pack *q : chain) {
                                     auto it = q->values.find(nm.first);
                                     if (it == q->values.end()) continue;
-                                    if (it->second.kind == OSK_AIIN_LOCATION) v = &it->second;
+                                    const OskRecPkaiInput &c = it->second;
+                                    // who waits sitting has a chair instead of a place (ForceGreetFromSitting)
+                                    if (c.kind == OSK_AIIN_LOCATION ||
+                                        (role == OSK_AIIN_ROLE_WAIT && c.kind == OSK_AIIN_SINGLE_REF &&
+                                         (c.sub == OSK_AITGT_REF || c.sub == OSK_AITGT_LINKED_REF || c.sub == OSK_AITGT_ALIAS)))
+                                        v = &c;
                                     break;
                                 }
                             }
                             if (!v) continue;
                             OskRecPkaiInput in = *v;
                             in.role = (u8)role;
+                            if (in.kind == OSK_AIIN_SINGLE_REF) {  // as the place around it; the conditions ask for the chair itself
+                                in.kind = OSK_AIIN_LOCATION;
+                                in.sub = in.sub == OSK_AITGT_REF ? OSK_PLOC_NEAR_REF : in.sub == OSK_AITGT_ALIAS ? OSK_PLOC_ALIAS_REF : OSK_PLOC_NEAR_LINKED_REF;
+                                in.b = 0;
+                                in.index = 0xFF;
+                            }
                             if (in.sub == OSK_PLOC_NEAR_REF && in.a) input_refs.insert(in.a);
                             const u32 *w = (const u32 *)&in;
                             inputs.insert(inputs.end(), w, w + 4);
@@ -705,6 +724,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             if (const Subrecord *s = rd.find(tag("DATA")); s && s->size >= 24)
                 for (int i = 0; i < 3; i++) { ri.pos[i] = rdf(s->data + 4 * i); ri.rot[i] = rdf(s->data + 12 + 4 * i); }
             if (const Subrecord *s = rd.find(tag("XSCL")); s && s->size >= 4) ri.scale = rdf(s->data);
+            if (const Subrecord *s = rd.find(tag("XPRD")); s && s->size >= 4) ri.stay = rdf(s->data);
             for (const auto &s : rd.subs())
                 if (s.type == tag("XLKR") && s.size >= 8) ri.linked.emplace_back(ref(r, rd32(s.data)), ref(r, rd32(s.data + 4)));
                 else if (s.type == tag("XLKR") && s.size >= 4) ri.linked.emplace_back(0u, ref(r, rd32(s.data)));
@@ -892,6 +912,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         a.cell = ri.cell;
         std::memcpy(a.pos, ri.pos, sizeof a.pos);
         a.rot_z = ri.rot[2];
+        a.param = ri.stay;
         auto rr = refrec.find(f);
         if (rr != refrec.end() && rr->second->type == tag("ACHR")) a.flags |= OSK_AREF_F_ACTOR;
         if (idlm_time.count(ri.base)) { a.flags |= OSK_AREF_F_IDLE_MARKER; a.param = idlm_time[ri.base]; aref_idle++; }

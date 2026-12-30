@@ -34,9 +34,9 @@ typedef struct SwfImage {
     const u8 *px;
 } SwfImage;
 
-#define SWF_BUTTONS -3 /* OUYA: the sheet with this console's buttons (ouya_buttons.h) */
-#define SWF_SAVE_PICTURE -4 /* ouyaRim: the one beside a save list */
+#define SWF_BUTTONS -4 /* OUYA: the sheet with this console's buttons (ouya_buttons.h) */
 #define SWF_PICTURE -2 /* a picture from outside the movie (MovieClipLoader.loadClip) */
+#define SWF_SAVE_PICTURE -3 /* the one beside a save list */
 #define SWF_LETTERS -16 /* and below: SWF_LETTERS - the GPU's image of a letter (core/letters.h) */
 /* Corners top-left, top-right, bottom-right, bottom-left. img -1 = plain colour. rgba 0xAABBGGRR. */
 typedef struct SwfQuad {

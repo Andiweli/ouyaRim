@@ -366,6 +366,7 @@ void osk_app_item_stored(u32 form, s32 count, u32 container_ref);
 void osk_app_items_autoloot(int on);
 typedef struct OskAppItemInfo {
     u32 target_type, target_ref, target_base; /* OSK_WTARGET_* under the crosshair */
+    u32 use_ref; /* the lever, seat, vein there */
     char prompt[OSK_PROMPT_LEN];
     u32 frame_us, max_frame_us; /* items_frame cost (platform clock) */
     u32 pick_us, last_activate_us;
@@ -381,6 +382,8 @@ void app_phys_set_motion_type(u32 ref_form, s32 mode);
 void osk_app_map_audio(int open, f32 fade_s);
 /* Current in-game days elapsed (for merchant 48h restock, Avoid Death, etc.). */
 f32 osk_app_game_days(void);
+struct OskMerchantInfo;
+int osk_app_merchant(u32 ref, struct OskMerchantInfo *out); /* the shop that opens with him now (inventory.h); 0 = he sells nothing */
 /* ---- animations of props ----
  * A script plays an animation on something placed that is no actor (a lever, a pillar, a gate, a trap): ObjectReference.
  * PlayAnimation, PlayAnimationAndWait, PlayGamebryoAnimation. The app times it and tells the scripts when it is over (real

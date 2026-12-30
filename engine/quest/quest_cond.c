@@ -292,10 +292,10 @@ static int location_has_keyword(const OskQuestSys *qs, u32 loc, u32 kw) {
     for (u32 i = 0; k && i < l->keywords.count; i++) if (k[i] == kw) return 1;
     return 0;
 }
-/* Package data (run on package data / "use package data" parameters): data input `index` (UNAM) of the package the
- * subject runs now; a reference input names its ref, alias (owning quest) or the subject itself. */
+/* Package data (run on package data / "use package data" parameters): data input `index` (UNAM) of the package whose
+ * conditions are asked, else of the one the subject runs now; a reference input names its ref, alias (owning quest) or the subject itself. */
 static const OskRecPkaiInput *pkg_input(const OskQuestSys *qs, u32 actor, u32 index, u32 *quest) {
-    const u32 pkg = actor ? osk_quest_ai_current_package(qs, actor) : 0;
+    const u32 pkg = !actor ? 0 : actor == qs->cond_ref ? qs->cond_pkg : osk_quest_ai_current_package(qs, actor);
     const OskRecPkai *p = pkg && qs->t.pkai ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, pkg) : NULL;
     if (!p) return NULL;
     const OskRecPkaiInput *in = (const OskRecPkaiInput *)osk_rec_list(qs->t.pkai, p->inputs, 4);
@@ -893,7 +893,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case CF_MENU_MODE: RET(qs->vm && osk_script_menu_mode(qs->vm)); /* (which menu, p1, is not told) */
     case CF_GET_ATTACKED: RET(osk_q_live(qs, subj, OSK_QLIVE_HIT) != NULL);
     case CF_GET_LAST_HIT_CRITICAL: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_HIT); RET(l && (l->b & OSK_QHIT_CRITICAL)); }
-    case OSK_CF_GET_FRIEND_HIT: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_FRIEND_HIT); RET(l ? l->v : 0); }
+    case OSK_CF_GET_FRIEND_HIT: { f32 f = 0.f; if (subj) ask(qs, OSK_QASK_FRIEND_HITS, subj, 0, 0, NULL, &f); RET(f); }
     case OSK_CF_IS_ACTOR_A_VICTIM: RET(osk_q_live(qs, subj, OSK_QLIVE_VICTIM) != NULL);
     case CF_GET_CRIME: { /* (Actor, Crime Type 0 steal .. 4 murder): the subject is the victim of that crime by that actor */
         const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_VICTIM);
@@ -1070,7 +1070,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     switch (c->func) {
     case OSK_CF_IS_LINKED_TO: {
         const OskRecRefLoc *l = osk_q_refl(qs, subj);
-        const u32 to = use_alias ? alias_of(qs, quest, p1) : p1, *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
+        const u32 to = use_alias ? alias_of(qs, quest, p1) : (c->flags & OSK_COND_F_USE_PACKDATA) ? pkg_ref(qs, ctx ? ctx->subject : subj, p1) : p1, *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
         *v = 0.f;
         for (u32 i = 0; e && to && i < l->linked.count; i++) if (e[2 * i] == p2 && e[2 * i + 1] == to) *v = 1.f;
         return 1;

@@ -14,6 +14,8 @@
 
 #define MAX_BLOCKS 160
 #define KEEP_FRAMES 300 /* mountains out of view */
+#define SOON (OSK_RES_PRIORITY_MENU * 0.5f) /* what the view may turn to, and the clouds */
+#define SMALL_FRAMES 30 /* after this, also with textures at their smallest size */
 #define LOAD_FRAMES 180 /* shown after this even if something is still loading */
 
 typedef struct Block {
@@ -26,7 +28,7 @@ typedef struct Block {
 } Block;
 
 static struct {
-    u32 world, n, frame, shown, own_land;
+    u32 world, n, frame, shown, own_land, whole;
     Block b[MAX_BLOCKS];
     OskResMesh clouds;
     f32 identity[12];
@@ -37,7 +39,7 @@ static void open_world(u32 world) {
     const u32 n = osk_world_lod_blocks(world, &e);
     P.world = world;
     P.identity[0] = P.identity[5] = P.identity[10] = 1.f;
-    if (osk_assets_find(osk_path_key(OSK_MAP_CLOUDS), NULL)) P.clouds = osk_res_mesh_acquire(osk_path_key(OSK_MAP_CLOUDS), 100.f);
+    if (osk_assets_find(osk_path_key(OSK_MAP_CLOUDS), NULL)) P.clouds = osk_res_mesh_acquire(osk_path_key(OSK_MAP_CLOUDS), SOON);
     for (u32 i = 0; i < n && P.n < MAX_BLOCKS; i++) {
         if (!(e[i].kind == 0 && e[i].level == OSK_MAP_TERRAIN_LEVEL) && !(e[i].kind == 1 && e[i].level == OSK_MAP_OBJECT_LEVEL)) continue;
         Block *b = &P.b[P.n++];
@@ -72,7 +74,7 @@ int osk_world_map_draw(u32 world, OskFrameView *v, OskDrawList *out) {
     }
     OskFrustum fr;
     osk_frustum_from_matrix(&fr, v->view_proj);
-    int ready = P.n > 0;
+    int ready = P.n > 0, some = ready;
     P.frame++;
     v->world_map = P.own_land ? 2 : 1;
     for (u32 i = 0; i < P.n; i++) {
@@ -84,25 +86,31 @@ int osk_world_map_draw(u32 world, OskFrameView *v, OskDrawList *out) {
             for (u32 k = 0; k < 3; k++) mn[k] = bmn[k] + b->world[k * 4 + 3], mx[k] = bmx[k] + b->world[k * 4 + 3];
         const int in = osk_frustum_aabb(&fr, mn, mx) != OSK_CULL_OUT;
         if (in) b->seen = P.frame;
-        if (!b->mesh && (in || b->kind == 0)) b->mesh = osk_res_mesh_acquire(b->key, in ? 200.f : 10.f);
+        if (!b->mesh && (in || b->kind == 0)) b->mesh = osk_res_mesh_acquire(b->key, in ? OSK_RES_PRIORITY_MENU : SOON);
         else if (b->mesh && b->kind == 1 && P.frame - b->seen > KEEP_FRAMES) osk_res_release(b->mesh), b->mesh = 0;
-        if (!in || !b->mesh) continue;
-        osk_res_touch(b->mesh, 200.f);
+        if (!b->mesh) continue;
+        osk_res_touch(b->mesh, in ? OSK_RES_PRIORITY_MENU : SOON);
+        if (!in) continue;
         const f32 dx = (mn[0] + mx[0]) * 0.5f - v->cam_pos[0], dy = (mn[1] + mx[1]) * 0.5f - v->cam_pos[1];
         const int lost = osk_res_state(b->mesh) == OSK_RES_FAILED;
-        if (lost && b->plain_key && !b->plain) b->plain = osk_res_mesh_acquire(b->plain_key, 200.f);
+        if (lost && b->plain_key && !b->plain) b->plain = osk_res_mesh_acquire(b->plain_key, OSK_RES_PRIORITY_MENU);
         if (b->plain && !osk_res_mesh_gpu(b->mesh)) {
-            osk_res_touch(b->plain, 200.f);
+            osk_res_touch(b->plain, OSK_RES_PRIORITY_MENU);
             v->world_map = 1; /* (its textures are the game's: darkened as out there) */
             w_emit_lod(out, b->plain, b->world, sqrtf(dx * dx + dy * dy), v, b->level);
         }
         w_emit_lod(out, b->mesh, b->world, sqrtf(dx * dx + dy * dy), v, b->level);
-        if (!lost && osk_res_draw_state(b->mesh) < OSK_RES_DRAW_FULL) ready = 0;
+        const u32 there = lost ? OSK_RES_DRAW_FULL : osk_res_draw_state(b->mesh);
+        if (there < OSK_RES_DRAW_FULL) ready = 0;
+        if (there < OSK_RES_DRAW_LOW_MIP) some = 0;
     }
     if (P.clouds) {
-        osk_res_touch(P.clouds, 100.f);
+        osk_res_touch(P.clouds, SOON);
         w_emit_lod(out, P.clouds, P.identity, 0.f, v, OSK_MAP_TERRAIN_LEVEL);
     }
-    if (ready || P.frame > LOAD_FRAMES) P.shown = 1;
+    if (ready || (some && P.frame > SMALL_FRAMES) || P.frame > LOAD_FRAMES) P.shown = 1;
+    P.whole = (u32)ready;
     return P.shown;
 }
+
+int osk_world_map_whole(void) { return P.whole != 0; }

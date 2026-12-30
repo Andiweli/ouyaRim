@@ -265,7 +265,7 @@ f32 osk_magic_effect_cost(f32 base_cost, f32 magnitude, f32 duration, int concen
 f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g);
 /* Effective NPC cost at a skill level: base * 0.5 * (1 - pow(skill * 0.005, 0.5)), never negative. */
 f32 osk_magic_npc_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g);
-f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], s32 resist_av, const OskMagicGmst *g);
+f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], int poison, s32 resist_av, int player, const OskMagicGmst *g);
 int osk_magic_resist_index(s32 actor_value); /* AV 40..45 -> OSK_MAGIC_RES_*, else -1 */
 
 /* ---- hooks ---- */

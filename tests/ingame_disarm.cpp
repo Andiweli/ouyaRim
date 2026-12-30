@@ -138,7 +138,8 @@ void ig_disarm(const std::string &data) { // 22
             if (n % 15 == 0 && t < 7.f) ig_note("%.1f s: %.0f away, pelvis %.0f up", (double)t, (double)ig_dist(feet(g_foe), me), (double)(bone(PELVIS).z - f.z));
         }
         if (!all) IG_CHECK(away < 60.f, "he staggers where he stands (%.0f)", (double)away);
-        else IG_CHECK(away > 400.f && up > 80.f && rises && rises < 330, "he flies %.0f off, %.0f high, and stands again after %.1f s", (double)away, (double)up, (double)((f32)rises * IG_DT));
+        else IG_CHECK(away > 400.f && up > 80.f && rises && rises < 360, // (from his front it takes half a second longer than from his back)
+                       "he flies %.0f off, %.0f high, and stands again after %.1f s", (double)away, (double)up, (double)((f32)rises * IG_DT));
         if (all) {
             const IgV3 p0 = ig_player();
             IG_CHECK(app_magic_spell_reaches(g_foe, words, IG_PLAYER, nullptr) > 0, "and he shouts it at the player");

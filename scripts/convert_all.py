@@ -104,6 +104,8 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
 #   questai v10 (ACTV without the editor's markers: the crosshair found an invisible "Trap Linker").
 #   questai v11 (NCUT: the boxes that cut people's ways, the rubble in Windhelm's streets under siege).
+#   questai v12 (PKAI: the places of those who wait sitting before they greet; a guard came along through every door instead).
+#   questai v13 (PKAI: whether he greets the player or talks to himself meanwhile; followers do not greet).
 #   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
 #   doors v11 (what a clip moves that only stands in the way: Vaermina's statue faded and still shut the door behind it).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
@@ -155,8 +157,14 @@ OPTIONAL_STAGES = ["pvs"]
 #   actors v13 (the frost atronach's ice: both layers of its material in one texture, tools/oskc/subspec.h).
 #   effects v21 (snow.osk: ice, moss, sulfur and the lichen of Falmer caves on what lies there; snow_tex.osk: that lichen, and ice walls,
 #   glaciers and windows with both layers of their material).
-STAGE_FORMAT = {"env": 4, "records": 26, "scripts": 3, "doors": 13, "questai": 11, "actors": 13, "player": 11, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 4, "anims": 12, "collision": 5, "effects": 21, "ui": 9, "audio": 5, "voices": 4,
+#   anims v13 (anims_turn.osk: how bears, sabre cats and dogs lie, cows graze and Falmer squat; the storm atronach steps out of its portal).
+#   records v27 (PRKE: the spells of perks: Paralyzing Strike, Bullseye, the bleeding of axes, Falmer poison .. were read as text and did nothing).
+#   records v28 (whether a placed door, chest or lever comes back with its place; the pictures of books; who keeps his post).
+#   doors v14 (the domes of the Oculory, rings and hub of the Tower of Mzark, the fire pillars of Irkngthand and hinge triggers: each
+#   stood still, and the Oculory's armillary had two lights too many) and effects v22 (particles.osk: those pillars' flames go round
+#   with the ring they come out of).
+STAGE_FORMAT = {"env": 4, "records": 28, "scripts": 3, "doors": 14, "questai": 14, "actors": 13, "player": 11, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 4, "anims": 13, "collision": 5, "effects": 22, "ui": 9, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 6}
 
 
@@ -284,7 +292,7 @@ def stage_outs(s, extra_voices=True):
             o += [m + ".oswf", m + ".oswz"]
         return o
     return {
-        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt wardrobe_needed.txt",
+        "records": "records.osk actor_records.osk bookpics.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt wardrobe_needed.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
@@ -553,6 +561,9 @@ class Converter:
         # records.osk + actor_records.osk (+ actors_meshes_needed.txt, actors_static_needed.txt): a full rewrite
         self.run(self.t("osk-records"), "--lang", self.lang, "--data", self.data, "--out", self.o("records.osk"),
                  "--no-keep-existing", "--allow-drop")
+        # the pictures in the books and notes (treasure maps, painted letters)
+        self.run(self.t("osk-hud"), "bookpics", self.data, self.o("bookpics.osk.tmp"))
+        self.publish("bookpics.osk")
 
     def stage_scripts(self):
         self.run(self.t("osk-script"), "convert", "--data", self.data, "--out", self.o("scripts.osk.tmp"))

@@ -559,7 +559,7 @@ static void test_collision_convex_drum() {
     }
 }
 
-// Phantoms: bhkSPCollisionObject -> bhkSimpleShapePhantom (TRIGGER, box translated by (0,0,1) havok) and
+// Phantoms: bhkSPCollisionObject -> bhkSimpleShapePhantom (TRIGGER; its node stands at (0,0,1) havok, and the phantom's own transform says the same once more) and
 // bhkSPCollisionObject -> bhkAabbPhantom (ACTORZONE); plus one solid STATIC box. Phantom triangles never reach the solid
 // soup; they get their own payload with every part flagged kColxPhantom.
 static void test_collision_phantoms() {
@@ -598,7 +598,8 @@ static void test_collision_phantoms() {
     for (s32 co : {solid_co, ph_co, ab_co}) {
         W n;
         s32 b = nb.reserve("NiNode");
-        nb.node(n, "Part" + std::to_string(b), kZero, 1, co, {});
+        const f32 up[3] = {0, 0, co == ph_co ? kHavokScale : 0.f};
+        nb.node(n, "Part" + std::to_string(b), up, 1, co, {});
         nb.set(b, n);
         kids.push_back(b);
     }

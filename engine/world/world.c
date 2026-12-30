@@ -105,6 +105,8 @@ typedef struct CellSlot {
     u32 pvs_gen, pvs_bit;  /* T-PVS: first bit of this cell's refs, valid while pvs_gen == PV.gen (bit NONE = no data) */
     u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
     u16 nstand, *stand;    /* stand-ins whose sphere is a guess (stand_ins) */
+    u16 turn[4];           /* its refs with a part that turns by itself (idle_motion.h): that part's shadow moves */
+    u8 nturn;
     u8 halo_done;          /* 1 = preload_halo found all large meshes & batches GPU-resident; re-verified periodically */
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
     u32 drawn_frame;
@@ -190,7 +192,6 @@ typedef struct WorldState {
     u32 lod_hmask;
     f32 *lod_z;      /* 2 per entry */
     u32 *lod_active_idx; /* active + 1 */
-    u16 *lod_terr_count; /* precomputed count of OSK_CELLF_HAS_TERRAIN cells in each LOD block */
     u8 *derived_mem;
     u32 interior_form;
     u32 interior_slot;
@@ -323,6 +324,9 @@ static struct {
     u32 *lod_hid;          /* same stamp as CellSlot.occ_hid, per LOD index entry */
     u32 lod_cap;
     u32 jobs, skipped, us_max, stall_frames; /* log line */
+    int rest;        /* osk_world_set_occ_rest */
+    u32 sent, delay; /* builds since the job went off; how many the last one took */
+    u64 begun; u32 frame_us;
     u64 us_sum, hid_sum;
 } OA;
 
@@ -637,6 +641,7 @@ static void stand_in_bounds(u32 idx) {
     }
 }
 
+static int idle_motion_on(void);
 static int parse_cell(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskCellHeader *h = (const OskCellHeader *)s->payload;
@@ -796,6 +801,7 @@ static int parse_cell(u32 idx) {
     memset(s->mesh_res, 0, (5u * h->mesh_count + 2u * nbatch) * sizeof(OskResMesh)); /* + ready/wait/max_r */
     memset(s->batch_fallback, 0, nbatch);
     u32 ka = 0, kb = n4a;
+    s->nturn = 0;
     for (u32 i = 0; i < h->ref_count && ka + (kb - n4a) < nren; i++) {
         const OskCellRef *r = &refs[i];
         if (!REF_RENDERABLE(r)) continue;
@@ -807,11 +813,19 @@ static int parse_cell(u32 idx) {
         } else {
             if (ka >= nunb) continue;
             k = ka++;
+            if (s->nturn < OSK_ARRAY_COUNT(s->turn) && idle_motion_on() && osk_idle_rotor(mesh_keys[r->mesh_index]))
+                s->turn[s->nturn++] = (u16)i;
         }
         s->sx[k] = r->sphere[0];
         s->sy[k] = r->sphere[1];
         s->sz[k] = r->sphere[2];
         s->sr[k] = r->sphere[3];
+        const OskIdleHawk *hawk = b == 0xFFFFu ? osk_idle_hawk(mesh_keys[r->mesh_index]) : NULL;
+        if (hawk) { /* seen wherever on its round it is */
+            f32 all[4];
+            osk_idle_hawk_sphere(hawk, r->world, r->scale > 0.f ? r->scale : 1.f, all);
+            s->sx[k] = all[0], s->sy[k] = all[1], s->sz[k] = all[2], s->sr[k] = all[3];
+        }
         s->ref_mesh[k] = r->mesh_index;
         s->ref_src[k] = (u16)i;
         s->ref_batch[k] = b;
@@ -1308,9 +1322,9 @@ static u32 land_inner(u32 mask, s32 bx, s32 by) {
 }
 
 /* Returns 0 = block visible, 1 = hidden (fully replaced), 2 = partly covered (objects, lod_cell_hide 1: *mask = the
- * covered cells, bit (y - by) * 4 + (x - bx), level 4 only). Uses W.lod_cov_box + precomputed W.lod_terr_count[lod_e]
+ * covered cells, bit (y - by) * 4 + (x - bx), level 4 only). Uses W.lod_cov_box,
  * so blocks outside the loaded-cell rect resolve in O(1) instead of scanning up to 32x32 grid entries per block. */
-static u32 lod_block_cover(u32 lod_e, u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
+static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
     int any_detail = 0;
     u32 m = 0, ncov = 0;
     *mask = 0;
@@ -1321,7 +1335,6 @@ static u32 lod_block_cover(u32 lod_e, u32 level, s32 bx, s32 by, u32 kind, u32 *
     s32 x1 = bx + (s32)level < W.min_x + W.grid_w ? bx + (s32)level : W.min_x + W.grid_w;
     s32 y1 = by + (s32)level < W.min_y + W.grid_h ? by + (s32)level : W.min_y + W.grid_h;
     if (x0 >= x1 || y0 >= y1) return 0;
-    const int inside_grid = (x0 == bx && y0 == by && x1 == bx + (s32)level && y1 == by + (s32)level);
     s32 ix0 = x0, iy0 = y0, ix1 = x1, iy1 = y1;
     if (!W.lod_cov_valid) {
         ix1 = ix0;
@@ -1331,10 +1344,7 @@ static u32 lod_block_cover(u32 lod_e, u32 level, s32 bx, s32 by, u32 kind, u32 *
         if (W.lod_cov_box[2] + 1 < ix1) ix1 = W.lod_cov_box[2] + 1;
         if (W.lod_cov_box[3] + 1 < iy1) iy1 = W.lod_cov_box[3] + 1;
     }
-    if (ix0 >= ix1 || iy0 >= iy1) {
-        if (kind == 0) return (inside_grid && W.lod_terr_count[lod_e] == 0u) ? 1u : 0u;
-        return 0u;
-    }
+    if (ix0 >= ix1 || iy0 >= iy1) return 0u;
     for (s32 y = iy0; y < iy1; y++)
         for (s32 x = ix0; x < ix1; x++) {
             u32 e = grid_entry(x, y);
@@ -1356,7 +1366,9 @@ static u32 lod_block_cover(u32 lod_e, u32 level, s32 bx, s32 by, u32 kind, u32 *
         }
     if (kind == 0) {
         if (level == 4) *mask = m;
-        if (inside_grid && ncov == (u32)W.lod_terr_count[lod_e]) return 1u; /* terrain: fully replaced */
+        /* Fully replaced: every one of its cells has its own ground. A walled city's world has ground for a few of its cells
+         * only; the rest is seen in the distant land (#200: a hole in the marsh below Solitude, 438 blocks in 13 worlds). */
+        if (ncov == level * level) return 1u;
         /* Partially covered L4 terrain LOD block: cut out cells already drawn by full-detail terrain
          * (via lod_cell_mask or lodmsn_cut_v/f) -> eliminates terrain-to-LOD overlap & Z-fighting seams! */
         if (level == 4 && ncov && W.cfg.lod_cell_hide) {
@@ -1461,7 +1473,7 @@ static int lod_split_ready(void *user, u32 level, s32 bx, s32 by, f32 dist_cells
             u32 ce = lod_find(clvl, cx, cy, kind);
             if (ce == NONE) continue;
             u32 mask = 0;
-            if (lod_block_cover(ce, clvl, cx, cy, kind, &mask) == 1) continue; /* already replaced by real cells */
+            if (lod_block_cover(clvl, cx, cy, kind, &mask) == 1) continue; /* already replaced by real cells */
             LodActive *la = lod_ensure_active(ce, clvl, dist_cells, 0.75f);
             if (!la) {
                 all_ready = 0;
@@ -1484,7 +1496,7 @@ static void lod_emit_kind(u32 level, s32 bx, s32 by, f32 dist_cells, u32 kind_ma
         u32 e = lod_find(level, bx, by, kind);
         if (e == NONE) continue;
         u32 mask;
-        u32 cov = lod_block_cover(e, level, bx, by, kind, &mask);
+        u32 cov = lod_block_cover(level, bx, by, kind, &mask);
         u32 land = mask;
         const u8 all = cov == 1;
         if (kind == 0 && level == 4 && mask && W.cfg.lod_cell_hide == 1) {
@@ -2631,7 +2643,7 @@ static int emit_mesh_ready(OskDrawList *out, OskResMesh m, OskGpuMesh g, const O
         if (subs[i].idle && idle_motion_on()) { /* wheels turn, flags sway */
             f32 *iw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (iw) {
-                osk_idle_world(iw, wi, subs[i].idle, subs[i].idle >= OSK_IDLE_CART_FRONT ? W.cart_way : W.lod_sim_time);
+                osk_idle_world(iw, wi, subs[i].idle, subs[i].idle == OSK_IDLE_CART_FRONT || subs[i].idle == OSK_IDLE_CART_REAR ? W.cart_way : W.lod_sim_time);
                 wi = iw;
             }
         }
@@ -3181,6 +3193,17 @@ int osk_world_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]) {
     return 0;
 }
 
+/* The area of a mesh's shape in the table. */
+static f32 occ_table_area(u64 key) {
+    u32 lo = 0, hi = WO.nm_mesh_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) >> 1;
+        if (WO.nm_meshes[mid].mesh_key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < WO.nm_mesh_count && WO.nm_meshes[lo].mesh_key == key ? WO.nm_meshes[lo].area_score : 0.f;
+}
+
 static void occ_neon_load(void) {
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_OCCMESH, 0, 0, 0), &pak);
@@ -3221,6 +3244,7 @@ static void occ_neon_load(void) {
     WO.nm_vert_count = h->vert_count;
     WO.nm_tri_count = h->tri_count;
     WO.nm_terr_count = h->cell_count;
+    osk_res_set_occluder_have(occ_table_area);
     OSK_LOGI("T-NEON2: occmesh loaded (%u meshes, %u verts, %u tris, %u terrain cells, %u KB)", h->mesh_count,
              h->vert_count, h->tri_count, h->cell_count, e->size >> 10);
 }
@@ -3244,6 +3268,7 @@ static int cmp_occ_pick(const void *a, const void *b) {
 #define OA_PAD 3.0f        /* conservative test rectangle growth, buffer pixels */
 
 void osk_world_set_occ_async(u32 core_mask) { OA.cores = core_mask; }
+void osk_world_set_occ_rest(int rest) { OA.rest = rest; }
 
 static inline int oa_hidden(u32 stamp) {
     return OA.use && (stamp >> 2) == OA.id && ((stamp & 3u) == 1u || ((stamp & 3u) == 2u && OA.use_edge));
@@ -3287,14 +3312,38 @@ static void oa_take_results(void) {
     }
 }
 
+/* Whether the answer there is stays good until one asked for in the next build comes: then nothing is collected in this one (which
+ * costs a millisecond and more in a town). While he turns, new things come into view that no answer knows: every second build. */
+static int oa_lasts(const OskFrameView *v) {
+    const u32 delay = OA.delay ? OA.delay : 1u;
+    if (!OA.id || OA.age + delay >= OA_AGE) return 0;
+    f32 l2 = 0.0f, d2 = 0.0f;
+    for (u32 k = 0; k < 3; k++) {
+        const f32 d = v->cam_pos[k] + (v->cam_pos[k] - OA.prev_cam[k]) * (f32)delay - OA.cam[k];
+        l2 += d * d;
+    }
+    for (u32 r = 0; r < 2; r++)
+        for (u32 c = 0; c < 3; c++) {
+            const f32 d = v->view_proj[r * 4 + c] - OA.vp[r * 4 + c];
+            d2 += d * d;
+        }
+    return l2 <= OA_MOVE * OA_MOVE && (d2 < 0.008f * 0.008f || OA.sent < 2u);
+}
+
 static void oa_begin(const OskFrameView *v) {
     OA.use = OA.use_edge = OA.fill = 0;
+    const u64 now = oskshim_time_us();
+    const u32 since = now - OA.begun < 33333u ? now - OA.begun > 16667u ? (u32)(now - OA.begun) : 16667u : 33333u;
+    OA.begun = now;
+    OA.frame_us = OA.frame_us ? (OA.frame_us * 15u + since) / 16u : since;
+    OA.sent++;
     if (!OA.buf || (W.mode != MODE_EXTERIOR && W.mode != MODE_INTERIOR) || WO.off || WO.neon_on || v->local_map) return;
     const int st = osk_occ_async_poll();
     if (st < 0) { /* the test of an earlier build is still running */
         OA.skipped++;
         OA.stall_frames++;
         if (OA.stall_frames == 60u || OA.stall_frames == 120u) osk_occ_async_stalled(OA.stall_frames == 120u);
+        if (OA.stall_frames == 120u) osk_res_move_occluders();
         if (OA.stall_frames == 300u) {
             OSK_LOGW("T-CORE3: the occlusion thread has not answered for 300 frames; drawing everything");
             osk_occ_async_stalled(0);
@@ -3303,6 +3352,8 @@ static void oa_begin(const OskFrameView *v) {
         if (OA.stall_frames >= 300u) OSK_LOGI("T-CORE3: the occlusion thread answers again");
         OA.stall_frames = 0;
         if (st > 0) {
+            OA.delay = OA.sent;
+            OA.buf->most_tris = osk_occ_async_fit(OA.buf->most_tris, OA.buf->us, OA.frame_us);
             oa_take_results();
             osk_occ_neon_publish();
         }
@@ -3314,32 +3365,36 @@ static void oa_begin(const OskFrameView *v) {
                 OA.lod_cap = W.hdr->lod_count;
             }
         }
-        OA.fill = 1;
+        OA.fill = OA.rest ? OA.sent >= 12u : !oa_lasts(v);
         OA.buf_gen = OA.gen;
-        /* looked at from where the camera will be when the answer is used: one more step like the last one */
+        /* looked at from where the camera will be when the answer is used: as many more steps like the last one as the last answer took */
+        const f32 ahead = OA.delay > 3u ? 3.0f : OA.delay ? (f32)OA.delay : 1.0f;
         f32 step[3], l2 = 0.0f;
         for (u32 k = 0; k < 3; k++) step[k] = v->cam_pos[k] - OA.prev_cam[k], l2 += step[k] * step[k];
-        if (l2 > OA_STEP * OA_STEP) step[0] = step[1] = step[2] = 0.0f; /* a jump, not a movement */
+        const f32 steps = l2 > OA_STEP * OA_STEP ? 0.0f : ahead; /* (a jump is no movement) */
+        for (u32 k = 0; k < 3; k++) step[k] *= steps;
         memcpy(OA.buf_vp, v->view_proj, sizeof OA.buf_vp);
         for (u32 k = 0; k < 3; k++) OA.buf_cam[k] = v->cam_pos[k] + step[k];
         for (u32 r = 0; r < 4; r++)
             OA.buf_vp[r * 4 + 3] -= OA.buf_vp[r * 4] * step[0] + OA.buf_vp[r * 4 + 1] * step[1] + OA.buf_vp[r * 4 + 2] * step[2];
-        const f32 step_d = sqrtf(l2);
+        const f32 step_d = sqrtf(l2) * ahead;
         f32 near_w = W.mode == MODE_INTERIOR ? (96.0f + step_d * 14.0f) : (160.0f + step_d * 16.0f);
         if (near_w > OA_NEAR) near_w = OA_NEAR;
         if (v->z_near > near_w) near_w = v->z_near;
-        osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, near_w, OA_PAD);
+        if (OA.fill) osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, near_w, OA_PAD);
     }
     memcpy(OA.prev_cam, v->cam_pos, sizeof OA.prev_cam);
-    if (OA.id && OA.age++ < OA_AGE) {
+    if (OA.id && (OA.rest || OA.age++ < OA_AGE)) {
         const f32 dx = v->cam_pos[0] - OA.cam[0], dy = v->cam_pos[1] - OA.cam[1], dz = v->cam_pos[2] - OA.cam[2];
-        f32 d2 = 0.0f; /* rapid turning invalidates stale screen-space depth bounds */
+        f32 d2 = 0.0f; /* turning: for what was not all on the screen */
         for (u32 r = 0; r < 2; r++)
             for (u32 c = 0; c < 3; c++) {
                 const f32 d = v->view_proj[r * 4 + c] - OA.vp[r * 4 + c];
                 d2 += d * d;
             }
-        OA.use = (dx * dx + dy * dy + dz * dz <= OA_MOVE * OA_MOVE) && (d2 < 0.015f * 0.015f);
+        /* What is hidden from a place stays so whichever way he looks: only the place counts. (Until 1.3 turning dropped the
+         * answers, and all that was behind a wall was drawn just when he looked around.) */
+        OA.use = dx * dx + dy * dy + dz * dz <= OA_MOVE * OA_MOVE;
         OA.use_edge = OA.use && d2 < 0.008f * 0.008f;
     }
 }
@@ -3347,15 +3402,17 @@ static void oa_begin(const OskFrameView *v) {
 /* Copy or reuse a runtime-built mesh occluder inside OA.buf's owned arena (100% safe across mesh eviction on Core 3). */
 static int oa_copy_dyn_occ(OskOccAsync *b, OskResMesh mh, const OskResMeshOcc *mo, const f32 **verts_out, const u16 **tris_out) {
     for (u32 k = 0; k < b->dyn_cn; k++) {
-        if (b->dyn_h[k] == mh) {
+        if (b->dyn_h[k] == mh && b->dyn_nv[k] == mo->vert_count && b->dyn_nt[k] == mo->tri_count) {
             *verts_out = b->dyn_verts + b->dyn_voff[k] * 3u;
             *tris_out = b->dyn_tris + b->dyn_toff[k] * 3u;
             return 1;
         }
     }
     if (b->dyn_cn >= OSK_OCC_ASYNC_DYN_CACHE || b->dyn_vc + mo->vert_count > OSK_OCC_ASYNC_DYN_VERTS ||
-        b->dyn_tc + mo->tri_count > OSK_OCC_ASYNC_DYN_TRIS)
+        b->dyn_tc + mo->tri_count > OSK_OCC_ASYNC_DYN_TRIS) {
+        b->dyn_full = 1;
         return 0;
+    }
     const u32 vo = b->dyn_vc, to = b->dyn_tc, cn = b->dyn_cn++;
     memcpy(b->dyn_verts + vo * 3u, mo->verts, (size_t)mo->vert_count * 3u * sizeof(f32));
     memcpy(b->dyn_tris + to * 3u, mo->tris, (size_t)mo->tri_count * 3u * sizeof(u16));
@@ -3370,6 +3427,9 @@ static int oa_copy_dyn_occ(OskOccAsync *b, OskResMesh mh, const OskResMeshOcc *m
     *tris_out = b->dyn_tris + to * 3u;
     return 1;
 }
+
+/* Its own shape, up to some hundred triangles, or the table's of at most 96: which one, by how much of the picture it hides. */
+static int occ_own(f32 area, f32 dist) { return area >= 0.2f * (dist * dist + 2500.0f); }
 
 /* One drawable ref of this build (`full` = drawn where and how the cell has it: it may hide others). */
 static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, OskResMesh m, const f32 bmin[3], const f32 bmax[3], const f32 *wm, f32 dist, int full) {
@@ -3390,7 +3450,13 @@ static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, OskResMesh m, const f32 bmi
     const u16 oi = s->mesh_occ ? s->mesh_occ[mi] : 0xFFFFu;
     if (full && !(r->flags & bad_flags)) {
         const f32 sc = r->scale > 0.0f ? r->scale : 1.0f;
-        if (oi < WO.nm_mesh_count) {
+        OskResMeshOcc own;
+        /* (its surfaces are some eight times half its box at the most: what is too small by far is not looked up, its shape
+         * lies in a place of its own in memory) */
+        const f32 ex = bmax[0] - bmin[0], ey = bmax[1] - bmin[1], ez = bmax[2] - bmin[2], most = 8.0f * sc * sc * (ex * ey + ey * ez + ez * ex);
+        if (most < 0.008f * (dist * dist + 2500.0f)) {
+            /* hides too little to be used */
+        } else if (oi < WO.nm_mesh_count && !(m && occ_own(most, dist) && osk_res_mesh_occ(m, &own) && occ_own(own.area_score * sc * sc, dist))) {
             const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
             o->score = oe->area_score * sc * sc / (dist * dist + 2500.0f);
             o->verts = WO.nm_verts + oe->first_vert * 3u;
@@ -3484,6 +3550,7 @@ static void oa_submit(const OskFrameView *v) {
         }
     }
     osk_occ_async_submit();
+    OA.sent = 0;
 }
 
 static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 ncand) {
@@ -3510,7 +3577,8 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
         u16 oi = s->mesh_occ ? s->mesh_occ[s->ref_mesh[c->i]] : 0xFFFFu;
         f32 sc = s->refs[ri].scale > 0.0f ? s->refs[ri].scale : 1.0f;
         f32 area = 0.0f;
-        if (oi < WO.nm_mesh_count) {
+        OskResMeshOcc own;
+        if (oi < WO.nm_mesh_count && !(c->m && osk_res_mesh_occ(c->m, &own) && occ_own(own.area_score * sc * sc, c->dist))) {
             area = WO.nm_meshes[oi].area_score;
         } else if (c->m) {
             OskResMeshOcc mo;
@@ -3531,7 +3599,7 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
     }
     if (npicks > 1u) qsort(s_picks, npicks, sizeof(OccNeonPick), cmp_occ_pick);
 
-    u32 tri_budget = 3584u, tris_used = 0, meshes_used = 0;
+    u32 tri_budget = OSK_OCC_ASYNC_TRIS_MOST, tris_used = 0, meshes_used = 0;
     for (u32 p = 0; p < npicks && meshes_used < 80u && tris_used < tri_budget; p++) {
         const OccCand *c = &WO.cand[s_picks[p].cand_idx];
         const f32 *verts;
@@ -4080,7 +4148,9 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     dw_emit(v, out);
     ph_emit(v, out);
     pr_emit(v, out);
+    const u64 tc = oskshim_time_us();
     clouds_emit(v, out);
+    st->clouds_us = (u32)(oskshim_time_us() - tc);
     /* distant LOD */
     horiz_build(cp.cam);
     for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
@@ -4134,7 +4204,11 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (la->entry < OA.lod_cap && oa_hidden(OA.lod_hid[la->entry])) {
                 st->lod_culled++;
                 st->occ_draws_culled++;
-                continue;
+                if (!W.cfg.occlusion_measure) continue;
+                if (WO.dbg_world && WO.dbg_n < OCC_CAND_MAX) { /* HOST oracle: drawn, and reported */
+                    WO.dbg_world[WO.dbg_n] = la->world;
+                    WO.dbg_mesh[WO.dbg_n++] = (u32)osk_res_mesh_gpu(la->mesh);
+                }
             }
         }
         st->lod_waiting += !osk_res_mesh_gpu(la->mesh) && osk_res_state(la->mesh) != OSK_RES_FAILED;
@@ -4460,7 +4534,7 @@ OskResult osk_world_open(u64 world_key) {
     }
     size_t gbytes = (size_t)W.grid_w * (size_t)W.grid_h * sizeof(u32);
     size_t bytes = gbytes + ncell * sizeof(u16) + 8 + (size_t)hcap * (sizeof(u64) + sizeof(u32)) +
-                   nlod * (sizeof(u32) + 2 * sizeof(f32) + sizeof(u16)) + 64;
+                   nlod * (sizeof(u32) + 2 * sizeof(f32)) + 64;
     W.derived_mem = (u8 *)oskshim_alloc(bytes);
     if (!W.derived_mem) {
         if (W.index_uncached) oskshim_free(mem);
@@ -4482,7 +4556,6 @@ OskResult osk_world_open(u64 world_key) {
     p += nlod * sizeof(u32);
     W.entry_slot = (u16 *)p;
     p += ncell * sizeof(u16);
-    W.lod_terr_count = (u16 *)p;
     W.mode = MODE_EXTERIOR;
     W.open_frame = W.frame;
     W.incomplete_t0 = 0;
@@ -4503,14 +4576,12 @@ OskResult osk_world_open(u64 world_key) {
     }
     for (u32 i = 0; i < nlod; i++) {
         const OskWorldLodEntry *l = &W.lods[i];
-        /* vertical bounds & exact terrain cell count from the cells the block covers */
+        /* vertical bounds from the cells the block covers */
         f32 zmn = 1e30f, zmx = -1e30f;
-        u16 tc = 0;
         for (s32 y = l->grid_y; y < l->grid_y + l->level; y++)
             for (s32 x = l->grid_x; x < l->grid_x + l->level; x++) {
                 u32 ce = grid_entry(x, y);
                 if (ce == NONE) continue;
-                if (W.cells_idx[ce].flags & OSK_CELLF_HAS_TERRAIN) tc++;
                 if (W.cells_idx[ce].z_min > W.cells_idx[ce].z_max) continue;
                 if (W.cells_idx[ce].z_min < zmn) zmn = W.cells_idx[ce].z_min;
                 if (W.cells_idx[ce].z_max > zmx) zmx = W.cells_idx[ce].z_max;
@@ -4521,7 +4592,6 @@ OskResult osk_world_open(u64 world_key) {
         }
         W.lod_z[i * 2] = zmn;
         W.lod_z[i * 2 + 1] = zmx;
-        W.lod_terr_count[i] = tc;
     }
     wl_open(h, W.lods, W.world_form, 0);
     pvs_open(W.world_form);
@@ -5426,13 +5496,111 @@ static void pr_emit(const OskFrameView *v, OskDrawList *out) {
     }
 }
 
+/* From here on they go as lists, one draw item each (OskManyDraw): beyond all that is loaded, where hardly anything else is seen
+ * through. 286 of them, an item each, took 3.5 ms of the render thread's time on the way to Riverwood.
+ * Which there are is worked out for a view somewhat wider than this one and holds for some frames: from place to place and through
+ * their models it was half a millisecond, in every frame. The renderer leaves out those beyond the picture's edge. */
+#define CLOUDS_FAR (5.f * OSK_CELL_SIZE)
+#define CLOUDS_KEEP 8u         /* frames at the most (osk_res_touch: what is in use) */
+#define CLOUDS_STEP 100.f      /* so far he may go, */
+#define CLOUDS_TURN 0.995f     /* and so far turn (cosine, 0.1 of a radian) */
+#define CLOUDS_WIDER 0.2f      /* the wider view: its sides turned out by that */
+#define CLOUDS_MOST 512u
+int g_osk_world_clouds; /* off: up to 3 ms of the graphics chip and 2 ms of the render thread; script word "clouds 1" */
+static struct {
+    WCloudDraw d[CLOUDS_MOST];
+    OskManyOne one[CLOUDS_MOST]; /* of d[0 .. many) */
+    struct { u32 first, count; } list[4];
+    u32 n, many, lists, age, world, dropped;
+    f32 cam[3], ahead[3], left[3];
+    u8 kept;
+} CE;
+static void clouds_wider(OskFrustum *f) {
+    const f32 c = cosf(CLOUDS_WIDER), s = sinf(CLOUDS_WIDER);
+    for (int i = 0; i < 6; i++) {
+        f32 *p = f->p[i];
+        if (i < 4) {
+            for (int k = 0; k < 3; k++) p[k] = p[k] * c + f->p[4][k] * s;
+            const f32 l = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]), q = l > 0.f ? 1.f / l : 1.f;
+            for (int k = 0; k < 3; k++) p[k] *= q;
+            p[3] = -(p[0] * CE.cam[0] + p[1] * CE.cam[1] + p[2] * CE.cam[2]);
+        }
+        p[3] += CLOUDS_STEP;
+    }
+}
+static void clouds_look(const OskFrameView *v) {
+    static const f32 k_slice[] = {24.f * OSK_CELL_SIZE, 10.f * OSK_CELL_SIZE, CLOUDS_FAR}; /* (so that what else is seen through in between keeps its order) */
+    static struct { OskGpuMesh gpu; u16 submesh; u8 plain, known; OskResMesh mesh; f32 asks; } m[W_CLOUD_MODELS]; /* their models */
+    static u8 k_used[W_CLOUD_MODELS];
+    OskFrustum f = W.frustum;
+    memcpy(CE.cam, v->cam_pos, sizeof CE.cam);
+    memcpy(CE.ahead, f.p[4], sizeof CE.ahead), memcpy(CE.left, f.p[0], sizeof CE.left);
+    clouds_wider(&f);
+    CE.world = W.world_form, CE.age = 0, CE.many = CE.lists = 0;
+    CE.n = w_clouds_draws(W.world_form, v->cam_pos, v->z_far + CLOUDS_STEP, &f, CE.d, CLOUDS_MOST);
+    CE.dropped = w_clouds_dropped();
+    CE.kept = 1;
+    memset(m, 0, sizeof m);
+    u32 models = 0, i = 0;
+    for (u32 s = 0; s < sizeof k_slice / sizeof *k_slice; s++) {
+        const u32 first = i;
+        for (; i < CE.n && CE.d[i].dist >= k_slice[s]; i++) {
+            const WCloudDraw *d = &CE.d[i];
+            const u32 k = d->model;
+            if (!m[k].known) {
+                const OskResSubmeshInfo *subs = NULL;
+                u32 n = 0, wait = 0;
+                m[k].gpu = osk_res_mesh_emit_info(d->mesh, &subs, &n, NULL, NULL, NULL, &wait);
+                m[k].plain = m[k].gpu && n == 1u && !subs[0].billboard && !subs[0].idle && subs[0].pass == OSK_PASS_TRANSLUCENT;
+                m[k].submesh = m[k].plain ? subs[0].submesh : 0;
+                m[k].mesh = d->mesh, m[k].known = 1, k_used[models++] = (u8)k;
+            }
+            const f32 asks = osk_res_priority(d->dist, d->radius, W.proj_scale, 1.0f);
+            if (asks > m[k].asks) m[k].asks = asks; /* (each model is told once: 290 places, 50 models) */
+            OskManyOne *o = &CE.one[i];
+            memset(o, 0, sizeof *o);
+            CE.kept &= m[k].plain; /* (one not there yet, or of another kind: looked at again in the next frame) */
+            o->mesh = m[k].plain ? m[k].gpu : 0, o->world = d->world, o->ball = d->ball, o->model = (u16)k, o->submesh = m[k].submesh, o->id = (u16)d->id;
+        }
+        if (i > first) CE.list[CE.lists].first = first, CE.list[CE.lists++].count = i - first;
+    }
+    CE.many = i;
+    for (u32 k = 0; k < models; k++) osk_res_touch(m[k_used[k]].mesh, m[k_used[k]].asks);
+}
 static void clouds_emit(const OskFrameView *v, OskDrawList *out) {
-    static WCloudDraw d[512];
-    if (W.mode != MODE_EXTERIOR || v->world_map || v->local_map) return;
-    const u32 n = w_clouds_draws(W.world_form, v->cam_pos, v->z_far, &W.frustum, d, 512u);
-    for (u32 i = 0; i < n; i++) {
-        osk_res_touch(d[i].mesh, osk_res_priority(d[i].dist, d[i].radius, W.proj_scale, 1.0f));
-        W.stats.draws_cloud += (u32)emit_mesh(out, d[i].mesh, d[i].world, d[i].dist, v, 0, d[i].tint, 0, 0, 0);
+    if (W.mode != MODE_EXTERIOR || v->world_map || v->local_map || !g_osk_world_clouds) return;
+    const f32 *a = W.frustum.p[4], *l = W.frustum.p[0], dx = v->cam_pos[0] - CE.cam[0], dy = v->cam_pos[1] - CE.cam[1], dz = v->cam_pos[2] - CE.cam[2];
+    if (!CE.kept || ++CE.age >= CLOUDS_KEEP || CE.world != W.world_form || CE.dropped != w_clouds_dropped() || dx * dx + dy * dy + dz * dz > CLOUDS_STEP * CLOUDS_STEP ||
+        a[0] * CE.ahead[0] + a[1] * CE.ahead[1] + a[2] * CE.ahead[2] < CLOUDS_TURN || l[0] * CE.left[0] + l[1] * CE.left[1] + l[2] * CE.left[2] < CLOUDS_TURN)
+        clouds_look(v);
+    OskManyOne *one = CE.many ? (OskManyOne *)osk_frame_alloc(CE.many * sizeof(OskManyOne), 16) : NULL;
+    if (one) {
+        memcpy(one, CE.one, CE.many * sizeof *one);
+        for (u32 i = 0; i < CE.many; i++) memcpy(one[i].tint, CE.d[i].tint, 4);
+    }
+    for (u32 s = 0; s < CE.lists && one; s++) {
+        const u32 from = CE.list[s].first, end = from + CE.list[s].count;
+        u32 plain = from, at = out->count;
+        while (plain < end && !one[plain].mesh) plain++; /* (the first one there: what the renderer sets up) */
+        for (u32 i = from; i < end && !CE.kept; i++) { /* (not there yet: counted as such) */
+            if (one[i].mesh) continue;
+            const u32 before = out->count;
+            emit_mesh(out, CE.d[i].mesh, CE.d[i].world, CE.d[i].dist, v, 0, CE.d[i].tint, 0, 0, 0);
+            W.stats.draws_cloud += out->count - before;
+        }
+        if (plain == end) continue;
+        OskManyDraw *many = (OskManyDraw *)osk_frame_alloc(sizeof *many, 16);
+        const WCloudDraw *d = &CE.d[plain];
+        at = out->count;
+        if (many) emit_mesh(out, d->mesh, d->world, d->dist, v, 0, d->tint, 0, 0, 0);
+        if (!many || out->count != at + 1u) continue; /* (full) */
+        many->one = one + plain, many->count = end - plain;
+        out->items[at].many = many, out->items[at].snow = OSK_DRAW_MANY;
+        W.stats.draws_cloud += many->count;
+    }
+    for (u32 i = CE.many; i < CE.n; i++) {
+        osk_res_touch(CE.d[i].mesh, osk_res_priority(CE.d[i].dist, CE.d[i].radius, W.proj_scale, 1.0f));
+        W.stats.draws_cloud += (u32)emit_mesh(out, CE.d[i].mesh, CE.d[i].world, CE.d[i].dist, v, 0, CE.d[i].tint, 0, 0, 0);
     }
 }
 
@@ -5608,7 +5776,8 @@ void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *
 /* Frustum-independent light-space shadow caster emission: iterates loaded cells, batches, unbatched refs,
  * quest-moved props (prisoner carts!), and swinging doors against ONLY the directional light prism.
  * Objects exiting the camera frustum or behind the camera keep casting rock-solid shadows! */
-static void emit_shadow_mesh(OskDrawList *out, OskResMesh m, const f32 *world) {
+enum { CAST_ALL, CAST_RESTS, CAST_TURNS }; /* of a mill or a wheel: what stands still, or what turns, as it is now */
+static void emit_shadow_mesh(OskDrawList *out, OskResMesh m, const f32 *world, int part) {
     if (!m || !world) return;
     const OskResSubmeshInfo *subs;
     u32 n;
@@ -5616,14 +5785,27 @@ static void emit_shadow_mesh(OskDrawList *out, OskResMesh m, const f32 *world) {
     if (!g) return;
     for (u32 i = 0; i < n; i++) {
         if ((subs[i].pass != OSK_PASS_OPAQUE && subs[i].pass != OSK_PASS_ALPHA_TEST) || subs[i].scabbard) continue;
+        if (subs[i].idle == OSK_IDLE_HAWK || subs[i].idle == OSK_IDLE_HAWK_NEST) continue; /* (shadows know the place it is stored at only) */
         if (out->shadow_caster_count >= out->shadow_caster_capacity) return;
+        const int turns = subs[i].idle >= 1u && subs[i].idle <= OSK_IDLE_ROTORS;
+        const int cart = (subs[i].idle == OSK_IDLE_CART_FRONT || subs[i].idle == OSK_IDLE_CART_REAR) && W.cart_way != 0.;
+        if (part != CAST_ALL && turns != (part == CAST_TURNS)) continue;
+        const f32 *wi = world;
+        if ((part == CAST_TURNS || cart) && idle_motion_on()) {
+            f32 *iw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+            if (iw) osk_idle_world(iw, world, subs[i].idle, cart ? W.cart_way : W.lod_sim_time), wi = iw;
+        }
         OskDrawItem *it = &out->shadow_casters[out->shadow_caster_count++];
         memset(it, 0, sizeof *it);
         it->mesh = g;
         it->submesh = subs[i].submesh;
         it->pass = subs[i].pass;
-        it->world = world;
+        it->world = wi;
     }
+}
+static int cell_turns(const CellSlot *s, u32 ri) {
+    for (u32 k = 0; k < s->nturn; k++) if (s->turn[k] == ri) return 1;
+    return 0;
 }
 
 /* 4-wide NEON + portable light-space shadow prism sphere culler.
@@ -5734,7 +5916,7 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
             if (lz > z_max_pad + r || lz < z_min_pad - r) continue;
             OskResMesh m = s->batch_res[b];
             if (!m || !osk_res_mesh_gpu(m)) m = s->batch_lod_res[b];
-            if (m && osk_res_mesh_gpu(m)) emit_shadow_mesh(out, m, cb->world);
+            if (m && osk_res_mesh_gpu(m)) emit_shadow_mesh(out, m, cb->world, CAST_ALL);
         }
 
         const u8 *hid = we_mask(ci + 1);
@@ -5753,7 +5935,7 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
                 if (dw_hidden(&s->refs[ri]) || wm_hidden(&s->refs[ri]) || ph_hidden(s, ri) || pr_hidden(s, ri)) continue;
                 OskResMesh m = s->mesh_res[s->ref_mesh[i]];
                 if (!m || !osk_res_mesh_gpu(m)) continue;
-                emit_shadow_mesh(out, m, s->refs[ri].world);
+                emit_shadow_mesh(out, m, s->refs[ri].world, cell_turns(s, ri) ? CAST_RESTS : CAST_ALL);
             }
         }
         /* Emit nearby terrain quadrants into shadow map so EVSM blurs casters against real ground depth
@@ -5795,6 +5977,23 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
 
     out->shadow_static_count = out->shadow_caster_count;
 
+    /* The sails of windmills and the wheels of water mills: they are no part of the layer that is kept */
+    for (u32 ci = 0; ci < W.max_cells; ci++) {
+        const CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->nren || !s->nturn) continue;
+        const u8 *hid = we_mask(ci + 1);
+        for (u32 k = 0; k < s->nturn; k++) {
+            const u32 ri = s->turn[k];
+            const OskCellRef *r = &s->refs[ri];
+            if ((hid && hid[ri]) || dw_hidden(r) || wm_hidden(r) || ph_hidden(s, ri) || pr_hidden(s, ri)) continue;
+            const f32 dx = r->sphere[0] - cen[0], dy = r->sphere[1] - cen[1], dz = r->sphere[2] - cen[2], rr = r->sphere[3];
+            if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + rr) continue;
+            if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + rr) continue;
+            const OskResMesh m = s->mesh_res[r->mesh_index];
+            if (m && osk_res_mesh_gpu(m)) emit_shadow_mesh(out, m, r->world, CAST_TURNS);
+        }
+    }
+
     /* Moved props (prisoner carts in MQ101, quest-moved props) — NEVER frustum-culled! */
     for (u32 i = 0; i < WM.n; i++) {
         if (!WM.e[i].found || !WM.e[i].mesh || wp_draws_form(WM.e[i].form)) continue;
@@ -5805,7 +6004,9 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
         const f32 dx = c[0] - cen[0], dy = c[1] - cen[1], dz = c[2] - cen[2], r = WM.e[i].radius;
         if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + r) continue;
         if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + r) continue;
-        emit_shadow_mesh(out, WM.e[i].mesh, m);
+        W.cart_way = WM.e[i].way / (WM.e[i].scale > 0.f ? WM.e[i].scale : 1.f);
+        emit_shadow_mesh(out, WM.e[i].mesh, m, CAST_ALL);
+        W.cart_way = 0.;
     }
 
     /* Refs the physics moved (knocked-over props, thrown items): their placement is hidden (ph_hidden) above, so
@@ -5827,7 +6028,7 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
         const f32 pr = r->sphere[3];
         if (fabsf(R[0] * c[0] + R[1] * c[1] + R[2] * c[2]) > rad + pr) continue;
         if (fabsf(U[0] * c[0] + U[1] * c[1] + U[2] * c[2]) > rad + pr) continue;
-        emit_shadow_mesh(out, m, w);
+        emit_shadow_mesh(out, m, w, CAST_ALL);
     }
 
     /* Props away from their placement: the matrices pr_emit gave this build */
@@ -5839,7 +6040,7 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
             if (pr < 32.0f || !osk_res_mesh_gpu(pd[i].mesh)) continue;
             if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + pr) continue;
             if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + pr) continue;
-            emit_shadow_mesh(out, pd[i].mesh, pd[i].world);
+            emit_shadow_mesh(out, pd[i].mesh, pd[i].world, CAST_ALL);
         }
     }
 
@@ -5852,7 +6053,7 @@ u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDraw
             if (c[3] < 0.f) continue;
             if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + c[3]) continue;
             if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + c[3]) continue;
-            emit_shadow_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p]);
+            emit_shadow_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p], CAST_ALL);
         }
     }
 

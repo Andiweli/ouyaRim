@@ -13,7 +13,7 @@
 
 typedef struct Cell { u32 cell, hour; } Cell;
 typedef struct Zone { u32 zone, left, reset; } Zone; /* hours, 0 = never */
-#define CELLS 1024u
+#define CELLS 2048u
 #define ZONES 384u
 static struct {
     Cell c[CELLS];

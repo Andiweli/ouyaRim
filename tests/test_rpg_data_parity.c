@@ -526,8 +526,12 @@ static void make_plugins(void) {
         {
             const u8 e[3] = {OSK_PERK_ENTRY_POINT, 1, 0}, p[3] = {OSK_EP_MODIFY_BUY_PRICES, OSK_EPF_MULTIPLY_1_PLUS_AV_MULT, 2};
             const u32 v[2] = {fbits((f32)OSK_AV_SPEECHCRAFT), fbits(-0.005f)};
-            sub_raw(&b, "PRKE", e, 3); sub_raw(&b, "DATA", p, 3); sub_u8(&b, "EPFT", OSK_PERK_PARAM_AV_FLOAT); sub_raw(&b, "EPFD", v, 8);
+            sub_raw(&b, "PRKE", e, 3); sub_raw(&b, "DATA", p, 3); sub_u8(&b, "EPFT", OSK_PERK_PARAM_FLOAT2); sub_raw(&b, "EPFD", v, 8);
             sub_raw(&b, "PRKF", NULL, 0);
+        }
+        { /* Paralyzing Strike's, byte for byte but for the spell: kind 5 is a spell */
+            const u8 e[3] = {2, 0, 0}, p[3] = {0x33, 0x0A, 3};
+            sub_raw(&b, "PRKE", e, 3); sub_raw(&b, "DATA", p, 3); sub_u8(&b, "EPFT", 5); sub_u32(&b, "EPFD", 0x8D1); sub_raw(&b, "PRKF", NULL, 0);
         }
     }));
     write_file(tmp_path("Test.esm"), &b);
@@ -696,14 +700,15 @@ static void test_converter(void) {
     CHECK_EQ(osk_rec_dobj(0), 0);
 
     OskPerkDef pd;
-    CHECK(osk_perk_def(osk_perk_table(), 0x8E0, &pd) && pd.entry_count == 4 && pd.cond_count == 2 && pd.perk_cond_count == 1 && pd.next_perk == 0x8E1);
-    if (osk_perk_def(osk_perk_table(), 0x8E0, &pd) && pd.entry_count == 4) {
+    CHECK(osk_perk_def(osk_perk_table(), 0x8E0, &pd) && pd.entry_count == 5 && pd.cond_count == 2 && pd.perk_cond_count == 1 && pd.next_perk == 0x8E1);
+    if (osk_perk_def(osk_perk_table(), 0x8E0, &pd) && pd.entry_count == 5) {
         const OskRecPerkEntry *e = pd.entries;
         CHECK(e[0].type == OSK_PERK_ENTRY_QUEST && e[0].form == 0x21 && e[0].stage_or_flags == 60);
         CHECK(e[1].type == OSK_PERK_ENTRY_ABILITY && e[1].form == 0x8D1);
         CHECK(e[2].entry_point == OSK_EP_MOD_ATTACK_DAMAGE && e[2].function == OSK_EPF_MULTIPLY && e[2].cond_tabs == 3 && e[2].priority == 9 && e[2].value[0] == 1.4f && e[2].cond_count == 2);
         CHECK(pd.conds[0].tab == 1 && pd.conds[0].cond.flags == OSK_COND_F_OR && pd.conds[0].cond.param1 == 0x1E711);
-        CHECK(e[3].rank == 1 && e[3].function == OSK_EPF_MULTIPLY_1_PLUS_AV_MULT && e[3].form == fbits(17.f) && e[3].value[0] == -0.005f);
+        CHECK(e[3].rank == 1 && e[3].function == OSK_EPF_MULTIPLY_1_PLUS_AV_MULT && e[3].value[0] == 17.f && e[3].value[1] == -0.005f);
+        CHECK(e[4].function == OSK_EPF_SELECT_SPELL && e[4].form == 0x8D1 && !e[4].label);
     }
     unmount();
 
@@ -1774,11 +1779,11 @@ static void test_perks(void) {
 
 /* ------------------------------------------------------------------ 5. items, merchants, staffs */
 enum {
-    SWORD = 0x100, FLAME = 0x101, STAFF = 0x102, STAFF_FIRE = 0x103, HELMET = 0x200, POISON = 0x300, GEM = 0x400, GEM_FULL = 0x401, KEY = 0x410,
-    STONE = 0x420, JUNK = 0x421, FIRE_FX = 0x500, POISON_FX = 0x501, FIRE_ENCH = 0x510, STAFF_ENCH = 0x511,
+    SWORD = 0x100, FLAME = 0x101, STAFF = 0x102, STAFF_FIRE = 0x103, HELMET = 0x200, ROBE = 0x201, POISON = 0x300, HARM = 0x301, STRONG = 0x302, WEAK = 0x303, SOUP = 0x304, STEW = 0x305, GEM = 0x400, GEM_FULL = 0x401, KEY = 0x410,
+    STONE = 0x420, JUNK = 0x421, FIRE_FX = 0x500, POISON_FX = 0x501, PEAK_FX = 0x502, SOUP_FX = 0x503, FIRE_ENCH = 0x510, STAFF_ENCH = 0x511,
     CHEST = 0x600, CHEST2 = 0x601, REF = 0x6000, REF2 = 0x6001, FACTION = 0x610, FENCE = 0x611, OLD_FACTION = 0x612, NOT_VENDOR = 0x613,
     WEAPON_LIST = 0x620, KW_WEAPON = 0x630, KW_JUNK = 0x631, BENCH = 0x632, INVEST_LIST = 0x640, STOCK_LIST = 0x641, INVEST_GLOB = 0x650,
-    GEAR = 0x700, HERB = 0x310, GEM_PETTY = 0x402, BIG_FLAME = 0x104, BIG_ENCH = 0x512,
+    GEAR = 0x700, HERB = 0x310, GEM_PETTY = 0x402, BIG_FLAME = 0x104, BIG_ENCH = 0x512, ROBE_ENCH = 0x513,
     AV_FX = 0x2000, AV_ENCH = 0x3000, AV_RING = 0x5000, AV_POTION = 0x8000
 };
 
@@ -1802,6 +1807,7 @@ static void make_items(const char *path) {
     t_done(&m, &t);
     t = tab(FCC("ARMO"), sizeof(OskRecArmo));
     { OskRecArmo r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Helmet"), r.item.value = 60, r.item.weight = 8.f, r.armor_rating = 15.f, r.biped_flags = 2, r.armor_type = 1; t_row(&t, HELMET, &r); }
+    { OskRecArmo r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Robe"), r.biped_flags = 4, r.armor_type = 2, r.enchantment = ROBE_ENCH; t_row(&t, ROBE, &r); }
     for (u32 av = 0; av < OSK_AV_TOTAL; av++) { /* a ring of every actor value, and a potion below */
         OskRecArmo r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Ring"), r.biped_flags = 1u << 6, r.armor_type = 2, r.enchantment = AV_ENCH + av; t_row(&t, AV_RING + av, &r); }
     t_done(&m, &t);
@@ -1820,6 +1826,11 @@ static void make_items(const char *path) {
     t_done(&m, &t);
     t = tab(FCC("ALCH"), sizeof(OskRecAlch));
     { OskRecAlch r; const u32 fx[4] = {POISON_FX, fbits(12.f), 0, 0}; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Poison"), r.flags = 0x20000; r.effects = t_list(&t, fx, 1, 4); t_row(&t, POISON, &r); }
+    { OskRecAlch r; const u32 fx[4] = {POISON_FX, fbits(12.f), 0, 0}; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Bad Food"), r.effects = t_list(&t, fx, 1, 4); t_row(&t, HARM, &r); }
+    for (u32 i = 0; i < 4; i++) {
+        static const struct { u32 fx; f32 mag; u32 s; } k[4] = {{PEAK_FX, 50.f, 10}, {PEAK_FX, 20.f, 60}, {SOUP_FX, 1.f, 720}, {SOUP_FX, 2.f, 720}};
+        OskRecAlch r; const u32 fx[4] = {k[i].fx, fbits(k[i].mag), 0, k[i].s};
+        memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Drink"), r.effects = t_list(&t, fx, 1, 4); t_row(&t, STRONG + i, &r); }
     for (u32 av = 0; av < OSK_AV_TOTAL; av++) {
         OskRecAlch r; const u32 fx[4] = {AV_FX + av, fbits(30.f), 0, 60}; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Potion"), r.effects = t_list(&t, fx, 1, 4); t_row(&t, AV_POTION + av, &r); }
     t_done(&m, &t);
@@ -1843,10 +1854,13 @@ static void make_items(const char *path) {
     for (u32 i = 0; i < 2; i++) {
         OskRecMgef r;
         memset(&r, 0, sizeof r);
-        r.name = pk_str(&m, "Fx"), r.flags = OSK_MGEF_F_DETRIMENTAL, r.skill = i ? -1 : OSK_AV_DESTRUCTION, r.resist_av = i ? OSK_AV_POISON_RESIST : OSK_AV_FIRE_RESIST;
+        r.name = pk_str(&m, "Fx"), r.flags = OSK_MGEF_F_DETRIMENTAL | OSK_MGEF_F_HOSTILE, r.skill = i ? -1 : OSK_AV_DESTRUCTION, r.resist_av = i ? OSK_AV_POISON_RESIST : OSK_AV_FIRE_RESIST;
         r.actor_value = OSK_AV_IDX_HEALTH, r.second_av = -1;
         t_row(&t, FIRE_FX + i, &r);
     }
+    { OskRecMgef r; memset(&r, 0, sizeof r); r.name = pk_str(&m, "Peak"), r.flags = OSK_MGEF_F_RECOVER, r.archetype = OSK_MGEF_ARCH_PEAK_VALUE_MOD, r.assoc_item = KW_JUNK;
+      r.skill = r.resist_av = r.second_av = -1, r.actor_value = 135; t_row(&t, PEAK_FX, &r);
+      r.flags = 0, r.archetype = 0, r.assoc_item = 0, r.actor_value = OSK_AV_IDX_HEALTH; t_row(&t, SOUP_FX, &r); }
     for (u32 av = 0; av < OSK_AV_TOTAL; av++) { OskRecMgef r; memset(&r, 0, sizeof r); r.name = pk_str(&m, "Fortify"), r.flags = OSK_MGEF_F_RECOVER, r.archetype = OSK_MGEF_ARCH_PEAK_VALUE_MOD, r.skill = r.resist_av = r.second_av = -1, r.actor_value = (s32)av; t_row(&t, AV_FX + av, &r); }
     t_done(&m, &t);
     t = tab(FCC("ENCH"), sizeof(OskRecEnch));
@@ -1857,6 +1871,10 @@ static void make_items(const char *path) {
         r.name = pk_str(&m, "Fire"), r.cost = 10, r.charge = i == 2 ? 5000 : i ? 3000 : 500, r.type = i == 1 ? 12 : 6, r.effects = t_list(&t, fx, 1, 4);
         t_row(&t, FIRE_ENCH + i, &r);
     }
+    { /* (the Archmage's robes have as many) */
+        OskRecEnch r; u32 fx[6 * 4]; memset(fx, 0, sizeof fx), memset(&r, 0, sizeof r);
+        for (u32 i = 0; i < 6; i++) fx[i * 4] = AV_FX + OSK_AV_HEAL_RATE + i, fx[i * 4 + 1] = fbits(5.f + (f32)i);
+        r.name = pk_str(&m, "Robe"), r.type = 6, r.effects = t_list(&t, fx, 6, 4); t_row(&t, ROBE_ENCH, &r); }
     for (u32 av = 0; av < OSK_AV_TOTAL; av++) { OskRecEnch r; const u32 fx[4] = {AV_FX + av, fbits(20.f), 0, 0}; memset(&r, 0, sizeof r); r.name = pk_str(&m, "Worn"), r.type = 6, r.effects = t_list(&t, fx, 1, 4); t_row(&t, AV_ENCH + av, &r); }
     t_done(&m, &t);
     t = tab(FCC("GLOB"), sizeof(OskRecGlob));
@@ -2082,7 +2100,7 @@ static void test_extra_data(void) {
 
     /* INVT v3, charge and poison by form: they go to the weapon in the hand */
     {
-        struct { u32 h[7]; OskInvStack s[2]; u32 poison[4 + OSK_ITEM_EFFECTS * 3]; u32 ch[4]; } v3;
+        struct { u32 h[7]; OskInvStack s[2]; u32 poison[4 + OSK_MADE_EFFECTS * 3]; u32 ch[4]; } v3;
         memset(&v3, 0, sizeof v3);
         v3.h[0] = OSK_FOURCC('O', 'S', 'I', 'N'), v3.h[1] = 3, v3.h[2] = 2, v3.h[4] = 1, v3.h[5] = 1, v3.h[6] = 0xFFFF;
         v3.s[0] = (OskInvStack){SWORD, 1, 0, OSK_ITEM_WEAPON, 0};
@@ -2432,6 +2450,62 @@ static void test_skill_mods(void) {
     osk_inv_clear(inv);
 }
 
+static f32 half_resisted(s32 av) { return av == OSK_AV_POISON_RESIST ? .5f : 1.f; }
+static f32 immune(s32 av) { (void)av; return 0.f; }
+static void test_worn_and_eaten(void) {
+    OskInventory *inv = osk_inv_player();
+    OskInvEnchBonuses b;
+    f32 d[3];
+    osk_inv_clear(inv);
+    osk_inv_effects_tick(1000.f, d);
+    osk_inv_add(inv, ROBE, 1, 0);
+    CHECK_EQ(osk_inv_equip(ROBE, 1), OSK_OK);
+    osk_inv_total_bonuses(&b);
+    for (u32 i = 0; i < 6; i++) CHECK_F(b.av_mod[OSK_AV_HEAL_RATE + i], 5.f + (f32)i); /* all of them, not the first four */
+    osk_inv_clear(inv);
+    /* what is bad for him hurts, less the more he resists it */
+    static f32 (*const fn[3])(s32) = {NULL, half_resisted, immune};
+    static const f32 hurt[3] = {-12.f, -6.f, 0.f};
+    for (u32 i = 0; i < 3; i++) {
+        osk_inv_set_resist_fn(fn[i]);
+        osk_inv_add(inv, HARM, 1, 0);
+        CHECK_EQ(osk_inv_use(HARM), OSK_OK);
+        d[0] = d[1] = d[2] = 0.f;
+        osk_inv_effects_tick(1.f, d);
+        CHECK_F(d[0], hurt[i]);
+        CHECK_F(d[1], 0.f);
+    }
+    osk_inv_set_resist_fn(NULL);
+    /* two of a kind: the stronger counts while it lasts, whichever came last; the same again starts anew */
+    osk_inv_add(inv, STRONG, 2, 0), osk_inv_add(inv, WEAK, 2, 0), osk_inv_add(inv, SOUP, 2, 0), osk_inv_add(inv, STEW, 1, 0);
+    OskInvEffect l[8];
+    CHECK_EQ(osk_inv_use(STRONG), OSK_OK);
+    CHECK_EQ(osk_inv_use(WEAK), OSK_OK);
+    osk_inv_total_bonuses(&b);
+    CHECK_F(b.weapon_dmg_pct[0], 50.f);
+    CHECK_EQ(osk_inv_effect_list(l, 8), 1);
+    osk_inv_effects_tick(8.f, d);
+    CHECK_EQ(osk_inv_use(STRONG), OSK_OK);
+    osk_inv_effects_tick(8.f, d);
+    osk_inv_total_bonuses(&b);
+    CHECK_F(b.weapon_dmg_pct[0], 50.f);
+    osk_inv_effects_tick(3.f, d);
+    osk_inv_total_bonuses(&b);
+    CHECK_F(b.weapon_dmg_pct[0], 20.f);
+    osk_inv_effects_tick(60.f, d);
+    osk_inv_total_bonuses(&b);
+    CHECK_F(b.weapon_dmg_pct[0], 0.f);
+    /* different soups add up, the same one twice does not */
+    CHECK_EQ(osk_inv_use(SOUP), OSK_OK);
+    CHECK_EQ(osk_inv_use(STEW), OSK_OK);
+    CHECK_EQ(osk_inv_use(SOUP), OSK_OK);
+    d[0] = 0.f;
+    osk_inv_effects_tick(10.f, d);
+    CHECK_F(d[0], 30.f);
+    osk_inv_effects_tick(1000.f, d);
+    osk_inv_clear(inv);
+}
+
 static void test_items(void) {
     const char *path = tmp_path("items.osk");
     make_items(path);
@@ -2442,6 +2516,7 @@ static void test_items(void) {
     test_extra_data();
     test_inventory_perks();
     test_skill_mods();
+    test_worn_and_eaten();
     test_made();
     test_merchants();
     test_staffs();

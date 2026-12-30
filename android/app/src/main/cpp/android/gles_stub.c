@@ -19,8 +19,9 @@ void gfx_seq_record(int on) { (void)on; }
 u32 gfx_seq_count(void) { return 0; }
 int gfx_seq_write(const char *p) { (void)p; return -1; }
 /* no shadow map, no cube maps, no full-screen passes (Tegra 3) */
-void osk_gfx_set_shadows(int on) { (void)on; }
+void osk_gfx_set_shadows(int on, int live) { (void)on; (void)live; }
 void osk_gfx_set_shine(int on) { (void)on; }
 void osk_gfx_post(const OskPostFx *fx) { (void)fx; }
 void osk_gfx_set_gpu_timing(u32 period) { (void)period; }
+void osk_gfx_set_gpu_timing_ex(u32 period, int split) { (void)period; (void)split; }
 void osk_gfx_audit(OskGfxAudit *out, int log_details) { (void)log_details; if (out) memset(out, 0, sizeof *out); }

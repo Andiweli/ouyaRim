@@ -19,6 +19,7 @@
 #include <osk/world.h>
 
 #include "asset/mesh_brim.h"
+#include "asset/mesh_edge.h"
 #include "asset/resource.h"
 #include "gfx/gfx_actorshade.h"
 #include "gfx/gfx_lightset.h"
@@ -113,7 +114,10 @@ typedef struct GfxMatAnimSlot {
     u32 clock_bits;
     u32 ub_bits;                  /* clock_bits `ub` was evaluated with */
     f32 ub_alpha;                 /* EMIT.a of `ub` */
+    u32 same;                     /* what it is made of (rest state, tracks, keys), as a number: equal ones share their block */
 } GfxMatAnimSlot;
+/* This frame's blocks by GfxMatAnimSlot.same: 112 cloud banks have one material between them, and so have the torches of a hall. */
+static struct { const void *ub; u32 same, frame, clock_bits; f32 v[8][4]; } s_anim_done[16];
 #define MATANIM_GLOBAL 0xFFFFFFFFu /* a NaN pattern: never the bits of a clock >= 0 */
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
 static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
@@ -124,6 +128,22 @@ static u32 s_skinspec_off; /* A/B: ux0:data/opensk/gfx_skinspec_off = skinned ar
 static u32 s_mlp_on;       /* C6 opt-in: ux0:data/opensk/gfx_mlp_on = multi-layer parallax inner layer (+5.7-6.0 ms GPU in
                             * Alftand on hardware, darker than Skyrim there; off = the outer layer only, as before C6) */
 static f32 s_anim_clock;
+
+static u32 hash_bytes(u32 h, const void *p, size_t n) {
+    const u8 *b = (const u8 *)p;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+static u32 matanim_same(const GfxMatAnimSlot *a) {
+    u32 h = hash_bytes(hash_bytes(2166136261u, &a->rest, sizeof a->rest), a->base, sizeof a->base);
+    for (u32 i = 0; i < a->track_count; i++) {
+        OskMatAnimTrack t = a->tracks[i];
+        const u32 first = t.key_first;
+        t.key_first = 0;
+        h = hash_bytes(hash_bytes(h, &t, sizeof t), a->keys + first, t.key_count * sizeof *a->keys);
+    }
+    return h;
+}
 
 static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, const OskMatAnimTrack *tracks, u32 n,
                          const OskMatAnimKey *keys) {
@@ -149,6 +169,7 @@ static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, cons
     a->next_free = 0;
     __atomic_store_n(&a->clock_bits, MATANIM_GLOBAL, __ATOMIC_RELAXED);
     a->ub_bits = MATANIM_GLOBAL;
+    a->same = matanim_same(a);
     s_anim_live++;
     return id;
 }
@@ -171,6 +192,11 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     GfxMatAnimSlot *a = &s_anim[id - 1];
     const u32 cb = __atomic_load_n(&a->clock_bits, __ATOMIC_RELAXED);
     if (a->frame == g_gfx.frame && a->ub && a->ub_bits == cb) return a->ub;
+    const u32 k = a->same & 15u;
+    if (s_anim_done[k].same == a->same && s_anim_done[k].frame == g_gfx.frame && s_anim_done[k].clock_bits == cb && s_anim_done[k].ub) {
+        a->ub = s_anim_done[k].ub, a->ub_alpha = s_anim_done[k].v[OSK_M_EMIT][3], a->ub_bits = cb, a->frame = g_gfx.frame;
+        return a->ub;
+    }
     OskShMaterial *b = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
     if (!b) return fallback;
     f32 clock = s_anim_clock;
@@ -179,12 +205,24 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     memcpy(tmp, a->base, sizeof tmp);
     osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock, cb != MATANIM_GLOBAL ? cb & 15u : 0u);
     memcpy(b, tmp, sizeof tmp);
+    memcpy(s_anim_done[k].v, tmp, sizeof tmp);
+    s_anim_done[k].same = a->same, s_anim_done[k].frame = g_gfx.frame, s_anim_done[k].clock_bits = cb, s_anim_done[k].ub = b;
     a->ub = b;
     a->ub_alpha = tmp[OSK_M_EMIT][3];
     a->ub_bits = cb;
     a->frame = g_gfx.frame;
     g_gfx_extra_building.matanim_evals++;
     return b;
+}
+
+/* The material block a submesh is drawn with in this frame, and the same in cached memory (the ring's is slow to read). */
+const void *gfx_sub_block(const GfxSubDraw *d, const f32 (**cpu)[4]) {
+    const void *ub = d->anim ? gfx_matanim_ub(d->anim, d->mat_ub) : d->mat_ub;
+    *cpu = (const f32 (*)[4])gfx_matblock_cpu(d->mat_slot, d->mat_ub);
+    if (ub == d->mat_ub) return ub;
+    const u32 k = s_anim[d->anim - 1].same & 15u;
+    *cpu = s_anim_done[k].ub == ub && s_anim_done[k].frame == g_gfx.frame ? (const f32 (*)[4])s_anim_done[k].v : (const f32 (*)[4])ub;
+    return ub;
 }
 
 /* Nothing of the submesh shows this frame (blended by an alpha that is 0). */
@@ -661,6 +699,19 @@ static int warm_palette(u64 key) {
     return key == fire;
 }
 
+/* Which level of a palette says the same as the whole of it. Its texels are read in the order of the picture's opacities, all over the
+ * place: a large one is never in the chip's cache and every pixel waits for it. Those whose smaller levels were compared with the
+ * full one over the whole table: 99 of 100 places within 3 of 255 for the opacity and 5 for the colour (osk_path_key, sorted;
+ * the clouds round the mountains read 256 x 512 texels for one smooth slope). The others have edges only the full one keeps. */
+static u8 small_palette(u64 key) {
+    static const struct { u64 key; u8 level; } k[] = {
+        {0x146c270cbca86792ull, 2}, {0x1a4b0b70faf868f4ull, 2}, {0x1d225ed6ab568831ull, 2}, {0x348d64d658c53f07ull, 1},
+        {0x35b3b564e6e9cc36ull, 1}, {0x49a020d46f220789ull, 1}, {0x4f7a5e5feca87676ull, 2}, {0x7a6aa4dbf28fc561ull, 3}};
+    for (u32 i = 0; i < sizeof k / sizeof *k; i++)
+        if (k[i].key == key) return k[i].level;
+    return 0;
+}
+
 /* Greyscale-to-palette variant of an effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Opaque ones too (hot coals:
  * grey without it); alpha-tested ones have no such program. Selected per draw
  * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
@@ -710,10 +761,30 @@ static s16 sum_program(const OskMaterial *m, int layout, const OskMatAnimTable *
     return (s16)(p > 0 ? p : 0);
 }
 
-static void tex_sampling_palette(OskGpuTexture h);
+/* The opacities of a swizzled BC3 picture's first level into a[w * h]; 0 = it is something else, or larger than `cap`. */
+int gfx_texture_alpha(OskGpuTexture h, u8 *a, u32 cap, u32 *w, u32 *hh) {
+    const int i = gfx_handles_index(&s_tex_h, h);
+    if (i < 0 || h == s_default_tex || h == s_default_normal) return 0;
+    const SceGxmTexture *t = &s_tex[i].tex;
+    const u32 tw = sceGxmTextureGetWidth(t), th = sceGxmTextureGetHeight(t);
+    if (s_tex[i].format != OSK_TEX_UBC3 || sceGxmTextureGetType(t) != SCE_GXM_TEXTURE_SWIZZLED || !gfx_tl_is_pot(tw) || !gfx_tl_is_pot(th) || tw < 4u || th < 4u || tw * th > cap) return 0;
+    const u64 *b = (const u64 *)sceGxmTextureGetData(t);
+    for (u32 y = 0; y < th; y += 4u)
+        for (u32 x = 0; x < tw; x += 4u) {
+            const u64 v = b[gfx_tl_swizzle_index(x / 4u, y / 4u, tw / 4u, th / 4u) * 2u]; /* (one slow read a block) */
+            const u32 p = (u32)(v & 255u), q = (u32)(v >> 8 & 255u);
+            u32 l[8] = {p, q};
+            for (u32 k = 1; k < 7u; k++) l[k + 1u] = p > q ? ((7u - k) * p + k * q + 6u) / 7u : k < 5u ? ((5u - k) * p + k * q + 4u) / 5u : k == 5u ? 0u : 255u;
+            for (u32 k = 0; k < 16u; k++) a[(y + k / 4u) * tw + x + k % 4u] = (u8)l[v >> (16u + 3u * k) & 7u];
+        }
+    *w = tw, *hh = th;
+    return 1;
+}
+
+static void tex_sampling_palette(OskGpuTexture h, u32 level);
 static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
     OskGpuTexture h = (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
-    if (h) tex_sampling_palette(h);
+    if (h) tex_sampling_palette(h, d->pal_level);
     return h;
 }
 
@@ -981,29 +1052,6 @@ static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
     if (*node == GFX_NONE) return NULL;
     memset(s_cpu_arena + off, 0, count * sizeof(GfxSubDraw)); /* fields a create path does not set read as 0 */
     return (GfxSubDraw *)(s_cpu_arena + off);
-}
-
-/* The mean longest edge of a submesh's triangles, in the mesh's units. */
-static f32 mesh_edge(const OskMeshHeader *h, const u8 *base, const OskSubmesh *sm) {
-    const u16 *ix = (const u16 *)(base + h->index_offset) + sm->index_first;
-    const u8 *vb = base + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride;
-    f32 sum = 0.0f;
-    const u32 tris = sm->index_count / 3u;
-    for (u32 t = 0; t < tris; t++) {
-        f32 p[3][3], most = 0.0f;
-        for (int k = 0; k < 3; k++) {
-            if (ix[t * 3u + (u32)k] >= sm->vertex_count) return 0.0f;
-            const s16 *q = (const s16 *)(vb + (size_t)ix[t * 3u + (u32)k] * h->vertex_stride);
-            for (int a = 0; a < 3; a++) p[k][a] = (f32)q[a] * h->pos_scale[a];
-        }
-        for (int k = 0; k < 3; k++) {
-            const f32 *u = p[k], *v = p[(k + 1) % 3];
-            const f32 l = (u[0] - v[0]) * (u[0] - v[0]) + (u[1] - v[1]) * (u[1] - v[1]) + (u[2] - v[2]) * (u[2] - v[2]);
-            if (l > most) most = l;
-        }
-        sum += sqrtf(most);
-    }
-    return tris ? sum / (f32)tris : 0.0f;
 }
 
 /* Takes the detail levels' lists that reach to the mesh's open edges (asset/mesh_brim.h). The payload's own come last in it,
@@ -1394,13 +1442,14 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                 d->max_weights = 4u;
             }
         }
+        d->pal_level = h->material_count ? small_palette(mt->env_mask_key) : 0;
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
         if (d->program_pal >= 0) d->program_sum = sum_program(mt, h->vertex_format, ma ? at : NULL, ma, osk_synth_kind(h));
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
         if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1, d->program_sum = 0; g_gfx_skipped_submeshes++; }
         d->eff_lit = h->material_count && (mt->flags & OSK_MAT_EFFECT_LIT) && mt->effect_lighting &&
                      ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
-        d->eff_edge = d->eff_lit && h->vertex_format != OSK_VF_SKINNED ? mesh_edge(h, base, &sm[i]) : 0.0f;
+        d->eff_edge = !d->eff_lit || h->vertex_format == OSK_VF_SKINNED ? 0.0f : io_hint && io_hint->edges ? io_hint->edges[i] : osk_mesh_edge(h, base, &sm[i]);
         d->eff_plain = h->material_count && !(mt->flags & OSK_MAT_EFFECT_LIT) && ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
         d->program_solid = d->program_solid_pl = 0;
         d->at_two = 0;
@@ -1547,6 +1596,7 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) { osk_gfx_rt_sync();
     }
     gfx_mem_free_deferred(&m->mem);
     gfx_mem_free_deferred(&m->lod_mem);
+    if (m->fx_mem.ptr) gfx_mem_free_deferred(&m->fx_mem);
     if (m->mat_mem.node != GFX_NONE) gfx_mem_free_deferred(&m->mat_mem);
     memset(m, 0, sizeof *m);
     gfx_handles_free(&s_mesh_h, mesh);
@@ -1669,10 +1719,19 @@ static void tex_sampling(SceGxmTexture *t, u32 mips) {
 
 /* A colour table: no wrap (the transparent first row or column would blend with the opaque last one, which drew fire and
  * smoke as hard-edged squares) and no mips (the lookup coordinate jumps between pixels). */
-static void tex_sampling_palette(OskGpuTexture h) {
+static void tex_sampling_palette(OskGpuTexture h, u32 level) {
     int i = gfx_handles_index(&s_tex_h, h);
     if (i < 0 || h == s_default_tex || h == s_default_normal) return;
     SceGxmTexture *t = &s_tex[i].tex;
+    const GfxTextureObj *o = &s_tex[i];
+    if (level && level < o->mips && o->owned && sceGxmTextureGetType(t) == SCE_GXM_TEXTURE_SWIZZLED && sceGxmTextureGetWidth(t) == o->width) { /* (once) */
+        SceGxmTexture small;
+        const u8 *data = (const u8 *)sceGxmTextureGetData(t) + gfx_tl_level_offset(o->format, o->width, o->height, level);
+        if (sceGxmTextureInitSwizzled(&small, data, sceGxmTextureGetFormat(t), (u32)o->width >> level, (u32)o->height >> level, 1) >= 0) {
+            tex_sampling(&small, 1);
+            *t = small;
+        }
+    }
     sceGxmTextureSetMipFilter(t, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
     sceGxmTextureSetMipmapCount(t, 1); /* the filter off still picks the nearest mip: every 2x2 pixels took another one */
     sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);

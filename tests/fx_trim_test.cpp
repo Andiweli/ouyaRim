@@ -80,7 +80,7 @@ static double opacity(const std::vector<u8> &m, u16 v, const f32 eye[3]) { // as
 
 int main() {
     const u32 fx = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT_FALLOFF;
-    u32 left_out = 0, could = 0;
+    u32 left_out = 0, could = 0, lit_some = 0, unlit_some = 0;
     for (int kind = 0; kind < 3; kind++) { // seen face on, seen edge on, a wide fade
         const f32 start = kind == 0 ? 0.91f : kind == 1 ? 0.2f : 1.f, stop = kind == 0 ? 0.28f : kind == 1 ? 0.8f : 0.f;
         const std::vector<u8> m = make_mesh(fx, start, stop, 0.f, 6, kind == 1 ? 0 : 7);
@@ -107,9 +107,39 @@ int main() {
             for (u32 i = 0; i < h->index_count; i += 3)
                 could += opacity(m, ib[i], eye) == 0. && opacity(m, ib[i + 1], eye) == 0. && opacity(m, ib[i + 2], eye) == 0.;
             CHECK(k == n && !wrong);
+            // osk_fx_split: each triangle once, in its order; no point of the others within a lamp's reach
+            const f32 ball[2][4] = {{rnd(-400, 400), rnd(-400, 400), rnd(-100, 500), rnd(20, 200)}, {rnd(-400, 400), rnd(-400, 400), rnd(-100, 500), rnd(20, 200)}};
+            std::vector<u16> two(2 * n + 1, 0xABCD);
+            const u32 lit = osk_fx_split(t, l, out.data(), n, ball, 2, two.data());
+            CHECK(lit % 3 == 0 && lit <= n && two[2 * n] == 0xABCD);
+            u32 a = 0, b = 0, reached = 0;
+            for (u32 i = 0; i < n; i += 3) {
+                if (a < lit && !std::memcmp(&two[a], &out[i], 6)) { a += 3; continue; }
+                CHECK(!std::memcmp(&two[n + b], &out[i], 6));
+                b += 3;
+                f32 p[3][3];
+                for (int c = 0; c < 3; c++) {
+                    s16 q[3];
+                    std::memcpy(q, m.data() + h->vertex_offset + out[i + c] * 20u, 6);
+                    for (int x = 0; x < 3; x++) p[c][x] = q[x] * h->pos_scale[x] + h->pos_bias[x];
+                }
+                for (int u = 0; u <= 8; u++)
+                    for (int w = 0; w <= 8 - u; w++)
+                        for (const auto &o : ball) {
+                            f32 d2 = 0;
+                            for (int x = 0; x < 3; x++) {
+                                const f32 v = (p[0][x] * (f32)u + p[1][x] * (f32)w + p[2][x] * (f32)(8 - u - w)) / 8.f - o[x];
+                                d2 += v * v;
+                            }
+                            reached += d2 < o[3] * o[3] * .999f;
+                        }
+            }
+            CHECK(a == lit && b == n - lit && !reached);
+            lit_some += lit != 0, unlit_some += b != 0;
         }
         std::free(t);
     }
+    CHECK(lit_some > 200 && unlit_some > 1000);
     CHECK(left_out > could * 9 / 10 && left_out <= could); // nearly everything that can be
     for (const std::vector<u8> &m : {make_mesh(fx | OSK_MAT_PALETTE_ALPHA, .9f, .2f, 0.f, 6, 7), make_mesh(fx, .9f, .2f, .1f, 6, 7),
                                      make_mesh(fx, .9f, .2f, 0.f, 0, 0), make_mesh(fx, .9f, .2f, 0.f, 6, 1),

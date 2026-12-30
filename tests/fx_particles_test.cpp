@@ -6,10 +6,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 extern "C" {
 #include <osk/particles.h>
+#include <osk/hash.h>
 #include <osk/mesh.h>
 #include "core/frame.h"
 #include "fx/particles.h"
@@ -78,7 +80,7 @@ static OskCellRef make_ref(f32 x, f32 y, f32 z) {
 
 static int always_enabled(u32, u32) { return 1; }
 
-static Run simulate(const std::vector<u8> &pl, const OskParticlesConfig &cfg, int frames, f32 cam_y) {
+static Run simulate(const std::vector<u8> &pl, const OskParticlesConfig &cfg, int frames, f32 cam_y, int fire = 0) {
     Run out;
     TCHECK(osk_particles_init(&cfg, pl.data(), (u32)pl.size()) == OSK_OK);
     OskCellRef ref = make_ref(0, 0, 0);
@@ -95,7 +97,7 @@ static Run simulate(const std::vector<u8> &pl, const OskParticlesConfig &cfg, in
         osk_particles_frame(1.f / 30.f, &v, &dl);
         const OskParticlesStats *st = osk_particles_stats();
         out.births += st->births;
-        if (cfg.fill_budget_px > 0.f) TCHECK(st->est_px <= cfg.fill_budget_px * 1.0001f);
+        if (cfg.fill_budget_px > 0.f && !fire) TCHECK(st->est_px <= cfg.fill_budget_px * 1.0001f);
         TCHECK(st->live <= cfg.max_per_emitter);
         TCHECK(dl.count == st->draws);
         u32 drawn = 0;
@@ -183,6 +185,30 @@ int main() {
     cb.fill_budget_px = 0.1f * bu.est;
     Run bt = simulate(big, cb, 60, -500.f);
     TCHECK(bt.shrunk == 1 && bt.est <= cb.fill_budget_px * 1.0001f && bt.est > 0.f);
+    // a torch's flame is blended like smoke, told by its palette: it gets smaller, never goes; the same sprite with
+    // smoke's palette, or lit by the weather, goes
+    std::vector<std::vector<u8>> kept; // the engine reads a payload until the next one
+    kept.reserve(8);
+    const auto blended = [&](const char *palette, u32 more) {
+        kept.push_back(big);
+        std::vector<u8> &p = kept.back();
+        OskMaterial *m = (OskMaterial *)(p.data() + 576);
+        m->flags = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA | more;
+        m->blend_src = 6, m->blend_dst = 7;
+        m->env_mask_key = osk_path_key(palette);
+        OskParticlesConfig c = cfg;
+        c.fill_budget_px = 0.01f * bu.est;
+        return simulate(p, c, 60, -500.f, 1).est;
+    };
+    for (const char *f : {"gradflame01", "gradfireexplosion", "gradpurpleflame01", "gradbluefirestream04"})
+        {
+        const f32 est = blended((std::string("textures/effects/gradients/") + f + ".dds").c_str(), 0);
+        std::printf("%s: %.0f px\n", f, (double)est);
+        TCHECK(est > 0.f && est < bu.est);
+    }
+    TCHECK(blended("textures/effects/gradients/gradsteamthick_grayfire.dds", 0) == 0.f);
+    TCHECK(blended("textures/effects/gradients/gradsplash.dds", 0) == 0.f);
+    TCHECK(blended("textures/effects/gradients/gradflame01.dds", OSK_MAT_EFFECT_LIT) == 0.f);
     cb.fill_budget_px = 0.01f * bu.est;
     Run bd = simulate(big, cb, 60, -500.f);
     TCHECK(bd.est == 0.f);

@@ -35,6 +35,15 @@ static void ref_axes(const f32 rot[3], f32 m[9]) { /* as tools/oskc/world_math.h
 }
 typedef struct Box { f32 lo[3], hi[3], m[9], pos[3]; } Box; /* lo, hi: at the ref's scale */
 
+/* The XPRM volume it was drawn as, in place of a model: 1 = the crosshair stops on it, 2 = it only knows who walks in. */
+static int trig_box_of(const OskQuestSys *qs, const QNearUse *n, Box *b) {
+    const OskRecTrig *t = qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, n->ref) : NULL;
+    if (!t) return 0;
+    for (int k = 0; k < 3; k++) b->lo[k] = -t->half[k], b->hi[k] = t->half[k];
+    memcpy(b->m, t->rot, sizeof b->m);
+    return (t->flags & OSK_TRIG_F_WALKED_INTO) ? 2 : 1;
+}
+/* 1 = the model's bounds, 2 = the volume (no model to go by). */
 static int box_of(const OskQuestSys *qs, const QNearUse *n, Box *b) {
     const OskRecObnd *o = qs->t.obnd ? (const OskRecObnd *)osk_rec_find(qs->t.obnd, n->base) : NULL;
     memcpy(b->pos, n->pos, 12);
@@ -45,11 +54,7 @@ static int box_of(const OskQuestSys *qs, const QNearUse *n, Box *b) {
         ref_axes(n->rot, b->m);
         return 1;
     }
-    const OskRecTrig *t = qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, n->ref) : NULL;
-    if (!t) return 0;
-    for (int k = 0; k < 3; k++) b->lo[k] = -t->half[k], b->hi[k] = t->half[k]; /* no model: the box it was drawn as */
-    memcpy(b->m, t->rot, sizeof b->m);
-    return 1;
+    return trig_box_of(qs, n, b) ? 2 : 0;
 }
 /* Where the ray (unit) goes into the box, `grow` larger on every side; -1 = past it. From inside: 0. */
 static f32 ray_box(const Box *b, const f32 eye[3], const f32 fwd[3], f32 grow) {
@@ -103,42 +108,60 @@ static const char *use_name(const OskQuestSys *qs, u32 ref, u32 base) {
     return s ? s : "";
 }
 
-enum { HIT_RAY, HIT_BOUNDS, HIT_NEAR, HIT_CONE, HIT_NONE }; /* the best first */
+enum { HIT_RAY, HIT_BOUNDS, HIT_NEAR, HIT_CONE, HIT_VOLUME, HIT_NONE }; /* the best first */
+/* Where one box the ray may be on is hit: d = its position less the eye, far2 = |d|^2. */
+static int aim_box(const QNearUse *n, const OskQuestUseRay *r, const f32 fwd[3], f32 wall, const Box *b, const f32 d[3],
+                   f32 far2, f32 *dist) {
+    const f32 ext = extent_of(n, b) + r->reach + USE_ASSIST + USE_ASSIST_DIST * r->reach;
+    if (far2 > ext * ext) return HIT_NONE;
+    f32 t = ray_box(b, r->eye, fwd, USE_TIGHT), grow = 0.f;
+    int how = HIT_BOUNDS;
+    if (t < 0.f) {
+        f32 c[3];
+        for (int k = 0; k < 3; k++) {
+            c[k] = d[k];
+            for (int j = 0; j < 3; j++) c[k] += b->m[3 * k + j] * 0.5f * (b->lo[j] + b->hi[j]);
+        }
+        grow = USE_ASSIST + USE_ASSIST_DIST * fminf(r->reach, sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+        t = ray_box(b, r->eye, fwd, grow);
+        how = HIT_NEAR;
+    }
+    if (t < 0.f || t > r->reach || t + grow > wall + USE_BEHIND) return HIT_NONE;
+    if (t <= 0.f) { /* the eye is in it: only when it is looked at, and what is in front of its middle goes first */
+        f32 c = 0.f;
+        for (int k = 0; k < 3; k++) {
+            f32 q = d[k];
+            for (int j = 0; j < 3; j++) q += b->m[3 * k + j] * 0.5f * (b->lo[j] + b->hi[j]);
+            c += q * fwd[k];
+        }
+        if (c < 0.f) return HIT_NONE;
+        t = fminf(c, r->reach);
+    }
+    *dist = t;
+    return how;
+}
 static int aimed_at(const OskQuestSys *qs, const QNearUse *n, const OskQuestUseRay *r, const f32 fwd[3], f32 wall, f32 *dist) {
     if (r->hit_ref == n->ref && r->hit_dist > 0.f && r->hit_dist <= r->reach) { *dist = r->hit_dist; return HIT_RAY; }
     Box b;
     const int boxed = box_of(qs, n, &b);
     const f32 d[3] = {n->pos[0] - r->eye[0], n->pos[1] - r->eye[1], n->pos[2] - r->eye[2]};
     const f32 far2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    const f32 ext = extent_of(n, boxed ? &b : NULL) + r->reach + USE_ASSIST + USE_ASSIST_DIST * r->reach;
     if (boxed) {
-        if (far2 > ext * ext) return HIT_NONE;
-        f32 t = ray_box(&b, r->eye, fwd, USE_TIGHT), grow = 0.f;
-        int how = HIT_BOUNDS;
-        if (t < 0.f) {
-            f32 c[3];
-            for (int k = 0; k < 3; k++) {
-                c[k] = d[k];
-                for (int j = 0; j < 3; j++) c[k] += b.m[3 * k + j] * 0.5f * (b.lo[j] + b.hi[j]);
+        int how = aim_box(n, r, fwd, wall, &b, d, far2, dist);
+        /* An activator's model can stand clear of where it is used from: dunVolunruudDoorActivator's bounds begin
+         * 112 units off the floor, above the eye, so the ray passes under them while its volume is in the way. Where
+         * the crosshair stops on the volume (XTRI 15), that is what is aimed at -- but behind everything else, because
+         * nothing is drawn there to look at: it wins only where the crosshair is on nothing of its own. */
+        if (how == HIT_NONE && boxed == 1) {
+            Box v;
+            if (trig_box_of(qs, n, &v) == 1) {
+                memcpy(v.pos, n->pos, 12);
+                if (aim_box(n, r, fwd, wall, &v, d, far2, dist) != HIT_NONE) how = HIT_VOLUME;
             }
-            grow = USE_ASSIST + USE_ASSIST_DIST * fminf(r->reach, sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
-            t = ray_box(&b, r->eye, fwd, grow);
-            how = HIT_NEAR;
         }
-        if (t < 0.f || t > r->reach || t + grow > wall + USE_BEHIND) return HIT_NONE;
-        if (t <= 0.f) { /* the eye is in it: only when it is looked at, and what is in front of its middle goes first */
-            f32 c = 0.f;
-            for (int k = 0; k < 3; k++) {
-                f32 q = d[k];
-                for (int j = 0; j < 3; j++) q += b.m[3 * k + j] * 0.5f * (b.lo[j] + b.hi[j]);
-                c += q * fwd[k];
-            }
-            if (c < 0.f) return HIT_NONE;
-            t = fminf(c, r->reach);
-        }
-        *dist = t;
         return how;
     }
+    const f32 ext = extent_of(n, NULL) + r->reach + USE_ASSIST + USE_ASSIST_DIST * r->reach;
     if (n->sphere[3] > 0.f) { /* no bounds in the records: the sphere of what is drawn there */
         if (far2 > ext * ext) return HIT_NONE;
         const f32 v[3] = {n->sphere[0] - r->eye[0], n->sphere[1] - r->eye[1], n->sphere[2] - r->eye[2]};
@@ -158,6 +181,12 @@ static int aimed_at(const OskQuestSys *qs, const QNearUse *n, const OskQuestUseR
     return HIT_CONE;
 }
 
+/* A claw door's rings and keyhole have gone into the ground; their bounds are where they were placed. */
+static int used_up(const OskQuestSys *qs, u32 ref) {
+    f32 v = 0.f;
+    return qs->cb.query && qs->cb.query(qs->cb.user, OSK_QASK_PROP_LAST, ref, 0, 0, NULL, &v) && v != 0.f;
+}
+
 u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out) {
     if (out) memset(out, 0, sizeof *out);
     if (!qs || !ray || qs->player_cell != qs->near_cell) return 0;
@@ -175,7 +204,7 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
         f32 d = 0.f;
         const int how = aimed_at(qs, n, ray, fwd, wall, &d);
         if (how == HIT_NONE || how > best_how || (how == best_how && d >= best_d)) continue;
-        if (osk_quest_ref_disabled(qs, n->ref) || osk_q_destroyed(qs, n->ref)) continue;
+        if (osk_quest_ref_disabled(qs, n->ref) || osk_q_destroyed(qs, n->ref) || used_up(qs, n->ref)) continue;
         best = n, best_how = how, best_d = d;
     }
     if (!best) return 0;
@@ -193,7 +222,7 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
 }
 int osk_quest_usable(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; qs && ref && i < qs->nnear; i++)
-        if (qs->near_use[i].ref == ref) return qs->near_use[i].use && !qs->near_use[i].gone && !osk_quest_ref_disabled(qs, ref) && !osk_q_destroyed(qs, ref);
+        if (qs->near_use[i].ref == ref) return qs->near_use[i].use && !qs->near_use[i].gone && !osk_quest_ref_disabled(qs, ref) && !osk_q_destroyed(qs, ref) && !used_up(qs, ref);
     return 0;
 }
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
@@ -311,13 +340,25 @@ QNearUse *osk_q_near_slot(OskQuestSys *qs, u32 ref, const f32 pos[3]) {
     memcpy(n->pos, pos, 12);
     return n;
 }
+/* Where a miner or a water carrier stands (1352 markers at the ore veins, named "This should not be visible"; 8 at the wells,
+ * "test"): the vein or a package puts somebody there. The crosshair offered them wherever it was just off the ore. */
+static int workers_only(const OskQuestSys *qs, u32 base) {
+    const OskScrBindForm *b = osk_script_bindings_find(qs->bind, base);
+    const OskScrBindAttach *at = b ? (const OskScrBindAttach *)((const u8 *)qs->bind + b->attach_off) : NULL;
+    for (u32 k = 0; at && k < b->attach_count; k++) {
+        const u32 c = at[k].class_name;
+        if (c != OSK_SCR_NONE && (c == osk_script_name(qs->vm, "mineorefurniturescript") || c == osk_script_name(qs->vm, "carryfurniturescript"))) return 1;
+    }
+    return 0;
+}
 /* What the thing is good for, from its records: 0 = nothing of interest. Only named activators are the player's to use (no
  * static, movable or not, has a name in Skyrim.esm): the 316 of those with scripts are worked by their activate parents. */
 int osk_q_near_judge(OskQuestSys *qs, u32 ref, u32 base, QNearUse *n) {
     const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, base);
     const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, base) != NULL;
     const OskRecTrig *box = a && qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, ref) : NULL;
-    const int use = a && !(box && box->flags & OSK_TRIG_F_WALKED_INTO) && (a->kind == FCC("TACT") || osk_q_use_does(qs, ref, base)) && !osk_quest_parent_only(qs, ref);
+    const int use = a && !(box && box->flags & OSK_TRIG_F_WALKED_INTO) && (a->kind == FCC("TACT") || osk_q_use_does(qs, ref, base)) && !osk_quest_parent_only(qs, ref) &&
+                    !(a->kind == FCC("FURN") && workers_only(qs, base));
     if (n) n->base = base, n->use = (u8)use, n->breaks = (u8)breaks;
     return use || breaks;
 }

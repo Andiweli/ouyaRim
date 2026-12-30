@@ -10,26 +10,32 @@
 // It prints "@@ BEGIN <n>" / "@@ END <n> ms" around each place and one line a problem:
 //   PROBLEM <tab> kind <tab> place <tab> ref <tab> x y z <tab> what was seen
 // The checks: floor (a hole under the navmesh), spawn (who is placed in the air or in a wall), island (the ways in are not
-// joined), wake (an enemy in plain view that does not mind), use (doors, levers, chains), take (containers, things),
+// joined), wake (an enemy in plain view that does not mind), talk (everybody answers, merchants sell), use (doors, levers, chains), take (containers, things),
 // step (one can walk from where he arrives), auto (doors that open by themselves), trap (plates and what breaks), walk (from the entrance to everywhere, with the stick), door (through the load doors and back).
 #include "ingame_harness.h"
 
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <map>
 #include <queue>
 #include <sstream>
 #include <unistd.h>
 
 extern "C" {
+#include "app/app_magic.h"
+#include "app/app_physics.h"
 #include "asset/pak.h"
 #include "game/collision.h"
+#include "inventory/inventory.h"
 #include "save/save.h"
 #include "game/player.h"
 #include <osk/actors.h>
 #include <osk/mesh.h>
 #include <osk/navmesh.h>
 #include <osk/records.h>
+#include <osk/records_parity.h>
+#include "game/rec_lookup.h"
 }
 
 struct Thing { u32 ref; std::string kind; };
@@ -222,6 +228,7 @@ static void quiet() { // whatever has come up
 }
 static bool back_in() { // to where one comes in, if he is somewhere else
     quiet();
+    if (osk_quest_player_controls(ig_qs()) & OSK_QCTL_MOVEMENT) ig_until(1800, [] { return !(osk_quest_player_controls(ig_qs()) & OSK_QCTL_MOVEMENT); }); // (a scene holds him: one has no other way out of it)
     if (here()) return true;
     return ig_travel(P->inside ? 0 : P->form, P->inside ? P->form : 0, P->at, P->heading, true); // (a cave's mouth beside it would take him out again)
 }
@@ -436,16 +443,210 @@ static void check_wake() {
             if (z < -1e8f || !ig_ray_clear({at.x, at.y, z + 110.f}, head)) continue;
             ig_stand({at.x, at.y, z + 6.f}, h);
             saw = true;
-            woke = ig_until(330, [&] { OskActorState s; return !osk_actors_get_loaded(a.ref_id, &s) || s.dead || s.combat || osk_quest_combat_target(ig_qs(), a.ref_id) != 0; });
+            for (int f = 0; f < 330 && !woke; f++) { // to and fro before it: who stands still in the dark may well stay unseen
+                OskInput in{};
+                in.lx = f % 40 < 20 ? 1.f : -1.f;
+                ig_step(in);
+                OskActorState s;
+                woke = !osk_actors_get_loaded(a.ref_id, &s) || s.dead || s.combat || osk_quest_combat_target(ig_qs(), a.ref_id) != 0;
+            }
         }
         if (saw && !woke) {
             osk_actors_get_loaded(a0.ref_id, &a);
-            problem("wake", a.ref_id, {a.pos[0], a.pos[1], a.pos[2]}, "%s is an enemy and does nothing with the player before it for 11 s (rests %u, package %08X, aggro range %.0f)",
+            problem("wake", a.ref_id, {a.pos[0], a.pos[1], a.pos[2]}, "%s is an enemy and does nothing with the player walking before it for 11 s (rests %u, package %08X, aggro range %.0f)",
                     osk_quest_ref_name(ig_qs(), a.ref_id), a.rests, osk_quest_ai_current_package(ig_qs(), a.ref_id), (double)osk_quest_actor_aggro_range(ig_qs(), a.ref_id, a.npc_id, 1024.f));
         }
         quiet();
     }
     std::printf("  wake: %d enemies\n", tried);
+}
+
+// ---------------------------------------------------------------- talk
+// Everybody here is spoken to. TALK lines in the log: who, what he greets with and what one can ask him (OSK_SWEEP_HOUR: at
+// what hour). A problem: he has a name and "Talk" over him and says nothing; a choice without words or there twice; a
+// merchant at his hours who does not sell, a trainer or an innkeeper whose line opens nothing.
+static bool has_any(const std::string &t, std::initializer_list<const char *> parts) {
+    return std::any_of(parts.begin(), parts.end(), [&](const char *p) { return t.find(p) != std::string::npos; });
+}
+static bool approach(u32 ref);
+static bool line_opens(u32 ref, const std::string &choice, OskUiScreen screen) {
+    if (!osk_dialogue_active() && !(ig_talk_to(ref) && ig_talk_choices())) return true; // (he has gone: nothing to say about it)
+    if (!ig_talk_pick(choice.substr(0, 40).c_str())) return true;
+    bool on = false;
+    for (int i = 0; i < 60 && !on; i++) {
+        if ((on = osk_ui_screen() == screen)) {
+            OskMerchantInfo mi{};
+            if (screen == OSK_UI_BARTER && osk_app_merchant(ref, &mi) && mi.own) {
+                ig_idle(40);
+                std::printf("  out of his pack, rows %.0f:", ig_movie("Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc.entryList.length"));
+                const OskInventory *inv = osk_loot_open(mi.chest, mi.base, OSK_CONT_KIND_CORPSE);
+                for (u32 k = 0; inv && k < inv->n; k++) {
+                    OskItemInfo it{};
+                    osk_items_get(inv->s[k].form, &it);
+                    std::printf(" %s x%d%s,", it.name, inv->s[k].count, inv->s[k].flags & OSK_INVF_EQUIPPED ? " (worn)" : "");
+                }
+                std::printf("\n");
+            }
+            break;
+        }
+        if (osk_dialogue_active() && !osk_dialogue_view()->speaking && osk_dialogue_view()->nchoices) break;
+        i % 3 == 2 ? (void)ig_press(OSK_BTN_CROSS, 9) : (void)ig_idle(10);
+    }
+    ig_menus_close();
+    return on;
+}
+// Everything he can be asked, one after another, and what comes of it (--only lines). LINE ref name asked answers what-else
+static void talk_through(u32 ref, const char *name, IgV3 at) {
+    std::set<std::string> asked;
+    const char *stuck = nullptr;
+    for (int round = 0, lost = 0; round < 60 && lost < 3 && here(); round++) {
+        if (!osk_dialogue_active() && !ig_talk_to(ref)) { lost++; ig_idle(60); continue; }
+        if (!ig_talk_choices(2400)) { lost++; ig_menus_close(); continue; }
+        const OskDialogueView *v = osk_dialogue_view();
+        std::string pick;
+        for (u32 i = 0; i < v->nchoices && pick.empty(); i++) if (v->choices[i] && !asked.count(v->choices[i])) pick = v->choices[i];
+        if (pick.empty()) break;
+        asked.insert(pick);
+        const u32 err = ig_script_stats().errors, gold = (u32)osk_inv_count(osk_inv_player(), 0xF), things = osk_inv_player()->n;
+        std::string says, else_;
+        if (!ig_talk_pick(pick.substr(0, 60).c_str())) { std::printf("LINE\t%08X\t%s\t%s\t(cannot be picked)\t\n", ref, name, pick.c_str()); ig_menus_close(); continue; }
+        std::string last;
+        for (int i = 0; i < 3600; i++) {
+            v = osk_dialogue_view();
+            if (osk_ui_box_active()) { else_ += " box"; (void)ig_box_answer(0); }
+            if (osk_ui_active() && osk_ui_screen() != OSK_UI_NONE) { else_ += " menu " + std::to_string((int)osk_ui_screen()); break; }
+            if (!osk_dialogue_active()) { else_ += " ends"; break; }
+            if (v->speaking && v->line && last != v->line) last = v->line, says += (says.empty() ? "" : " / ") + last;
+            if (!v->speaking && v->nchoices) break;
+            if (i == 3599) stuck = "the talk does not go on";
+            i % 40 == 39 ? (void)ig_press(OSK_BTN_CROSS, 2) : (void)ig_idle(1);
+        }
+        const OskScriptStats st = ig_script_stats();
+        if (st.errors != err) else_ += " script errors " + std::to_string(st.errors - err);
+        if ((u32)osk_inv_count(osk_inv_player(), 0xF) != gold) else_ += " gold " + std::to_string((s32)osk_inv_count(osk_inv_player(), 0xF) - (s32)gold);
+        if (osk_inv_player()->n != things) else_ += " things " + std::to_string((s32)osk_inv_player()->n - (s32)things);
+        std::printf("LINE\t%08X\t%s\t%s\t%s\t%s\n", ref, name, pick.c_str(), says.c_str(), else_.c_str());
+        if (stuck) { problem("lines", ref, at, "%s, asked \"%s\": %s", name, pick.c_str(), stuck); break; }
+        if (says.find('<') != std::string::npos) problem("lines", ref, at, "%s says \"%s\"", name, says.c_str());
+        if (st.errors != err) problem("lines", ref, at, "%s, asked \"%s\": a script stops with an error", name, pick.c_str());
+        if (osk_ui_active()) ig_menus_close();
+        if (pick.find("rent") != std::string::npos && gold != (u32)osk_inv_count(osk_inv_player(), 0xF)) { // he shows the way to it (JobInnkeeperFaction; not Delphine), and one may sleep there
+            ig_menus_close();
+            const u32 bed = (u32)ig_var(ref, "Bed", 0);
+            IgV3 b{};
+            const bool known = bed && ig_ref(bed, &b);
+            OskActorState h{};
+            f32 near = 1e9f;
+            std::string told;
+            for (int i = 0; i < 90 && known && near > 350.f; i++) {
+                ig_idle(30);
+                const char *sub = osk_dialogue_view()->subtitle;
+                if (sub && *sub && told.find(sub) == std::string::npos) told += std::string(" / ") + sub;
+                if (osk_actors_get(ref, &h)) near = std::fmin(near, ig_dist(b, {h.pos[0], h.pos[1], h.pos[2]}));
+            }
+            ig_idle(300);
+            const bool on = known && approach(bed);
+            const std::string offers = ig_prompt();
+            ig_notices_clear();
+            if (on) ig_press(OSK_BTN_CROSS, 2), ig_until(400, [] { return osk_ui_active() || ig_notices() != "none"; });
+            std::printf("  room: bed %08X, he comes within %.0f of it, says%s; offered %d \"%s\", then menu %d, \"%s\"\n", bed, (double)near, told.c_str(), on, offers.c_str(), (int)osk_ui_screen(), ig_notices().c_str());
+            if (on && osk_ui_screen() != OSK_UI_WAIT) problem("lines", bed, b, "the room rented from %s: one cannot sleep in it (%s)", name, ig_notices().c_str());
+            if (known && near > 600.f && osk_quest_in_faction(ig_qs(), ref, 0x5091B)) problem("lines", bed, b, "%s does not show the way to the room (%.0f)", name, (double)near);
+            ig_menus_close();
+        }
+        if (osk_quest_actor_hostile_by_nature(ig_qs(), ref, osk_quest_ref_base(ig_qs(), ref))) break;
+        OskActorState a;
+        if (!osk_actors_get_loaded(ref, &a) || a.dead || a.combat) break;
+    }
+    ig_menus_close();
+}
+static void check_talk() {
+    const bool all = !s_only.empty() && wants("lines"); // (long: only when asked for)
+    static std::set<u32> s_met;
+    const u32 GOLD = 0xF;
+    osk_inv_add(osk_inv_player(), GOLD, 5000, 0);
+    char cmd[64];
+    std::snprintf(cmd, sizeof cmd, "set gamehour to %s", getenv("OSK_SWEEP_HOUR") ? getenv("OSK_SWEEP_HOUR") : "12");
+    ig_console(cmd);
+    if (!P->inside || !back_in()) ig_idle(60); // (they go about their hour)
+    ig_idle(300);
+    int met = 0, mute = 0;
+    for (const OskActorState &a0 : ig_actors()) {
+        OskActorState a;
+        const std::string name = osk_quest_ref_name(ig_qs(), a0.ref_id);
+        if (met >= 60 || !here() || a0.ref_id == IG_PLAYER || name.empty() || s_met.count(a0.ref_id)) continue;
+        if (!osk_actors_get_loaded(a0.ref_id, &a) || a.dead || a.dragon || a.combat || osk_quest_actor_hostile_by_nature(ig_qs(), a.ref_id, a.npc_id)) continue;
+        if (!P->inside && std::hypot(a.pos[0] - P->at.x, a.pos[1] - P->at.y) > 6000.f) continue;
+        s_met.insert(a.ref_id);
+        quiet();
+        if (!ig_approach_actor(a.ref_id)) { std::printf("TALK\t%08X\t%08X\t%s\t(cannot be come near)\n", a.ref_id, a.npc_id, name.c_str()); continue; }
+        if (!ig_hud_says(name.c_str())) ig_idle(20);
+        const bool offered = ig_hud_says(name.c_str());
+        met++;
+        const bool on = ig_hud_says("Talk") && ig_talk_to(a.ref_id); // (a horse would be got on)
+        const IgV3 at = {a.pos[0], a.pos[1], a.pos[2]};
+        if (!on) {
+            OskActorState b = a;
+            osk_actors_get_loaded(a.ref_id, &b);
+            const char *bark = osk_dialogue_view()->subtitle;
+            std::printf("TALK\t%08X\t%08X\t%s\t(no talk) rests %u combat %u offered %d says \"%s\"\n", a.ref_id, a.npc_id, name.c_str(), b.rests, b.combat, offered, bark ? bark : "");
+            mute++;
+            continue;
+        }
+        const std::string greets = osk_dialogue_view()->line ? osk_dialogue_view()->line : "";
+        std::vector<std::string> ch;
+        if (getenv("OSK_SWEEP_TRACE")) for (int i = 0; i < 900 && osk_dialogue_active() && !osk_dialogue_view()->nchoices; i++) {
+            const OskDialogueView *v = osk_dialogue_view();
+            if (i % 15 == 0) std::printf("  %d: speaking %d voice %d/%d %.2f s turn %u \"%s\"\n", i, v->speaking, v->voice_playing, v->voice_state, (double)v->line_seconds, v->turn, v->line);
+            ig_idle(1);
+        }
+        if (ig_talk_choices(2400)) {
+            const OskDialogueView *v = osk_dialogue_view();
+            for (u32 i = 0; i < v->nchoices; i++) ch.push_back(v->choices[i] ? v->choices[i] : "");
+        }
+        bool sold = osk_ui_screen() == OSK_UI_BARTER, sells = false, elsewhere = false, may = false; // (a camp's quartermaster shows his things at once)
+        if (!sold && ch.empty()) sold = ig_until(120, [] { return osk_ui_screen() == OSK_UI_BARTER; });
+        if (all) {
+            std::printf("LINE\t%08X\t%s\t\t%s\t\n", a.ref_id, name.c_str(), greets.c_str());
+            talk_through(a.ref_id, name.c_str(), at);
+            continue;
+        }
+        std::printf("TALK\t%08X\t%08X\t%s\t%s\t", a.ref_id, a.npc_id, name.c_str(), greets.c_str());
+        for (const std::string &c : ch) std::printf("%s | ", c.c_str());
+        std::printf("\n");
+        if (greets.empty() && ch.empty()) problem("talk", a.ref_id, at, "%s: the talk begins and there is not a word", name.c_str());
+        if (greets.find('<') != std::string::npos) problem("talk", a.ref_id, at, "%s says \"%s\"", name.c_str(), greets.c_str());
+        for (size_t i = 0; i < ch.size(); i++) {
+            if (ch[i].empty() || ch[i].find('<') != std::string::npos) problem("talk", a.ref_id, at, "%s: choice %zu is \"%s\"", name.c_str(), i, ch[i].c_str());
+            for (size_t j = 0; j < i; j++) if (ch[i] == ch[j]) problem("talk", a.ref_id, at, "%s: \"%s\" is there twice", name.c_str(), ch[i].c_str());
+        }
+        for (const std::string &c : ch) {
+            if (!sold && has_any(c, {"for sale", "to sell", "you selling", "your wares", "your goods", "to trade", "to buy", "in stock", "you have available", "need some", "on the menu", "take a look at what", "looking to buy"})) sold = line_opens(a.ref_id, c, OSK_UI_BARTER), std::printf("  shop: \"%s\" %s\n", c.c_str(), sold ? "opens" : "does not open");
+            if (has_any(c, {"raining", "to train", "teach me"})) if (!line_opens(a.ref_id, c, OSK_UI_TRAIN)) std::printf("  training: \"%s\" does not open\n", c.c_str());
+        }
+        ig_menus_close();
+        const OskRecLookup *t = ui_tab("VEND");
+        const double days = osk_quest_game_days(ig_qs());
+        const f32 hour = (f32)((days - std::floor(days)) * 24.);
+        for (u32 i = 0; t && i < t->hdr.count; i++) {
+            OskMerchantInfo mi{};
+            if (!osk_quest_in_faction(ig_qs(), a.ref_id, t->keys[i]) || !osk_merchant_info(t->keys[i], &mi)) continue;
+            const OskRecFacx *f = osk_rec_facx(t->keys[i]);
+            u32 n = 0;
+            (void)osk_rec_facx_conds(t->keys[i], &n);
+            IgV3 q{};
+            osk_actors_get_loaded(a.ref_id, &a);
+            const f32 far = f && f->loc_type == OSK_PLVD_NEAR_REF && ig_ref(f->loc_form, &q) ? ig_dist(q, {a.pos[0], a.pos[1], a.pos[2]}) : 1e9f;
+            const bool there = f && (f->loc_type == OSK_PLVD_NEAR_SELF || (f->loc_type == OSK_PLVD_IN_CELL && f->loc_form == a.cell) || far < (f32)f->radius - 20.f);
+            const bool out = f && ((f->loc_type == OSK_PLVD_IN_CELL && f->loc_form != a.cell) || (f->loc_type == OSK_PLVD_NEAR_REF && far > (f32)f->radius + 200.f));
+            const bool open = osk_merchant_open_now(&mi, hour) != 0;
+            std::printf("  merchant %08X %u..%u open %d there %d out %d (%.0f of %u) conditions %u chest %08X sold %d\n", t->keys[i], mi.start_hour, mi.end_hour, open, there, out, (double)far, f ? f->radius : 0u, n, mi.chest, sold);
+            sells |= open && there && !n, elsewhere |= out || !open, may |= open && !out;
+        }
+        if (sells && !sold) problem("talk", a.ref_id, at, "%s is a merchant at his place and hour (%.1f) and no line opens the shop; he says \"%s\"", name.c_str(), (double)hour, greets.c_str());
+        if (sold && elsewhere && !may) problem("talk", a.ref_id, at, "%s sells out of his hours or away from his shop (%.1f)", name.c_str(), (double)hour);
+    }
+    std::printf("  talk: %d people, %d without a talk\n", met, mute);
 }
 
 // ---------------------------------------------------------------- use
@@ -478,6 +679,36 @@ static bool in_view(IgV3 feet, IgV3 at, u32 ref, f32 size) {
     OskRayHit h;
     return !osk_collision_raycast(osk_app_collision(), o, d, l, &h) || owner_ref(h.owner) == ref || h.distance > l - std::fmin(size, 60.f) - 6.f;
 }
+// Points all over a thing where it lies now, and which of them the crosshair would find it at from there: in a heap of
+// sacks only a corner shows.
+static std::vector<IgV3> points_of(u32 ref, u32 cell, u32 index, const f32 m[12]) {
+    std::vector<IgV3> out;
+    f32 mn[3], mx[3];
+    (void)ref;
+    if (!osk_world_ref_bounds(cell, index, mn, mx)) return out;
+    for (f32 z : {0.5f, 0.9f, 0.1f})
+        for (f32 x : {0.5f, 0.12f, 0.88f, 0.3f, 0.7f})
+            for (f32 y : {0.5f, 0.12f, 0.88f, 0.3f, 0.7f}) {
+                const f32 p[3] = {mn[0] + x * (mx[0] - mn[0]), mn[1] + y * (mx[1] - mn[1]), mn[2] + z * (mx[2] - mn[2])};
+                out.push_back({m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7], m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]});
+            }
+    return out;
+}
+static bool picked_from(IgV3 feet, IgV3 at, u32 ref) {
+    const f32 eye[3] = {feet.x, feet.y, feet.z + 112.f};
+    const f32 l = ig_dist({eye[0], eye[1], eye[2]}, at);
+    if (l < 1.f || l > 175.f) return false;
+    const f32 d[3] = {(at.x - eye[0]) / l, (at.y - eye[1]) / l, (at.z - eye[2]) / l};
+    OskRayHit h;
+    OskWorldItemTarget t;
+    return osk_witems_pick(eye, d, 180.f, osk_collision_raycast(osk_app_collision(), eye, d, 244.f, &h) ? h.distance : 1e9f, &t) && t.ref == ref;
+}
+static void quiet();
+static void put(IgV3 at, f32 heading) { // there, with nobody talking to him (a guard who wants his fine, "Halt!")
+    quiet();
+    ig_stand(at, heading);
+    if (osk_dialogue_active()) quiet();
+}
 static bool approach(u32 ref) { // from where one can stand: the navmesh round it, else any floor
     IgV3 at;
     const OskWorldCell *cell;
@@ -487,7 +718,32 @@ static bool approach(u32 ref) { // from where one can stand: the navmesh round i
     f32 m[12];
     IgV3 mid = {r.sphere[0], r.sphere[1], r.sphere[2]};
     if (osk_world_ref_matrix(ref, m)) mid.x += m[3] - at.x, mid.y += m[7] - at.y, mid.z += m[11] - at.z, at = {m[3], m[7], m[11]}; // (it was moved)
-    const f32 size = r.sphere[3];
+    if (app_phys_pose(ref, m)) mid.x += m[3] - at.x, mid.y += m[7] - at.y, mid.z += m[11] - at.z, at = {m[3], m[7], m[11]}; // (or fell)
+    const f32 size = r.sphere[3] > 0.f ? r.sphere[3] : 40.f; // (a volume: no model, so no sphere)
+    const std::vector<IgV3> all = osk_witems_ref_candidate(&r) || r.flags & OSK_REFF_CONTAINER ? points_of(ref, cell->id, index, m) : std::vector<IgV3>();
+    if (getenv("OSK_SWEEP_TRACE") && !all.empty()) {
+        f32 w[12], mn[3], mx[3];
+        osk_world_ref_bounds(cell->id, index, mn, mx);
+        std::printf("  %08X: fell %d, at %.0f %.0f %.0f, middle %.0f %.0f %.0f, bounds %.1f %.1f %.1f to %.1f %.1f %.1f, enabled %d taken %d\n", ref, app_phys_pose(ref, w), (double)at.x, (double)at.y, (double)at.z, (double)all[0].x, (double)all[0].y, (double)all[0].z,
+                    (double)mn[0], (double)mn[1], (double)mn[2], (double)mx[0], (double)mx[1], (double)mx[2], osk_world_ref_enabled(cell->id, index), osk_witems_is_taken(ref));
+    }
+    int found = 0;
+    for (f32 d : {90.f, 60.f, 120.f, 150.f, 35.f})
+        for (int k = 0; k < 16 && found < 6 && !all.empty(); k++) {
+            const f32 h = (f32)k * (f32)M_PI / 8.f;
+            IgV3 from = {mid.x - std::sin(h) * d, mid.y - std::cos(h) * d, at.z};
+            const s32 t = tri_at(from, 24.f);
+            if (t < 0 || std::fabs(s_tri[(size_t)t].mid.z - at.z) > 250.f) continue;
+            from.z = floor_under({from.x, from.y, s_tri[(size_t)t].mid.z}, 60.f, 200.f);
+            if (from.z < -1e8f) continue;
+            for (const IgV3 &a : all) {
+                if (!picked_from(from, a, ref)) continue;
+                found++;
+                put({from.x, from.y, from.z + 4.f}, h);
+                if (ig_aim(a, 30) == ref) return true;
+                break;
+            }
+        }
     int tries = 0;
     for (int mesh = 1; mesh >= 0; mesh--)
         for (f32 d : {90.f, 130.f, 60.f, 165.f})
@@ -504,10 +760,21 @@ static bool approach(u32 ref) { // from where one can stand: the navmesh round i
                 for (const IgV3 &a : {mid, IgV3{at.x, at.y, at.z + 40.f}, IgV3{at.x, at.y, at.z + 5.f}, IgV3{mid.x, mid.y, mid.z + 0.4f * size}}) {
                     if (!in_view(from, a, ref, size)) continue;
                     tries++;
-                    ig_stand({from.x, from.y, from.z + 4.f}, h);
-                    if (ig_aim(a, 20) == ref) return true;
+                    put({from.x, from.y, from.z + 4.f}, h);
+                    const u32 got = ig_aim(a, 20);
+                    if (got == ref) return true;
+                    if (getenv("OSK_SWEEP_TRACE")) {
+                        const IgV3 p = ig_player(), eye = {from.x, from.y, from.z + 112.f};
+                        const f32 l = ig_dist(eye, a), o[3] = {eye.x, eye.y, eye.z}, dir[3] = {(a.x - eye.x) / l, (a.y - eye.y) / l, (a.z - eye.z) / l};
+                        OskRayHit hit{};
+                        const bool hits = osk_collision_raycast(osk_app_collision(), o, dir, l, &hit);
+                        std::printf("  %08X from %.0f %.0f %.0f (is at %.0f %.0f %.0f), %.0f away, size %.0f: offered %08X \"%s\", the ray hits %08X at %.0f\n", ref, (double)from.x, (double)from.y, (double)from.z,
+                                    (double)p.x, (double)p.y, (double)p.z, (double)l, (double)size, got, ig_prompt().c_str(), hits ? owner_ref(hit.owner) : 0u, hits ? (double)hit.distance : 0.);
+                    }
                 }
             }
+    if (getenv("OSK_SWEEP_TRACE")) std::printf("  %08X: the pick finds it at %d of %zu points,\n", ref, found, all.size());
+    if (getenv("OSK_SWEEP_TRACE")) std::printf("  %08X: nothing after %d tries, at %.0f %.0f %.0f, middle %.0f %.0f %.0f, size %.0f\n", ref, tries, (double)at.x, (double)at.y, (double)at.z, (double)mid.x, (double)mid.y, (double)mid.z, (double)size);
     return false;
 }
 static void unlock(u32 ref) {
@@ -516,6 +783,19 @@ static void unlock(u32 ref) {
     ig_console(line);
     ig_console("unlock");
     ig_console("prid");
+}
+// What has no shape but in the editor is offered to nobody: the marker a miner stands at ("This should not be visible"), what
+// links two traps. Seats and those who only speak are meant to be found there.
+static void check_hidden() {
+    int n = 0;
+    each_ref([&](const OskWorldCell &, u32, const OskCellRef &r) {
+        if (!(r.flags & OSK_REFF_MARKER) || !osk_quest_usable(ig_qs(), r.form_id) || osk_quest_ref_kind(ig_qs(), r.form_id) == OSK_FOURCC('T', 'A', 'C', 'T')) return;
+        const char *what = osk_quest_ref_name(ig_qs(), r.form_id);
+        if (std::strstr(what, "Rack") || std::strstr(what, "Plaque") || std::strstr(what, "Slot") || std::strstr(what, "Snowbank")) return; // (a volume drawn over what one sees)
+        n++;
+        problem("hidden", r.form_id, {r.pos[0], r.pos[1], r.pos[2]}, "can be used (\"%s\")", osk_quest_ref_name(ig_qs(), r.form_id));
+    });
+    std::printf("  hidden: %d\n", n);
 }
 static void check_use() {
     struct Use { u32 ref; IgV3 at; u32 flags; };
@@ -564,7 +844,7 @@ static void check_use() {
 
 // ---------------------------------------------------------------- take
 static void check_take() {
-    int boxes = 0, items = 0;
+    int boxes = 0, items = 0, books = 0;
     std::vector<std::pair<u32, IgV3>> cont;
     each_ref([&](const OskWorldCell &, u32, const OskCellRef &r) {
         if (r.flags & OSK_REFF_CONTAINER && !(r.flags & OSK_REFF_MARKER) && !osk_quest_parent_only(ig_qs(), r.form_id)) cont.push_back({r.form_id, {r.pos[0], r.pos[1], r.pos[2]}});
@@ -591,14 +871,25 @@ static void check_take() {
         const OskWorldCell *cell;
         u32 i;
         if (t.kind != "item" || !ig_ref(t.ref, &at, &cell, &i) || !osk_world_ref_enabled(cell->id, i)) continue;
+        if (!osk_item_shown(cell->refs[i].base_form_id)) continue; // (without a name, as the plain knife and fork: not for the player)
         if (!here() && !back_in()) break;
         items++;
         if (!approach(t.ref)) { problem("take", t.ref, at, "the crosshair never offers this thing"); continue; }
+        const bool tome = ig_prompt().find("Spell Tome") != std::string::npos; // (taken, never read where it lies)
+        const u32 base = cell->refs[i].base_form_id;
+        const s32 had = osk_inv_count(osk_inv_player(), base);
+        const auto gone = [&] { return !osk_world_ref_enabled(cell->id, i); };
         ig_press(OSK_BTN_CROSS, 0);
-        if (!ig_until(40, [&] { return !osk_world_ref_enabled(cell->id, i) || osk_ui_active(); })) problem("take", t.ref, at, "CROSS does not take it (\"%s\", %s)", ig_prompt().c_str(), ig_notices().c_str());
+        if (!ig_until(40, [&] { return gone() || osk_ui_active(); })) problem("take", t.ref, at, "CROSS does not take it (\"%s\", %s)", ig_prompt().c_str(), ig_notices().c_str());
+        else if (osk_ui_screen() == OSK_UI_BOOK) { // read, and taken out of the menu
+            books++;
+            if (tome) problem("take", t.ref, at, "a spell tome is opened");
+            ig_idle(20), ig_press(OSK_BTN_CROSS, 0);
+            if (!ig_until(40, [&] { return gone() && !osk_ui_active(); }) || osk_inv_count(osk_inv_player(), base) <= had) problem("take", t.ref, at, "CROSS does not take the open book (gone %d, menu %d, has %d of %d)", (int)gone(), (int)osk_ui_active(), (int)osk_inv_count(osk_inv_player(), base), (int)had);
+        } else if (tome && osk_inv_count(osk_inv_player(), base) <= had) problem("take", t.ref, at, "a spell tome, not taken");
         quiet();
     }
-    std::printf("  take: %d containers of %zu, %d things\n", boxes, cont.size(), items);
+    std::printf("  take: %d containers of %zu, %d things, %d books read\n", boxes, cont.size(), items, books);
 }
 
 // ---------------------------------------------------------------- trap
@@ -620,6 +911,12 @@ static void check_traps() {
             bool any = false;
             ig_stand({at.x, at.y, (z > -1e8f ? z : at.z) + 8.f}, 0.f);
             for (int k = 0; k < 60 && !any; k++) ig_idle(1), any = changed(a, look());
+            if (!any && getenv("OSK_SWEEP_TRACE")) {
+                OskWorldPropState st{};
+                osk_world_prop_state(t.ref, &st);
+                std::printf("  %08X: he stands at %.0f %.0f %.0f, the floor %.0f, it %.0f %.0f %.0f; script %llu, now \"%s\" (animating %d), %u in it\n", t.ref, (double)ig_player().x, (double)ig_player().y, (double)ig_player().z, (double)z,
+                            (double)at.x, (double)at.y, (double)at.z, (unsigned long long)(look().script - a.script), st.anim ? st.anim : "", st.animating, 0u);
+            }
             if (!any) problem("trap", t.ref, at, "stepping on it sets nothing off");
         } else {
             webs++;
@@ -683,8 +980,22 @@ static bool open_way(IgV3 to) { // what stands before him: a door is opened, a g
             unlock(ref);
             ig_aim({r.sphere[0], r.sphere[1], p.z + 70.f}, 20);
             if (ig_offered() != ref) ig_aim({to.x, to.y, p.z + 80.f}, 15);
+            if (ig_offered() != ref) ig_aim({at.x, at.y, p.z + 70.f}, 15);
+            if (ig_offered() != ref && approach(ref)) { // (too near to it to look at it)
+                ig_press(OSK_BTN_CROSS, 0);
+                ig_idle(75);
+                quiet();
+                if (here()) ig_stand(p, 0.f);
+                return true;
+            }
             ig_press(OSK_BTN_CROSS, 0);
             ig_idle(75);
+            if (getenv("OSK_SWEEP_TRACE")) {
+                OskWorldPropState st{};
+                const IgV3 q = ig_player();
+                osk_world_prop_state(ref, &st);
+                std::printf("  opens %08X from %.0f %.0f %.0f, offered %08X \"%s\", said %s; now %s value %.2f moving %d, menu %d talk %d\n", ref, (double)q.x, (double)q.y, (double)q.z, ig_offered(), ig_prompt().c_str(), ig_notices().c_str(), st.anim ? st.anim : "-", (double)st.value, st.animating, (int)osk_ui_active(), (int)osk_dialogue_active());
+            }
             quiet();
             return true;
         }
@@ -719,6 +1030,12 @@ static bool walk_way(const std::vector<IgV3> &w, u32 goal, std::vector<IgV3> &st
                 f32 far_;
                 const u32 by = blocker(p, to, &far_);
                 stuck_at.push_back(p);
+                if (getenv("OSK_SWEEP_TRACE")) // what is there on the way, height by height
+                    for (f32 up = 4.f; up < 130.f; up += 12.f) {
+                        const f32 l = std::hypot(to.x - p.x, to.y - p.y), o[3] = {p.x, p.y, p.z + up}, dir[3] = {(to.x - p.x) / l, (to.y - p.y) / l, 0.f};
+                        OskRayHit hit;
+                        if (osk_collision_raycast(osk_app_collision(), o, dir, 90.f, &hit)) std::printf("  +%.0f: %.0f to %08X normal %.2f %.2f %.2f\n", (double)up, (double)hit.distance, owner_ref(hit.owner), (double)hit.normal[0], (double)hit.normal[1], (double)hit.normal[2]);
+                    }
                 if (fell) problem("walk", 0, to, "on the way to %08X he falls from here to %.0f %.0f %.0f", goal, (double)p.x, (double)p.y, (double)p.z);
                 else problem("walk", by > 1 ? by : 0, p, "stuck on the way to %08X, next %.0f %.0f %.0f; before him: %s", goal, (double)to.x, (double)to.y, (double)to.z,
                              by > 1 ? "the thing named here" : by ? "the ground" : "nothing solid");
@@ -794,6 +1111,8 @@ static void check_doors() {
         if (!ig_ref(d.first, &pos, &cell, &i)) continue;
         const OskDoorLink *l = osk_world_door_for_ref(cell->id, i);
         if (!l || osk_quest_parent_only(ig_qs(), d.first) || !osk_world_ref_enabled(cell->id, i)) continue; // (Solitude's gate has a twin, one of them is off)
+        const u32 base = cell->refs[i].base_form_id;
+        if (base == 0x31897 || base == 0x180D8 || base == 0x351EB) continue; // (one walks into those: check_auto)
         if (l->flags & OSK_DOORLINK_DEST_UNRESOLVED) { problem("door", d.first, pos, "it leads nowhere (its other side %08X is not in the data)", l->dest_door_form_id); continue; }
         const OskDoorLink want = *l;
         unlock(d.first);
@@ -840,17 +1159,24 @@ static void check_doors() {
         if (ig_frame()->location_form != there) { problem("door", d.first, pos, "it leads to %08X, should be %08X", ig_frame()->location_form, there); continue; }
         ig_idle(30);
         const IgV3 p = ig_player(), to = {want.dest_pos[0], want.dest_pos[1], want.dest_pos[2]};
-        if (std::hypot(p.x - to.x, p.y - to.y) > 60.f || std::fabs(p.z - to.z) > 100.f)
+        if (std::hypot(p.x - to.x, p.y - to.y) > 60.f || std::fabs(p.z - to.z) > 100.f) {
+            if (getenv("OSK_SWEEP_TRACE"))
+                for (int k = 0; k < 17; k++) {
+                    const f32 h = (f32)k * (f32)M_PI / 4.f, rr = k < 8 ? 40.f : k < 16 ? 90.f : 0.f;
+                    const IgV3 q = {to.x + std::sin(h) * rr, to.y + std::cos(h) * rr, to.z};
+                    std::printf("  out %08X %+.0f %+.0f: floor at %.0f\n", d.first, (double)(q.x - to.x), (double)(q.y - to.y), (double)floor_under(q, 100.f, 400.f));
+                }
             problem("door", d.first, pos, "he should come out at %.0f %.0f %.0f of %08X, is at %.0f %.0f %.0f", (double)to.x, (double)to.y, (double)to.z, there, (double)p.x, (double)p.y, (double)p.z);
-        else { // and can he walk off?
+        } else { // and can he walk off?
             f32 most = 0.f;
             for (int k = 0; k < 24 && most < 60.f; k++) {
                 if (!(k % 8)) quiet(), ig_idle(k ? 90 : 1);
                 ig_stand(p, 0.f);
                 const f32 h = (f32)k * (f32)M_PI / 4.f;
-                ig_walk_to({p.x + std::sin(h) * 200.f, p.y + std::cos(h) * 200.f, p.z}, 40.f, 25);
+                ig_walk_to({p.x + std::sin(h) * 200.f, p.y + std::cos(h) * 200.f, p.z}, 40.f, 45);
                 if (ig_frame()->transition != OSK_APP_TRANSITION_NONE) break;
                 most = std::fmax(most, std::hypot(ig_player().x - p.x, ig_player().y - p.y));
+                if (getenv("OSK_SWEEP_TRACE")) std::printf("  away %d: at %.0f %.0f %.0f\n", k, (double)ig_player().x, (double)ig_player().y, (double)ig_player().z);
             }
             if (most < 60.f && ig_frame()->transition == OSK_APP_TRANSITION_NONE) problem("door", d.first, pos, "behind it, at %.0f %.0f %.0f of %08X, he cannot walk away (%.0f units at most, menu %d, talk %d)", (double)p.x, (double)p.y, (double)p.z, there, (double)most, (int)osk_ui_active(), (int)osk_dialogue_active());
         }
@@ -915,7 +1241,7 @@ static void check_step() {
         if (k == 8) quiet(), ig_idle(90);
         ig_stand({p.x, p.y, p.z + 4.f}, 0.f);
         const f32 h = (f32)k * (f32)M_PI / 4.f;
-        ig_walk_to({p.x + std::sin(h) * 200.f, p.y + std::cos(h) * 200.f, p.z}, 40.f, 25);
+        ig_walk_to({p.x + std::sin(h) * 200.f, p.y + std::cos(h) * 200.f, p.z}, 40.f, 45);
         if (ig_frame()->transition != OSK_APP_TRANSITION_NONE) { ig_settle(ig_frame()->transitions_done); return; }
         most = std::fmax(most, std::hypot(ig_player().x - p.x, ig_player().y - p.y));
     }
@@ -935,6 +1261,380 @@ static void check_step() {
     if (most < 60.f) problem("step", 0, p, "he cannot walk away from here (%.0f units at most, menu %d, talk %d)", (double)most, (int)osk_ui_active(), (int)osk_dialogue_active());
 }
 
+// ---------------------------------------------------------------- things
+// What comes of drinking, eating and wearing: OSK_SWEEP_THINGS=FILE names them ("A form" eaten or drunk, "W form" worn, "B form"
+// an ability, a blessing or a disease he gets, "K form" a perk), in any
+// one place. THING kind form name tab the values that change and by how much, tab the effects listed, tab what is left when it
+// is off again. scripts/things_sweep.py makes the list and compares with the records.
+struct Values { f32 av[OSK_AV_NAMED_COUNT]; OskInvEnchBonuses b; };
+static Values values() {
+    Values v{};
+    for (int i = 0; i < OSK_AV_NAMED_COUNT; i++) (void)osk_quest_actor_value(ig_qs(), IG_PLAYER, i, 0, &v.av[i]);
+    for (int i = 24; i < 27; i++) v.av[i] = osk_app_player_get_av(i); // (now, not the most)
+    osk_inv_total_bonuses(&v.b);
+    return v;
+}
+static std::string differ(const Values &a, const Values &b) {
+    std::string t;
+    char w[80];
+    for (int i = 0; i < OSK_AV_NAMED_COUNT; i++)
+        if (std::fabs(a.av[i] - b.av[i]) > 0.009f) std::snprintf(w, sizeof w, "%s%s%+.2f", t.empty() ? "" : " ", osk_av_names[i], (double)(b.av[i] - a.av[i])), t += w;
+    const size_t n = (offsetof(OskInvEnchBonuses, waterbreathing) - offsetof(OskInvEnchBonuses, school_cost_pct)) / 4;
+    for (size_t i = 0; i < n; i++) {
+        const f32 d = b.b.school_cost_pct[i] - a.b.school_cost_pct[i];
+        if (std::fabs(d) > 0.009f) std::snprintf(w, sizeof w, "%sB%zu%+.2f", t.empty() ? "" : " ", i, (double)d), t += w;
+    }
+    if (a.b.waterbreathing != b.b.waterbreathing) t += " Bwater";
+    if (a.b.invisibility != b.b.invisibility) t += " Binvisible";
+    return t;
+}
+static void check_things(const char *file) {
+    std::ifstream f(file);
+    char kind;
+    std::string form;
+    OskInventory *own = osk_inv_player();
+    ig_console("tgm"); // (mortal again)
+    for (u32 i = 0; i < own->n; i++) if (own->s[i].flags & OSK_INVF_EQUIPPED) (void)osk_inv_equip(own->s[i].form, 0);
+    ig_idle(10);
+    while (f >> kind >> form) {
+        const u32 id = (u32)std::strtoul(form.c_str(), nullptr, 16);
+        OskItemInfo it{};
+        osk_items_get(id, &it);
+        osk_inv_end_effects();
+        for (int av : {24, 25, 26}) osk_quest_actor_value_set(ig_qs(), IG_PLAYER, osk_av_names[av], OSK_QAV_SET, 300.f), osk_quest_actor_value_set(ig_qs(), IG_PLAYER, osk_av_names[av], OSK_QAV_MOD, 1000.f);
+        ig_idle(20);
+        if (kind == 'A') for (const char *av : {"Health", "Magicka", "Stamina"}) osk_quest_actor_value_set(ig_qs(), IG_PLAYER, av, OSK_QAV_MOD, -150.f);
+        ig_idle(20);
+        const Values a = values();
+        const bool given = kind == 'B' || kind == 'K';
+        const auto perk = [&](const char *how) { char l[64]; std::snprintf(l, sizeof l, "player.%s %08x", how, id); return (int)!ig_console(l); };
+        if (!given) osk_inv_add(osk_inv_player(), id, 1, 0);
+        const int r = kind == 'K' ? perk("addperk") : kind == 'B' ? (osk_quest_add_spell(ig_qs(), IG_PLAYER, id, 1), 0) : kind == 'A' ? (int)osk_inv_use(id) : (int)osk_inv_equip(id, 1);
+        ig_idle(20);
+        const Values b = values();
+        OskInvEffect e[32];
+        const u32 n = osk_inv_effect_list(e, 32);
+        std::string listed;
+        char w[64];
+        for (u32 i = 0; i < n; i++) if (e[i].form == id || kind == 'A') std::snprintf(w, sizeof w, "%08X %.1f %.0f s; ", e[i].mgef, (double)e[i].mag, (double)e[i].left), listed += w;
+        if (kind == 'K') (void)perk("removeperk");
+        else if (kind == 'B') osk_quest_add_spell(ig_qs(), IG_PLAYER, id, 0);
+        else if (kind == 'W') (void)osk_inv_equip(id, 0);
+        else osk_inv_end_effects();
+        if (!given) osk_inv_remove(osk_inv_player(), id, 1);
+        ig_idle(20);
+        std::printf("THING\t%c\t%08X\t%s\t%d\t%s\t%s\t%s\n", kind, id, it.name, r, differ(a, b).c_str(), listed.c_str(), differ(a, values()).c_str());
+    }
+}
+
+// What comes of casting: OSK_SWEEP_SPELLS=FILE names them ("S form" a spell or power, "C form" a scroll, "V form" a shout, "E form" an
+// enchanted weapon he strikes or shoots with, "P form" a poison on his blade, "T form" a staff), each cast by the player at a bandit before him. SPELL kind form tab what happened tab what it took of his magicka tab the most and
+// the least his own values went from before tab the bandit's tab the effects seen on him tab on the bandit. scripts/spells_sweep.py.
+static std::map<std::string, std::pair<f32, f32>> s_span[2];
+static f32 s_av0[2][OSK_AV_NAMED_COUNT];
+static std::map<std::string, std::string> s_eff[2];
+static f32 s_drawn, s_last;
+static void span_look(u32 foe, bool first) {
+    for (int w = 0; w < 2; w++)
+        for (int i = 0; i < OSK_AV_NAMED_COUNT; i++) {
+            f32 v = 0.f;
+            if (!w && i >= 24 && i < 27) v = osk_app_player_get_av(i);
+            else (void)osk_quest_actor_value(ig_qs(), w ? foe : IG_PLAYER, i, 0, &v);
+            if (first) { s_av0[w][i] = v; continue; }
+            const f32 d = v - s_av0[w][i];
+            if (std::fabs(d) < 0.009f) continue;
+            auto &r = s_span[w][osk_av_names[i]];
+            r.first = std::fmin(r.first, d), r.second = std::fmax(r.second, d);
+        }
+    const f32 m = osk_app_player_get_av(25);
+    if (!first && m < s_last) s_drawn += s_last - m;
+    s_last = m;
+    const OskMagic *g = app_magic_state();
+    for (u32 i = 0; g && i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        const OskMagicActive &a = g->active[i];
+        if (!a.kind || (a.target && a.target != foe)) continue;
+        char k[16], t[64];
+        std::snprintf(k, sizeof k, "%08X", (unsigned)a.mgef);
+        std::snprintf(t, sizeof t, "%.1f %.0f s", (double)a.magnitude, (double)a.remaining);
+        s_eff[a.target != 0].emplace(k, t);
+    }
+}
+static std::string span_say(int w) {
+    std::string t;
+    char b[96];
+    for (auto &e : s_span[w]) std::snprintf(b, sizeof b, "%s%s%+.2f/%+.2f", t.empty() ? "" : " ", e.first.c_str(), (double)e.second.first, (double)e.second.second), t += b;
+    return t;
+}
+static std::string eff_say(int w) {
+    std::string t;
+    for (auto &e : s_eff[w]) t += e.first + " " + e.second + "; ";
+    return t;
+}
+static bool bow_of(u32 form) { OskItemInfo it{}; return osk_items_get(form, &it) && (it.anim_type == 7 || it.anim_type == 9 || it.anim_type == 12); }
+static void check_spells(const char *file) {
+    std::ifstream f(file);
+    char kind;
+    std::string form;
+    ig_console("tgm"); // (mortal again)
+    ig_console("tcai"); // (nobody strikes him meanwhile)
+    const IgV3 home = ig_player();
+    f32 hd = 0.f;
+    for (int k = 0; k < 16; k++) { // where he sees farthest
+        const f32 h = (f32)k * 0.3927f;
+        if (ig_ray_clear({home.x, home.y, home.z + 100.f}, {home.x + 900.f * std::sin(h), home.y + 900.f * std::cos(h), home.z + 100.f})) { hd = h; break; }
+    }
+    while (f >> kind >> form) {
+        const u32 id = (u32)std::strtoul(form.c_str(), nullptr, 16);
+        std::printf("  casts %c %08X\n", kind, id);
+        app_magic_time_passes(1e6f);
+        quiet();
+        ig_stand(home, hd);
+        for (int av : {24, 25, 26}) osk_quest_actor_value_set(ig_qs(), IG_PLAYER, osk_av_names[av], OSK_QAV_SET, av == 25 ? 3000.f : 500.f), osk_quest_actor_value_set(ig_qs(), IG_PLAYER, osk_av_names[av], OSK_QAV_MOD, 5000.f);
+        ig_idle(2);
+        for (int av : {24, 26}) osk_quest_actor_value_set(ig_qs(), IG_PLAYER, osk_av_names[av], OSK_QAV_MOD, -300.f);
+        const bool blade = kind == 'P' || (kind == 'E' && !bow_of(id)), item = blade || kind == 'E' || kind == 'T' || kind == 'C';
+        const f32 off = blade ? 95.f : 260.f, p[3] = {home.x + off * std::sin(hd), home.y + off * std::cos(hd), home.z + 20.f};
+        const u32 foe = osk_quest_spawn(ig_qs(), 0x0001BCD8u, p, hd + 3.14159f, 0);
+        const auto body = [&](IgV3 *c) { OskActorState s; if (!osk_actors_get_loaded(foe, &s)) return false; *c = {s.pos[0], s.pos[1], s.pos[2] + 0.55f * (s.cap_height > 0.f ? s.cap_height : 100.f)}; return true; };
+        IgV3 at{};
+        if (!ig_until(600, [&] { return body(&at) && osk_combatant_get(foe); })) { std::printf("SPELL\t%c\t%08X\tnobody to cast at\t0\t\t\t\t\n", kind, id); continue; }
+        if (OskCombatant *c = osk_combatant_get(foe)) c->av.base[OSK_AV_HEALTH] = c->av.cur[OSK_AV_HEALTH] = 20000.f, c->av.base[OSK_AV_MAGICKA] = c->av.cur[OSK_AV_MAGICKA] = c->av.base[OSK_AV_STAMINA] = c->av.cur[OSK_AV_STAMINA] = 5000.f;
+        bool had = app_magic_knows(id) != 0;
+        if (kind == 'V') {
+            osk_quest_add_spell(ig_qs(), IG_PLAYER, id, 1), ig_idle(40); // (its words: OSK_SHOUT_WORDS)
+        } else if (kind == 'S' && !had) app_magic_learn(id);
+        u32 button = OSK_BTN_R;
+        if (item) {
+            const u32 hold = kind == 'P' ? 0x12EB7u : id;
+            ig_lower(), osk_inv_add(osk_inv_player(), hold, 1, 0);
+            if (kind == 'E' && !blade) osk_inv_add(osk_inv_player(), 0x1397Du, 20, 0), osk_inv_equip(0x1397Du, 1);
+            osk_inv_equip(hold, 1), app_magic_weapon_taken(), ig_idle(10);
+            if (kind == 'P') osk_inv_add(osk_inv_player(), id, 1, 0), osk_inv_apply_poison(hold, id);
+            for (int i = 0; i < 3 && !osk_app_combat_info()->weapon_drawn; i++) ig_press(OSK_BTN_SQUARE, 45);
+        }
+        else ig_arm(kind == 'V' ? IG_SHOUT : IG_SPELL, id);
+        if (kind == 'V' || (app_magic_held(1) != id && kind == 'S')) button = OSK_BTN_SQUARE; // (a power: the voice slot)
+                app_magic_set_voice_recovery(0.f);
+        body(&at), ig_aim(at, 12);
+        if (getenv("OSK_SWEEP_TRACE")) {
+            const IgV3 me = ig_player();
+            OskActorState st;
+            osk_actors_get_loaded(foe, &st);
+            std::printf("  he stands %.0f away, %+.0f up, drawn %d, dead %d combat %d\n", (double)std::hypot(at.x - me.x, at.y - me.y), (double)(st.pos[2] - me.z), osk_app_combat_info()->weapon_drawn, st.dead, st.combat);
+        }
+        for (int w = 0; w < 2; w++) s_span[w].clear(), s_eff[w].clear();
+        s_drawn = 0.f;
+        const OskMagic *g = app_magic_state();
+        const u32 casts = g->st.casts, held = item ? id : button == OSK_BTN_SQUARE ? g->shout ? g->shout->form_id : 0u : g->hand[1].spell ? g->hand[1].spell->form_id : 0u;
+        span_look(foe, true);
+        OskInput in{};
+        in.buttons = in.pressed = button;
+        const int n = blade ? 6 : kind == 'V' ? 45 : kind == 'E' ? 55 : (int)(30.f * ((g->hand[1].spell && button == OSK_BTN_R ? g->hand[1].spell->charge_time : 0.f) + 1.5f));
+        for (int i = 0; i < n; i++) body(&at), ig_step_at(at, in), in.pressed = 0, span_look(foe, false);
+        for (int i = 0; i < 75; i++) ig_step(OskInput{}), span_look(foe, false);
+        u32 sum = 0;
+        f32 left = 0.f;
+        bool called = false;
+        for (u32 i = 0; osk_app_player_summon(i, &sum, &left); i++) called |= sum == held || kind == 'V';
+        std::printf("SPELL\t%c\t%08X\theld %08X casts %u%s\t%.1f\t%s\t%s\t%s\t%s\n", kind, id, held, g->st.casts - casts, called ? " summon" : "", (double)s_drawn, span_say(0).c_str(), span_say(1).c_str(), eff_say(0).c_str(), eff_say(1).c_str());
+        std::fflush(stdout);
+        if (kind == 'S' && !had) app_magic_unlearn(id);
+        if (item) for (u32 f : {id, 0x12EB7u}) if (osk_inv_count(osk_inv_player(), f)) osk_inv_remove(osk_inv_player(), f, 1);
+        if (OskCombatant *c = osk_combatant_get(foe)) c->flags |= OSK_CBT_F_DEAD, c->av.cur[OSK_AV_HEALTH] = 0.f;
+        osk_actors_command(foe, OSK_ACTOR_CMD_DIE);
+        ig_idle(5);
+        char line[64];
+        std::snprintf(line, sizeof line, "%08x.disable", (unsigned)foe);
+        ig_console(line);
+        kill_foes();
+    }
+}
+
+// Every book: OSK_SWEEP_BOOKS=FILE, a BOOK a line. He has it and reads it from his pack: BOOK form tab open, pages, how often he
+// could turn, the skills that rose, whether he still has it, whether CIRCLE closes it, the same skills the second time.
+static void check_books(const char *file) {
+    std::ifstream f(file);
+    std::string form;
+    const auto skills = [] { std::vector<int> v; for (int i = 6; i < 24; i++) v.push_back([&] { f32 x = 0.f; (void)osk_quest_actor_value(ig_qs(), IG_PLAYER, i, 0, &x); return (int)std::lround(x); }()); return v; };
+    const auto rose = [](const std::vector<int> &a, const std::vector<int> &b) {
+        std::string s;
+        for (size_t i = 0; i < a.size(); i++) if (a[i] != b[i]) s += std::string(s.empty() ? "" : " ") + osk_av_names[i + 6] + (b[i] > a[i] ? "+" : "") + std::to_string(b[i] - a[i]);
+        return s;
+    };
+    while (f >> form) {
+        const u32 id = (u32)std::strtoul(form.c_str(), nullptr, 16);
+        std::printf("  book %08X\n", id);
+        osk_inv_add(osk_inv_player(), id, 1, 0);
+        ig_idle(3);
+        std::string gain[2];
+        int open = 0, pages = 0, turns = 0, shut = 1;
+        u32 lost = 0;
+        bool blank = false, names = false;
+        s32 has = 0;
+        for (int again = 0; again < 2; again++) {
+            const std::vector<int> a = skills();
+            const int up = osk_ui_read_book(id);
+            if (up) osk_app_pause(1);
+            ig_idle(20);
+            if (!again) {
+                open = up, pages = 0;
+                const std::string text = up ? osk_ui_book_text(&lost) : "";
+                names = text.find("<Alias.") != std::string::npos || text.find("<Alias=Player") != std::string::npos || text.find("<Global") != std::string::npos;
+                int in = 0, seen = 0;
+                for (char c : text) in += c == '<' ? 1 : 0, seen += !in && (unsigned char)c > ' ', in -= c == '>' && in ? 1 : 0;
+                blank = up && !seen;
+                for (int left = -1; up && turns < 200; turns++) {
+                    int at = left;
+                    pages = osk_ui_book_pages(&at);
+                    if (at == left) break;
+                    left = at, ig_press(OSK_BTN_RIGHT, 8);
+                }
+            }
+            for (int k = 0; k < 5 && osk_ui_active(); k++) ig_press(OSK_BTN_CIRCLE, 12);
+            ig_menus_close();
+            shut = shut && !osk_ui_active();
+            if (up) osk_app_pause(0);
+            ig_idle(10);
+            gain[again] = rose(a, skills());
+            has = osk_inv_count(osk_inv_player(), id);
+            if (again || !has) break;
+        }
+        osk_inv_remove(osk_inv_player(), id, has);
+        std::printf("BOOK\t%08X\t%d\t%d\t%d\t%s\t%d\t%d\t%s\t%u\t%d\t%d\n", id, open, pages, turns, gain[0].c_str(), (int)has, shut, gain[1].c_str(), (unsigned)lost, blank, names);
+        std::fflush(stdout);
+    }
+}
+
+// Every word wall: OSK_SWEEP_WALLS=FILE, "trigger three-words I|W cell-or-world three-look-targets trigger" a line. He stands before it. WALL trigger
+// tab what he knew of the word, what he knows then, seconds, how near he stood, what he was told.
+static void check_walls(const char *file) {
+    std::ifstream f(file);
+    std::string ref, word[3], kind, place;
+    IgV3 look3[3], at;
+    while (f >> ref >> word[0] >> word[1] >> word[2] >> kind >> place >> look3[0].x >> look3[0].y >> look3[0].z >> look3[1].x >> look3[1].y >> look3[1].z >> look3[2].x >> look3[2].y >> look3[2].z >> at.x >> at.y >> at.z) {
+        const u32 trigger = (u32)std::strtoul(ref.c_str(), nullptr, 16), where = (u32)std::strtoul(place.c_str(), nullptr, 16);
+        std::printf("  wall %08X\n", trigger);
+        const auto knows = [&] { std::string s; for (const std::string &w : word) s += (char)('0' + (int)osk_quest_word_state(ig_qs(), (u32)std::strtoul(w.c_str(), nullptr, 16))); return s; };
+        const std::string before = knows();
+        IgV3 look = look3[0]; // of the word that is next
+        for (size_t k = 0; k < 2 && before[k] != '0'; k++) look = look3[k + 1];
+        const f32 away = std::hypot(at.x - look.x, at.y - look.y), h = std::atan2(look.x - at.x, look.y - at.y);
+        // from where its trigger is, 150 units before what he looks at
+        IgV3 p = away > 150.f ? IgV3{look.x - 150.f * std::sin(h), look.y - 150.f * std::cos(h), at.z} : at;
+        if (!ig_travel(kind == "I" ? 0 : where, kind == "I" ? where : 0, IgV3{at.x, at.y, at.z + 20.f}, h, true)) { std::printf("WALL\t%08X\t%s\t%s\t0\t0\tnever there\n", trigger, before.c_str(), before.c_str()); continue; }
+        ig_idle(60);
+        char line[64];
+        for (const OskActorState &a : ig_actors()) std::snprintf(line, sizeof line, "%08x.disable", (unsigned)a.ref_id), ig_console(line);
+        quiet();
+        const f32 z = floor_under({p.x, p.y, std::fmax(at.z, look.z)}, 300.f, 900.f);
+        if (z > -1e8f) p.z = z;
+        std::string told;
+        int i = 0;
+        for (int k = 0; k < 24 && knows() == before && i < 1500; k++) { // the first place there is where he keeps standing near it
+            const f32 u = h + (f32)((k % 8 + 1) / 2) * (k & 1 ? 0.8f : -0.8f), off = 130.f - 40.f * (f32)(k / 8);
+            const IgV3 at_ = {look.x - off * std::sin(u), look.y - off * std::cos(u), look.z};
+            const f32 low = floor_under({at_.x, at_.y, look.z}, 20.f, 260.f);
+            if (low < -1e8f) continue;
+            ig_stand({at_.x, at_.y, low + 8.f}, u);
+            ig_idle(10);
+            if (ig_dist(ig_player(), look) > 198.f) continue;
+            for (int s = 0; s < 450 && knows() == before; s++, i++) ig_step(OskInput{});
+        }
+        ig_idle(150);
+        told = ig_notices();
+        std::printf("WALL\t%08X\t%s\t%s\t%.1f\t%.0f\t%s\n", trigger, before.c_str(), knows().c_str(), (double)((f32)i / 30.f), (double)ig_dist(ig_player(), look), told.c_str());
+        std::fflush(stdout);
+        quiet();
+    }
+}
+
+// Every kind of foe: OSK_SWEEP_FOES=FILE, a base (NPC_) a line. Each comes up 600 units before the player, who stands there and has
+// all the health he needs. FOE base name tab hostile by nature, seconds until it fights, until he is hurt for the first time, how near
+// it came, how much he lost in the time it had, what his blows took from it, whether it died of having no health left, how high the body lies.
+// scripts/foes_sweep.py makes the list and names the odd ones.
+static void check_foes(const char *file) {
+    std::ifstream f(file);
+    std::string form;
+    ig_console("tgm"); // (mortal again)
+    IgV3 home = ig_player();
+    f32 hd = 0.f, flat = 1e9f;
+    const auto drop = [](IgV3 o, f32 h) { // the unevenest step on the 900 units that way
+        f32 most = 0.f, z = o.z;
+        for (f32 d = 60.f; d <= 900.f; d += 60.f) {
+            const f32 f = floor_under({o.x + d * std::sin(h), o.y + d * std::cos(h), o.z}, 400.f, 800.f);
+            most = std::fmax(most, std::fmax(std::fabs(f - z), 0.5f * std::fabs(f - o.z))), z = f;
+        }
+        return ig_ray_clear({o.x, o.y, o.z + 60.f}, {o.x + 900.f * std::sin(h), o.y + 900.f * std::cos(h), z + 60.f}) ? most : 1e9f;
+    };
+    const IgV3 mid = home;
+    for (int k = 0; k < 289 && flat > 12.f; k++) { // open and level ground
+        IgV3 o = {mid.x + 250.f * (f32)(k % 17 - 8), mid.y + 250.f * (f32)(k / 17 - 8), mid.z};
+        o.z = floor_under(o, 1500.f, 3000.f);
+        f32 wet[8];
+        u32 open = 0;
+        const u32 waters = osk_world_water_surfaces(nullptr, o.x, o.y, wet, &open);
+        if (o.z < -1e8f || std::any_of(wet, wet + std::min(waters, 8u), [&](f32 w) { return w > o.z && w < o.z + 2000.f; })) continue;
+        for (int i = 0; i < 16; i++) {
+            const f32 u = drop(o, (f32)i * 0.3927f);
+            if (u < flat) flat = u, hd = (f32)i * 0.3927f, home = o;
+        }
+    }
+    std::printf("  foes come from %.1f of %.0f %.0f %.0f, uneven by %.0f\n", (double)hd, (double)home.x, (double)home.y, (double)home.z, (double)flat);
+    char line[64];
+    for (const OskActorState &a : ig_actors()) // (who lives here would join in)
+        std::snprintf(line, sizeof line, "%08x.disable", (unsigned)a.ref_id), ig_console(line);
+    const auto well = [](f32 max) { osk_quest_actor_value_set(ig_qs(), IG_PLAYER, "Health", OSK_QAV_SET, max), osk_quest_actor_value_set(ig_qs(), IG_PLAYER, "Health", OSK_QAV_MOD, 50000.f); };
+    while (f >> form) {
+        const u32 base = (u32)std::strtoul(form.c_str(), nullptr, 16);
+        std::printf("  foe %08X\n", base);
+        quiet();
+        app_magic_time_passes(1e5f);
+        ig_stand(home, hd);
+        well(500.f); // (little, or he mends faster than poison harms)
+        ig_lower();
+        f32 p[3] = {home.x + 600.f * std::sin(hd), home.y + 600.f * std::cos(hd), home.z + 60.f};
+        const f32 z = floor_under({p[0], p[1], p[2]}, 300.f, 1000.f);
+        if (z > -1e8f) p[2] = z + 5.f;
+        const u32 foe = osk_quest_spawn(ig_qs(), base, p, hd + 3.14159f, 0);
+        OskActorState s{};
+        if (!ig_until(900, [&] { return osk_actors_get_loaded(foe, &s) && osk_combatant_get(foe); })) { std::printf("FOE\t%08X\tnever came up\n", base); continue; }
+        OskCombatant *c = osk_combatant_get(foe);
+        const int undying = (c->flags & OSK_CBT_F_ESSENTIAL) != 0;
+        const int nature = osk_quest_actor_hostile_by_nature(ig_qs(), foe, s.npc_id);
+        f32 fights = -1.f, hurt = -1.f, near = 1e9f, lost = 0.f, was = osk_app_player_get_av(24);
+        for (int i = 0; i < 30 * 25; i++) { // (who is on his guard only is struck at once)
+            ig_step(OskInput{});
+            if (!osk_actors_get_loaded(foe, &s) || !(c = osk_combatant_get(foe))) break;
+            const f32 h = osk_app_player_get_av(24);
+            if (fights < 0.f && c->flags & OSK_CBT_F_IN_COMBAT) fights = (f32)i / 30.f;
+            lost += std::fmax(was - h, 0.f), was = h;
+            if (lost > 1.f && hurt < 0.f) hurt = (f32)i / 30.f;
+            if (h < 350.f) well(500.f), was = osk_app_player_get_av(24);
+            near = std::fmin(near, ig_dist({s.pos[0], s.pos[1], s.pos[2]}, ig_player()));
+            if ((!nature && i > 60) || (hurt >= 0.f && (f32)i / 30.f > hurt + 4.f)) break;
+        }
+        f32 took = 0.f;
+        if ((c = osk_combatant_get(foe))) {
+            well(20000.f);
+            c->av.base[OSK_AV_HEALTH] = std::fmax(c->av.base[OSK_AV_HEALTH], 5000.f), c->av.cur[OSK_AV_HEALTH] = 5000.f;
+            const IgFight r = ig_fight(foe, IG_SWORD, 100.f, 6, true);
+            c = osk_combatant_get(foe);
+            took = std::fmax(r.before - r.after, c && c->last_hit_t < 10.f ? 1.f : 0.f); // (a troll mends as fast)
+            well(20000.f);
+            for (int k = 0; k < 4 && (c = osk_combatant_get(foe)) && !osk_actors_is_dead(foe) && !undying; k++) c->av.cur[OSK_AV_HEALTH] = 3.f, ig_fight(foe, IG_SWORD, 100.f, 8, true);
+        }
+        const bool by_blow = osk_actors_is_dead(foe);
+        ig_idle(120);
+        f32 up = 0.f;
+        if (osk_actors_get_loaded(foe, &s)) up = s.pos[2] - floor_under({s.pos[0], s.pos[1], s.pos[2]}, 200.f, 3000.f);
+        std::printf("FOE\t%08X\t%d\t%.1f\t%.1f\t%.0f\t%.0f\t%.0f\t%d\t%.0f\t%d\n", base, nature, (double)fights, (double)hurt, (double)near, (double)lost, (double)took, by_blow, (double)up, undying);
+        std::fflush(stdout);
+        std::snprintf(line, sizeof line, "%08x.disable", (unsigned)foe);
+        ig_console(line);
+        kill_foes();
+    }
+}
+
 // ----------------------------------------------------------------
 static void visit() {
     static bool s_first = true;
@@ -952,13 +1652,33 @@ static void visit() {
         if (best) P->at = best->mid, ig_stand({P->at.x, P->at.y, P->at.z + 8.f}, 0.f);
     }
     std::printf("  %zu navmesh triangles\n", s_tri.size());
+    if (const char *things = getenv("OSK_SWEEP_THINGS")) { check_things(things); return; }
+    if (const char *spells = getenv("OSK_SWEEP_SPELLS")) { check_spells(spells); return; }
+    if (const char *books = getenv("OSK_SWEEP_BOOKS")) { check_books(books); return; }
+    if (const char *walls = getenv("OSK_SWEEP_WALLS")) { check_walls(walls); return; }
+    if (const char *foes = getenv("OSK_SWEEP_FOES")) { check_foes(foes); return; }
     if (wants("floor")) check_floor();
     if (wants("spawn")) check_spawns();
     if (wants("island")) check_islands();
     if (wants("wake")) check_wake();
     if (!back_in()) return;
     kill_foes();
+    if (wants("talk") || (!s_only.empty() && wants("lines"))) check_talk();
+    if (!back_in()) return;
+    if (wants("hidden")) check_hidden();
     if (wants("use")) check_use();
+    if (const char *at = getenv("OSK_SWEEP_PROBE")) { // x,y,z: the floors and the navmesh round it
+        float x = 0.f, y = 0.f, z = 0.f;
+        std::sscanf(at, "%f,%f,%f", &x, &y, &z);
+        for (int j = 4; j >= -4; j--) {
+            for (int i = -4; i <= 4; i++) {
+                const IgV3 q = {(f32)x + 48.f * (f32)i, (f32)y + 48.f * (f32)j, (f32)z};
+                const s32 t = tri_at(q, 4.f);
+                std::printf(" %6.0f/%-6.0f", (double)floor_under(q, 100.f, 600.f), t < 0 ? 0. : (double)s_tri[(size_t)t].mid.z);
+            }
+            std::printf("\n");
+        }
+    }
     if (wants("take")) check_take();
     if (wants("trap")) check_traps();
     if (wants("walk")) check_walk();
@@ -976,7 +1696,7 @@ int main(int argc, char **argv) {
         else if (a == "--only") s_only = argv[i + 1];
         else if (a == "--save") save = argv[i + 1];
     }
-    if (data.empty() || list.empty()) { std::fprintf(stderr, "world_sweep --data DIR --places FILE [--only floor,spawn,island,wake,use,take,trap,walk,door,auto,step] [--save FILE]\n"); return 2; }
+    if (data.empty() || list.empty()) { std::fprintf(stderr, "world_sweep --data DIR --places FILE [--only floor,spawn,island,wake,talk,use,take,trap,walk,door,auto,step] [--save FILE]\n"); return 2; }
     if (data.back() != '/') data += '/';
     std::vector<Place> places;
     std::ifstream f(list);

@@ -119,7 +119,7 @@
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 1 / the grade's alpha (blob_f) (particle_v billboards) */
 #define OSK_F_CAM_UP 36       /* T-PARTICLES: xyz camera up (world, unit; view row 1), w 0 */
-#define OSK_F_WATER 37        /* rgb the weather's water multiplier (OskFrameView.water_mult), w 1 = the sky is reflected (0 indoors) */
+#define OSK_F_WATER 37        /* rgb the weather's water multiplier (OskFrameView.water_mult), w 1 = the sky or the room is reflected */
 /* Real-time directional shadow map + dynamic Skyrim-style macro sun-visibility map (slots 55..61, free in all builds). */
 #define OSK_F_SHADOW_M 55      /* 55..57: 3x4 rows of ShadowTexVP_CRW * Inv(ViewProj_CRW): cpos -> (u, v, light depth - 0.5) */
 #define OSK_F_SHADOW_PARAMS 58 /* x pcf texel offset, y depth bias, z near shadow strength (0..1), w caster normal bias */
@@ -130,7 +130,8 @@
 /* C2: Skyrim's effect PS lights an Effect_Lighting draw with one per-draw colour (PropertyColor: colour *= lerp(1, rgb,
  * LightingInfluence), shaders001 effect family [DIS]), not with N.L: the weather's NAM0 "effect lighting" row; indoors
  * the cell's directional colour (engine/env eval, C6). */
-#define OSK_F_EFFECT_LIGHT 63  /* rgb the weather's effect lighting colour (OskFrameView.effect_light), w 0 */
+#define OSK_F_EFFECT_LIGHT 63  /* rgb the weather's effect lighting colour (OskFrameView.effect_light), w what indoor water
+                               * mirrors (OskFrameView.room_mirror, packed for osk_unpack_rgb), 0 = the sky or nothing */
 #define OSK_F_LAST 63          /* the last row any program reads */
 #define OSK_F_COUNT 64         /* reserved size (1 KiB) */
 

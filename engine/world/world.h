@@ -240,6 +240,7 @@ typedef struct OskWorldStats {
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
     u32 draws_cloud;          /* the weather's cloud banks (last build_draws) */
+    u32 clouds_us;            /* finding and listing them */
     u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
     u32 billboards;           /* issue #4: billboard submeshes turned to the camera (last build_draws) */
     u32 refs_shaded;          /* refs drawn out of the sun (sunshade.osk) */
@@ -330,6 +331,7 @@ OskResult osk_world_open(u64 world_key);
 /* The map screen's view (world_map.c): a worldspace's distant terrain and mountains, and the clouds over them, as draws.
  * The world need not be open. Returns 0 until what is in view has loaded. */
 int osk_world_map_draw(u32 world_form, OskFrameView *v, OskDrawList *out);
+int osk_world_map_whole(void); /* everything of the last picture was there */
 void osk_world_map_close(void);
 /* A worldspace's distant blocks; the world need not be open (its index stays in memory). 0 = none. */
 u32 osk_world_lod_blocks(u32 world_form, const OskWorldLodEntry **out);
@@ -533,6 +535,8 @@ void osk_world_set_occ_neon(int enabled);
  * answer removes draws from the next frame on and is dropped when the camera has moved away from it. Needs occmesh.osk;
  * off while occ_neon is on. Call before osk_world_init(). */
 void osk_world_set_occ_async(u32 core_mask);
+/* 1 = nobody sees the picture (loading): a test now and then, its core makes the shapes of the new place instead (osk_res_set_occluders). */
+void osk_world_set_occ_rest(int rest);
 int osk_world_occ_neon_active(void);
 int osk_world_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]);
 
@@ -555,6 +559,7 @@ const u8 *osk_world_emit_curve_color(u32 curve);
  * invalid. _update, once a frame: the weather, the one before, how far it has come (0..1) and its sky statics colour. */
 int osk_world_clouds_set(const void *payload, u32 size);
 void osk_world_clouds_update(u32 weather, u32 previous, f32 share, const f32 rgb[3]);
+extern int g_osk_world_clouds; /* 0: the cloud banks around the mountains are not drawn, a known cut (HANDOFF.md) */
 u32 osk_world_cloud_count(void);
 /* A placed reference: its kind (_color: what tints it now, [3] = 0: not drawn), -1 = no cloud. Those drawn by the layer
  * itself get a kind that is never drawn. */

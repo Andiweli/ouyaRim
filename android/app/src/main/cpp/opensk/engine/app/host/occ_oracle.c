@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include <osk/mesh.h>
+#include <osk/mesh_cells.h>
 #include <osk/world.h>
 
 #define RW 960
@@ -176,6 +177,7 @@ static u8 *planar_keep(const OskMeshHeader *h, const u8 *pl, const OskSubmesh *s
     return keep;
 }
 
+static u16 g_cells; /* the item's lod_cell_mask: a distant block's cells that are not drawn, the real ones are there */
 /* rasterise one submesh (mode 0 depth, 1 count visible) */
 static u32 draw_submesh(const u8 *pl, u32 sub, const f32 *world, int mode, int force_two_sided) {
     const OskMeshHeader *h = (const OskMeshHeader *)pl;
@@ -191,7 +193,13 @@ static u32 draw_submesh(const u8 *pl, u32 sub, const f32 *world, int mode, int f
     if (planar_min < 0.f) planar_min = (f32)env_i("OSK_OCC_PLANAR_MIN", 0);
     u8 *keep = NULL;
     if (mode == 0 && planar_min > 0.f) keep = planar_keep(h, pl, sm, ix, planar_min);
-    for (u32 t = 0; t + 2 < sm->index_count; t += 3) {
+    OskMeshLodRange runs[16];
+    u32 run_n = 1, skipped = 0;
+    const OskMeshCellRange *ct = g_cells ? osk_mesh_cell_table(h, 0xFFFFFFF0u) : NULL;
+    if (ct) run_n = osk_mesh_cell_runs(&ct[sub], g_cells, runs, &skipped);
+    else runs[0].index_first = sm->index_first, runs[0].index_count = sm->index_count;
+    for (u32 r = 0; r < run_n; r++)
+    for (u32 t = runs[r].index_first - sm->index_first, end = t + runs[r].index_count; t + 2 < end; t += 3) {
         if (keep && !keep[t / 3]) continue;
         V4 v[3];
         for (int k = 0; k < 3; k++) {
@@ -257,7 +265,9 @@ static u32 group_visible(const OskDrawList *list, const ItemRef *ir, const Grp *
         const OskSubmesh *sm = (const OskSubmesh *)(pl + h->submesh_offset) + it->submesh;
         const OskMaterial *mt = sm->material < h->material_count ? (const OskMaterial *)(pl + h->material_offset) + sm->material : NULL;
         if (!mat_drawn(mt)) continue;
+        g_cells = it->lod ? it->lod_cell_mask : 0;
         vis += draw_submesh(pl, it->submesh, it->world, 1, 0);
+        g_cells = 0;
     }
     return vis;
 }
@@ -332,7 +342,9 @@ void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f
                 }
                 if (k < g_cred_n) g_cur_id = g_cred[k].id;
             }
+            g_cells = it->lod ? it->lod_cell_mask : 0;
             draw_submesh(pl, it->submesh, it->world, 0, 0);
+            g_cells = 0;
         }
     }
     for (u32 i = 0; i < RW * RH; i++) acc->occ_terrain_px += g_z[i] > 0.f;
@@ -349,7 +361,7 @@ void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f
     u32 n = 0;
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
-        if (it->lod || it->bones || !it->world || it->pass > OSK_PASS_ALPHA_TEST || it->pass == OSK_PASS_TERRAIN) continue;
+        if (it->bones || !it->world || it->pass > OSK_PASS_ALPHA_TEST || it->pass == OSK_PASS_TERRAIN) continue;
         u32 kind;
         const u8 *pl = (const u8 *)mock_submit_payload(it->mesh, &kind);
         if (kind != 1 || ((const OskMeshHeader *)pl)->vertex_format == OSK_VF_SKINNED) continue;
@@ -359,7 +371,7 @@ void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f
      * culls them too, so they are checked as well) */
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
-        if (it->pass != OSK_PASS_TRANSLUCENT || !it->world || it->lod || it->bones) continue;
+        if (it->pass != OSK_PASS_TRANSLUCENT || !it->world || it->bones) continue;
         u32 kind;
         const u8 *pl = (const u8 *)mock_submit_payload(it->mesh, &kind);
         if (kind != 1 || ((const OskMeshHeader *)pl)->vertex_format == OSK_VF_SKINNED) continue;
@@ -394,6 +406,27 @@ void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f
         for (u32 g = 0; g < ng && !found; g++)
             if (gr[g].world == culled_world[c] && gr[g].mesh == culled_mesh[c]) rt_hidden[g] = 1, found = 1;
         if (!found) acc->rt_missing++;
+    }
+    { /* OSK_OCC_AT="x y": what is seen at that pixel, and whether the game leaves it out */
+        static int at[2] = {-2, 0};
+        const char *e = getenv("OSK_OCC_AT");
+        if (at[0] == -2 && (!e || sscanf(e, "%d %d", &at[0], &at[1]) != 2)) at[0] = -1;
+        if (at[0] >= 0 && at[0] < RW && at[1] >= 0 && at[1] < RH) {
+            const f32 z = g_z[at[1] * RW + at[0]];
+            printf("occ at: depth %.0f\n", z > 0.f ? (double)(1.f / z) : 0.);
+            for (u32 g = 0; g < ng; g++) {
+                f32 *px = &g_z[at[1] * RW + at[0]];
+                static f32 keep[RW * RH];
+                memcpy(keep, g_z, sizeof keep);
+                g_mark = 1;
+                group_visible(list, ir, &gr[g]);
+                g_mark = 0;
+                const int hit = *px == 1.0f;
+                memcpy(g_z, keep, sizeof keep);
+                if (hit) printf("occ at: mesh %u at (%.0f %.0f %.0f) lod %u %s\n", gr[g].mesh, (double)gr[g].world[3], (double)gr[g].world[7],
+                                (double)gr[g].world[11], list->items[ir[gr[g].first].idx].lod, rt_hidden[g] ? "LEFT OUT" : "drawn");
+            }
+        }
     }
     /* 4. evaluate */
     for (u32 g = 0; g < ng; g++) {
@@ -463,8 +496,8 @@ void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f
                     }
                 }
                 if (env_i("OSK_OCC_VERBOSE", 0))
-                    printf("occ FALSE CULL: mesh %u at (%.0f %.0f %.0f) %u visible px\n", gr[g].mesh, (double)gr[g].world[3],
-                           (double)gr[g].world[7], (double)gr[g].world[11], vis);
+                    printf("occ FALSE CULL: mesh %u at (%.0f %.0f %.0f) %u visible px, camera %.0f %.0f %.0f\n", gr[g].mesh, (double)gr[g].world[3],
+                           (double)gr[g].world[7], (double)gr[g].world[11], vis, (double)view->cam_pos[0], (double)view->cam_pos[1], (double)view->cam_pos[2]);
             }
         }
     }

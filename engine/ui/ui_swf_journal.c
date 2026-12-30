@@ -1,7 +1,10 @@
 /* quest_journal: quests, general statistics and the system page (save, load, settings, controls, quit). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "core/log.h"
+#include "core/profile.h"
 #include "core/say.h"
 #include "game/rec_lookup.h"
 #include "hud/hud.h"
@@ -104,7 +107,8 @@ static void add_objectives(SwfVal list, u32 quest, int misc) {
         swfm_setb(e, "completed", (o[i].state & OSK_QOBJ_COMPLETED) != 0);
         swfm_setb(e, "failed", (o[i].state & OSK_QOBJ_FAILED) != 0);
         OskQuestTarget t[1];
-        if (!(o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && J_.ntarget < MAX_T && osk_quest_objective_targets(qs, quest, o[i].index, t, 1)) {
+        if (!(o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && osk_quest_steers(qs, quest) && J_.ntarget < MAX_T &&
+            osk_quest_objective_targets(qs, quest, o[i].index, t, 1)) {
             J_.target[J_.ntarget].quest = quest;
             J_.target[J_.ntarget].objective = o[i].index;
             swfm_setn(e, "questTargetID", J_.ntarget++);
@@ -253,6 +257,32 @@ void ui_swf_save_info(SwfVal e, int slot) {
     swfm_date(b, sizeof b, si->hdr.game_hour, si->hdr.game_day);
     swfm_sets(e, "dateString", b);
 }
+static int s_save_img;
+int ui_swf_save_shown(void) { return s_save_img; }
+void ui_swf_save_picture(int slot) {
+    if (s_save_img > 0) ui_swf_image_free(s_save_img);
+    s_save_img = 0;
+    const OskSaveSlotInfo *si = slot >= 0 ? osk_save_io_slot(slot) : NULL;
+    if (!si || !si->valid) return;
+    enum { MOST = 512 * 288 };
+    const u64 t0 = osk_time_us();
+    char path[320];
+    OskSaveThumbHeader h;
+    osk_save_slot_path(slot, path, sizeof path);
+    u8 *px = (u8 *)malloc(MOST * 3), *rgba = NULL;
+    if (px && osk_save_read_file_thumb(path, &h, px, MOST * 3, NULL) == OSK_OK && (u32)h.width * h.height <= MOST) {
+        const u32 n = (u32)h.width * h.height * 4u;
+        rgba = (u8 *)malloc(n);
+        if (rgba && osk_save_thumb_to_rgba(&h, px, rgba, n)) {
+            const SwfImage im = {h.width, h.height, 0, rgba};
+            s_save_img = ui_swf_image(&im);
+        }
+        OSK_LOGI("save picture: slot %d %ux%u in %u us", slot, h.width, h.height, (unsigned)(osk_time_us() - t0));
+    }
+    free(rgba);
+    free(px);
+}
+void ui_swf_save_picture_away(void) { ui_swf_save_picture(-1); }
 static int free_slot(void) { /* an empty manual slot (1..64), else the oldest manual slot */
     int old = OSK_SAVE_MANUAL_FIRST;
     for (int s = OSK_SAVE_MANUAL_FIRST; s < OSK_SAVE_MANUAL_FIRST + OSK_SAVE_MANUAL_SLOTS; s++) {
@@ -526,6 +556,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
     } else if (!strcmp(n, "PrepSaveGameScreenshot") && argc > 1) {
         const int s = row_slot((int)swf_tonum(W.p, a0));
         if (s >= 0) ui_swf_save_info(argv[1], s);
+        ui_swf_save_picture(s);
         swf_delegate(W.p, "ScreenshotReady", 0, NULL);
     } else if (!strcmp(n, "SaveGame")) { /* row 0 of the movie's list is "new save" */
         const int row = (int)swf_tonum(W.p, a0), s = row <= 0 ? free_slot() : row_slot(row - 1);
@@ -640,4 +671,4 @@ static void journal_tick(f32 dt) {
         swf_delegate(W.p, "onRightStickInput", 2, a);
     }
 }
-const SwfMenu swf_menu_journal = {journal_open, journal_request, journal_buttons, journal_tick, NULL, NULL};
+const SwfMenu swf_menu_journal = {journal_open, journal_request, journal_buttons, journal_tick, ui_swf_save_picture_away, NULL};

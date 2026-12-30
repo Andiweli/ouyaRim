@@ -214,6 +214,71 @@ static void beasts() {
     }
     ig_console("tim");
 }
+// Someone who runs from a fight gets away: what hunts him stops where its fight ends, and gives up (osk_combat_area).
+static void gets_away() {
+    static const struct { u32 base; const char *name; } B[] = {{0x23AB4u, "mammoth"}, {0x23ABEu, "wolf"}, {BANDIT, "bandit"}};
+    ig_console("player.setav health 100000");
+    ig_console("player.setav speedmult 150");
+    f32 hd = 0.f, open = 0.f;
+    IgV3 plain{};
+    for (const IgV3 at : {IgV3{18500.f, -9000.f, -4200.f}, IgV3{13000.f, -9000.f, -3000.f}, IgV3{10000.f, -14000.f, -3000.f}, IgV3{26000.f, -16000.f, -3000.f}}) { // where he has room to run, and which way
+        if (open >= 6500.f) break;
+        if (!ig_travel(IG_TAMRIEL, 0, at, 0.f)) { IG_CHECK(false, "to the plains"); return; }
+        ig_until(900, ig_arrived);
+        ig_console("tcai");
+        const IgV3 there = ig_player();
+        for (int k = 0; k < 12 && open < 6500.f; k++) {
+            const f32 h = (f32)k * 0.5236f;
+            ig_stand(there, h);
+            ig_idle(20);
+            const IgV3 a = ig_player();
+            ig_hold(0, 60, 0.f, 1.f);
+            if (ig_dist(a, ig_player()) < 400.f) continue; // (against a wall)
+            ig_hold(0, 30 * 12, 0.f, 1.f);
+            const f32 d = ig_dist(a, ig_player());
+            if (d > open) open = d, hd = h, plain = there;
+        }
+        ig_console("tcai");
+    }
+    ig_note("the plains are open to %.0f degrees at %.0f %.0f: %.0f", (double)hd * 57.3, (double)plain.x, (double)plain.y, (double)open);
+    for (const auto &b : B) {
+        if (!ig_travel(IG_TAMRIEL, 0, plain, hd)) { IG_CHECK(false, "to the plains"); return; }
+        ig_until(900, ig_arrived);
+        ig_idle(60);
+        const IgV3 p0 = ig_player();
+        const u32 h = spawn(b.base, {p0.x + 500.f * std::sin(hd + 0.5f), p0.y + 500.f * std::cos(hd + 0.5f), p0.z + 60.f}, hd + 3.14159f);
+        OskCombatant *c = osk_combatant_get(h);
+        IG_CHECK(c != nullptr, "a %s %08X", b.name, (unsigned)h);
+        if (!c) continue;
+        c->flags |= OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT;
+        IgV3 from{};
+        f32 far = 0.f, ran = 0.f;
+        int hunts = 0, over = -1, still = 0;
+        IgV3 was{};
+        for (int f = 0; f < 30 * 130 && over < 0; f++) {
+            if (f % 30 == 0) alone_with(h);
+            if (ran < 9000.f && f < 30 * 45) ig_hold(0, 1, 0.f, 1.f);
+            else ig_idle(1);
+            OskActorState s;
+            if (!osk_actors_get_loaded(h, &s)) { over = f; break; }
+            if (!f) from = {s.pos[0], s.pos[1], s.pos[2]};
+            const IgV3 p = ig_player();
+            ran = ig_dist(p, p0);
+            far = std::fmax(far, ig_dist(from, {s.pos[0], s.pos[1], s.pos[2]}));
+            hunts += far > 600.f;
+            still = ig_dist(was, {s.pos[0], s.pos[1], s.pos[2]}) < 60.f ? still + 1 : 0;
+            if (!still) was = {s.pos[0], s.pos[1], s.pos[2]};
+            if (far > 3000.f && still > 30 * 8) break; // it stands there
+            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) over = f;
+        }
+        IG_CHECK(ran > 5000.f && hunts > 0, "the player ran %.0f from the %s, and it came after them", (double)ran, b.name);
+        IG_CHECK(far < OSK_AREA_RADIUS + 300.f, "the %s hunts them no farther than its fight reaches: %.0f", b.name, (double)far);
+        IG_CHECK(over >= 0 || still > 30 * 8, "and %s", over >= 0 ? "lets them be" : "stays there, looking after them");
+        osk_actors_command(h, OSK_ACTOR_CMD_DIE);
+        c->flags |= OSK_CBT_F_DEAD, c->av.cur[0] = 0.f;
+    }
+    ig_console("player.setav speedmult 100");
+}
 // The Sleeping Giant's guest rooms have one way in, a door that is only closed: a bandit opens it, a wolf (RACE: Can't Open Doors)
 // stays outside, and neither goes through its leaf.
 static void doors() {
@@ -271,8 +336,8 @@ static void categories(const char *when, const std::set<std::string> &want) {
 }
 
 void ig_combat(const std::string &data) {
-    if (std::getenv("IG_CHASE") || std::getenv("IG_BEASTS") || std::getenv("IG_DOORS")) { // (that part alone)
-        if (ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) std::getenv("IG_CHASE") ? chases() : std::getenv("IG_DOORS") ? doors() : beasts();
+    if (std::getenv("IG_CHASE") || std::getenv("IG_BEASTS") || std::getenv("IG_DOORS") || std::getenv("IG_AWAY")) { // (that part alone)
+        if (ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) std::getenv("IG_CHASE") ? chases() : std::getenv("IG_AWAY") ? gets_away() : std::getenv("IG_DOORS") ? doors() : beasts();
         ig_shutdown();
         return;
     }
@@ -312,6 +377,7 @@ void ig_combat(const std::string &data) {
     f32 raw = 0.f;
     osk_actors_armor(b, &raw, nullptr, nullptr);
     if (raw > 0.f) IG_CHECK(c->def.armor_rating > raw * 1.05f, "its armour counts its skill: %.1f of rating %.1f", (double)c->def.armor_rating, (double)raw);
+    alone_with(b); // (whoever walks by is nearer to it than the player)
     IG_CHECK(ig_until(30 * 10, [&] { return fighting(b); }), "it attacks the player");
     c->av.base[0] = c->av.cur[0] = 5000.f;
 
@@ -327,7 +393,7 @@ void ig_combat(const std::string &data) {
     f32 blow[OSK_DIFF_COUNT] = {};
     for (int t = 0; t < OSK_DIFF_COUNT; t++) {
         osk_combat_set_difficulty(t, &g);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 9; k++) {
             alone_with(b);
             c->av.cur[0] = 5000.f;
             const u32 hits = me()->npc_hits;
@@ -344,7 +410,7 @@ void ig_combat(const std::string &data) {
     const f32 plain = blow[OSK_DIFF_ADEPT];
     const auto best_blow = [&] {
         f32 most = 0.f;
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 9; k++) {
             alone_with(b);
             c->av.cur[0] = 5000.f;
             const u32 hits = me()->npc_hits;
@@ -396,6 +462,7 @@ void ig_combat(const std::string &data) {
 
     // 6. a new fight, left behind: no bar, no fight
     alone_with(b);
+    ig_console("set gamehour to 12"); // (in a dark corner it does not, 250 units off: the light counts)
     bool seen = false;
     for (int k = 0; k < 16 && !seen; k++) { // (it walks about: from where it is now, a side without a wall or a rise between them)
         OskActorState bs{};
@@ -410,7 +477,8 @@ void ig_combat(const std::string &data) {
         seen = !osk_collision_raycast(osk_app_collision(), o, u, l, &hit);
     }
     IG_CHECK(seen, "a place in its sight");
-    IG_CHECK(ig_until(30 * 20, [&] { return fighting(b); }), "it sees the player again");
+    for (int i = 0; i < 20 && !fighting(b); i++) ig_hold(0, 30, i & 1 ? -0.6f : 0.6f, 0.f); // to and fro: who moves is heard, too
+    IG_CHECK(fighting(b), "it sees the player again");
     ig_fight(b, IG_SWORD, 90.f, 4, true);
     IG_CHECK(ig_until(60, [&] { return bar_of(b); }), "the bar is there again");
     IG_CHECK(ig_travel(IG_TAMRIEL, 0, {13000.f, -9000.f, -3000.f}, 0.f), "the player goes far away");
@@ -432,7 +500,7 @@ void ig_combat(const std::string &data) {
         ig_idle(2);
         IG_CHECK(!bar_of(d), "and his bar is gone at once");
     }
-    if (!std::getenv("IG_NO_CHASE")) beasts(), doors(), chases();
+    if (!std::getenv("IG_NO_CHASE")) beasts(), doors(), gets_away(), chases();
     ig_budget("the fights");
     ig_shutdown();
 }

@@ -109,6 +109,7 @@ enum {
     /* eye adaptation: Avg.x (the slow channel, the contrast pivot), Avg.y and the measured scene luminance, x 1000 */
     C_ADAPT_X1000, C_ADAPT_FAST_X1000, C_SCENE_LUMA_X1000,
     C_RUN_DRAWS, C_RUN_OUT_DRAWS, C_RUN_TRIS_SKIPPED,
+    C_SHADOW_DRAWS, C_SHADOW_TRIS, C_SHADOW_US, C_UNSEEN, /* the sun's shadow map this frame; cloud banks left out (gfx_unseen.h) */
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -134,7 +135,8 @@ static const char *const COLS[C_COUNT] = {
     "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed", "flips_missed", "flip_late_us", "gov_budget_ms",
     "exposure_x1000", "screen_luma_x1000", "view_lights", "ptc_budget_px",
     "adapt_x1000", "adapt_fast_x1000", "scene_luma_x1000",
-    "run_draws", "run_out_draws", "run_tris_skipped"};
+    "run_draws", "run_out_draws", "run_tris_skipped",
+    "shadow_draws", "shadow_tris", "shadow_us", "unseen"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -768,6 +770,10 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_RUN_DRAWS] = (f32)gx->run_draws;
         row[C_RUN_OUT_DRAWS] = (f32)gx->run_out_draws;
         row[C_RUN_TRIS_SKIPPED] = (f32)gx->run_tris_skipped;
+        row[C_SHADOW_DRAWS] = (f32)gx->shadow_draws;
+        row[C_SHADOW_TRIS] = (f32)gx->shadow_tris;
+        row[C_SHADOW_US] = (f32)gx->shadow_us;
+        row[C_UNSEEN] = (f32)gx->unseen;
         row[C_LOD_CUT_GFX] = (f32)gx->lod_cut_draws; /* T-LODHOLE */
         row[C_PTC_GFX_DRAWS] = (f32)gx->particle_draws; /* T-PARTICLES: instanced draws the renderer submitted */
         row[C_PTC_RING_FAIL] = (f32)gx->particle_ring_fail;

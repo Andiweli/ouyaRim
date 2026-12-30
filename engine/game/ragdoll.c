@@ -355,6 +355,86 @@ int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const
     return 1;
 }
 
+int osk_ragdoll_poses_ok(const void *poses, u32 size) {
+    const OskRagdollPosesHeader *h = (const OskRagdollPosesHeader *)poses;
+    if (!h || size < sizeof *h || h->magic != OSK_RAGDOLL_POSES_MAGIC || h->version != OSK_RAGDOLL_POSES_VERSION) return 0;
+    if (sizeof *h + (u64)h->skel_count * sizeof(OskRagdollPoseSkel) + (u64)h->bone_count * 4u + (u64)h->pose_count * sizeof(OskRagdollPose) +
+        (u64)h->rot_count * 6u > size) return 0;
+    const OskRagdollPoseSkel *sk = (const OskRagdollPoseSkel *)(h + 1);
+    const OskRagdollPose *p = (const OskRagdollPose *)((const u32 *)(sk + h->skel_count) + h->bone_count);
+    for (u32 i = 0; i < h->skel_count; i++)
+        if (!sk[i].bone_count || (u32)sk[i].bone_first + sk[i].bone_count > h->bone_count) return 0;
+    for (u32 i = 0; i < h->pose_count; i++)
+        if ((u64)p[i].rot_first + p[i].rot_count > h->rot_count || (p[i].skel != OSK_RAGDOLL_POSE_OWN && p[i].skel >= h->skel_count)) return 0;
+    return 1;
+}
+int osk_ragdoll_lay(const void *poses, u32 ref, u64 skel_key, const OskAnimSkeleton *skel, const f32 at[3], OskAnimMat34 *model) {
+    const OskRagdollPosesHeader *h = (const OskRagdollPosesHeader *)poses;
+    if (!h || !skel->bone_count || skel->bone_count > OSK_RAGDOLL_BONES) return 0;
+    const OskRagdollPoseSkel *sk = (const OskRagdollPoseSkel *)(h + 1);
+    const u32 *bones = (const u32 *)(sk + h->skel_count);
+    const OskRagdollPose *ps = (const OskRagdollPose *)(bones + h->bone_count);
+    const s16 *rot = (const s16 *)(ps + h->pose_count);
+    u32 lo = 0, hi = h->pose_count;
+    while (lo < hi) {
+        const u32 m = (lo + hi) / 2;
+        if (ps[m].ref < ref) lo = m + 1;
+        else hi = m;
+    }
+    if (lo >= h->pose_count || ps[lo].ref != ref) return 0;
+    const OskRagdollPose *p = &ps[lo];
+    const OskRagdollPoseSkel *of = NULL;
+    if (p->skel != OSK_RAGDOLL_POSE_OWN) of = &sk[p->skel];
+    else
+        for (u32 i = 0; i < h->skel_count && !of; i++)
+            if (sk[i].skel_key == skel_key && sk[i].plain) of = &sk[i];
+    /* (one row more: what the creature is moved about with) */
+    if (!of || p->rot_count < of->bone_count || p->rot_count > of->bone_count + 1u) return 0;
+    s16 row[OSK_RAGDOLL_BONES]; /* bone -> its turn in the pose */
+    u8 above[OSK_RAGDOLL_BONES] = {0}; /* bones with a turned one under them: in their rest place, as the pose was made */
+    memset(row, -1, sizeof row);
+    s16 root = -1;
+    for (u32 i = 0; i < of->bone_count; i++) {
+        const int b = osk_anim_skeleton_find(skel, bones[of->bone_first + i]);
+        if (b < 0) {
+            if (!i) return 0;
+            continue; /* (a tail this one has not) */
+        }
+        row[b] = (s16)i;
+        if (!i) root = (s16)b;
+        for (int k = b, n = 0; k >= 0 && n < OSK_RAGDOLL_BONES; k = skel->parent[k], n++) above[k] = 1;
+    }
+    f32 was_inv[12] = {0}, was[OSK_RAGDOLL_BONES][12];
+    for (u32 i = 0; i < skel->bone_count; i++) memcpy(was[i], model[i], sizeof was[i]);
+    const u32 st = skel->bone_stride;
+    for (u32 i = 0; i < skel->bone_count; i++) {
+        const s16 pa = skel->parent[i];
+        f32 l[12];
+        if (!above[i] && pa >= 0) {
+            inv34(was[pa], was_inv);
+            mul34(was_inv, was[i], l);
+        } else if (!above[i]) {
+            memcpy(l, was[i], sizeof l);
+        } else {
+            const f32 *b = skel->bind;
+            f32 q[4] = {b[i], b[st + i], b[2 * st + i], b[3 * st + i]}, m[9];
+            const f32 t[3] = {b[4 * st + i], b[5 * st + i], b[6 * st + i]}, s = b[7 * st + i];
+            if (row[i] >= 0) {
+                const s16 *r = &rot[(p->rot_first + (u32)row[i]) * 3u];
+                for (int k = 0; k < 3; k++) q[k] = (f32)r[k] / 32767.f;
+                const f32 w2 = 1.f - dot3(q, q);
+                q[3] = w2 > 0.f ? sqrtf(w2) : 0.f;
+            }
+            q_to_mat(q, m);
+            for (int k = 0; k < 3; k++) l[k * 4] = m[k * 3] * s, l[k * 4 + 1] = m[k * 3 + 1] * s, l[k * 4 + 2] = m[k * 3 + 2] * s, l[k * 4 + 3] = t[k];
+        }
+        if (pa >= 0 && (s16)i != root) mul34(model[pa], l, model[i]);
+        else memcpy(model[i], l, sizeof l);
+        if ((s16)i == root) for (int k = 0; k < 3; k++) model[i][k * 4 + 3] = at[k];
+    }
+    return 1;
+}
+
 /* Two bodies (either NULL) meet at x + ra / rb: moved so that the gap d (from a's point to b's) closes. */
 static void pull(OskRagBody *a, const f32 *ra, OskRagBody *b, const f32 *rb, const f32 *d) {
     f32 n[3] = {d[0], d[1], d[2]}, ca[3] = {0}, cb[3] = {0};
@@ -558,14 +638,19 @@ static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame
             const f32 dA = sqrtf(dot3(d, d));
             f32 dB = dA, cB[3];
             if (b->balls == 2) {
-                closest_on_tri(B, ta, tb, tc, cB);
-                sub3(B, cB, d);
-                dB = sqrtf(dot3(d, d));
+                if (fabsf(sb) >= ri) dB = fabsf(sb); /* (it is no nearer than the plane) */
+                else {
+                    closest_on_tri(B, ta, tb, tc, cB);
+                    sub3(B, cB, d);
+                    dB = sqrtf(dot3(d, d));
+                }
             }
             /* the axis crossing the face, or passing nearer an edge than either end */
             f32 best = 1e30f, P[3], C[3];
-            if (b->balls == 2) {
-                if ((sa < 0.f) != (sb < 0.f)) {
+            /* (all of it is at least as far as the plane from its nearer end: when that end is over the face, no edge is nearer) */
+            const int crosses = (sa < 0.f) != (sb < 0.f);
+            if (b->balls == 2 && (crosses || fminf(fabsf(sa), fabsf(sb)) < fminf(ri, (dA < dB ? dA : dB) - 0.5f))) {
+                if (crosses) {
                     const f32 k = sa / (sa - sb);
                     f32 X[3], cX[3];
                     for (int j = 0; j < 3; j++) X[j] = A[j] + (B[j] - A[j]) * k;

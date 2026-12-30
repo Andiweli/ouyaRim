@@ -348,7 +348,8 @@ static Bytes make_plugin() {
                             record("LCTN", 0, LOC2, sub("EDID", zs("TestHold"))),
                             // T-QUEST8: a town of that hold
                             record("LCTN", 0, LOC3, cat({sub("EDID", zs("TestTown")), sub("PNAM", pod((u32)LOC2))}))}));
-    // quest: start-game enabled, stages 0 (start-up) / 10 / 20 (complete), objective 10, 4 aliases
+    // quest: start-game enabled, stages 0 (start-up) / 10 / 20 (complete) / 30 (complete, no fragment),
+    // objective 10, 4 aliases
     Bytes q;
     q = cat({sub("EDID", zs("TestQuest")), sub("VMAD", vmad_quest()), sub("FULL", zs("The Test")),
              sub("DNAM", cat({pod((u16)OSK_QUST_F_START_GAME_ENABLED), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)6)})),
@@ -680,6 +681,9 @@ static void test_tables(Env &e) {
 static void test_runtime(Env &e) {
     OskQuestSys *qs = e.qs;
     CHECK(!osk_quest_is_running(qs, QUEST));
+    char held[64];
+    osk_quest_subst_text(qs, QUEST, 0, "<Alias=Boss>", held, sizeof held); // nobody in it and none kept: whom the record names
+    CHECK(!osk_quest_alias_ref(qs, QUEST, 0) && !std::strcmp(held, "Bandit Chief"));
     CHECK(osk_quest_sys_start_game(qs, 0) == 1);
     CHECK(osk_quest_is_running(qs, QUEST));
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == ACHR_BOSS && osk_quest_alias_ref(qs, QUEST, 3) == REF_MARKER);
@@ -724,6 +728,10 @@ static void test_runtime(Env &e) {
     CHECK(n > 0);
     osk_quest_set_global(qs, GLOBV, 99.f);
     osk_quest_stop(qs, QUEST);
+    for (int i = 0; i < 130; i++) osk_quest_sys_update(qs, 0.05f, 0); // its aliases let go, the journal still names who was in them
+    char was[64];
+    osk_quest_subst_text(qs, QUEST, 0, "<Alias=Boss>", was, sizeof was);
+    CHECK(!osk_quest_alias_ref(qs, QUEST, 0) && !std::strcmp(was, "Bandit Chief"));
     osk_quest_alias_force(qs, QUEST, 1, 0);
     CHECK(!osk_quest_is_running(qs, QUEST) && osk_quest_global(qs, GLOBV) == 99.f);
     CHECK(osk_quest_load(qs, buf.data(), n) == OSK_OK);
@@ -1073,43 +1081,53 @@ static void test_levelled_hostility(Env &e) {
     e.qs->t.lvln = l.data();
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5100) == 1);
     CHECK(osk_quest_actor_hostile(e.qs, deep) == 1);
-    CHECK(osk_quest_actor_aggro_range(e.qs, placed, 0x5100, 1024.f) == 1024.f); // on sight
+    // (what the fight loop asks, all in one: the same as each by itself)
+    auto range = [&](u32 who, u32 npc, f32 sight) {
+        OskRecAggro r{}, one{};
+        f32 shy = -1.f;
+        const f32 all = osk_quest_actor_aggro(e.qs, who, npc, sight, &r, &shy), by = osk_quest_actor_aggro_range(e.qs, who, npc, sight);
+        if (!osk_quest_actor_rings(e.qs, who, npc, &one)) one = OskRecAggro{};
+        CHECK(all == by && shy == osk_quest_actor_shies(e.qs, who, npc) && !memcmp(&r, &one, sizeof r));
+        return by;
+    };
+    auto shies = [&](u32 who, u32 npc) { range(who, npc, 1024.f); return osk_quest_actor_shies(e.qs, who, npc); };
+    CHECK(range(placed, 0x5100, 1024.f) == 1024.f); // on sight
     // aggro radius: whoever comes near, at any aggression, unless Cowardly
     auto as = [&](u32 base) { if (RefState *r = osk_q_ref(e.qs, ref, 1)) r->base = base; };
     as(0x5101);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5101) == 1);
-    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 600.f);
-    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 300.f) == 300.f);
+    CHECK(range(ref, 0x5101, 1024.f) == 600.f);
+    CHECK(range(ref, 0x5101, 300.f) == 300.f);
     { // the three rings, by the record the AI data comes from; without the table the one radius
         OskRecAggro r{};
         CHECK(osk_quest_actor_rings(e.qs, ref, 0x5101, &r) && r.warn == 0 && r.warn_attack == 600 && r.attack == 600);
         std::vector<u8> ag = oskr_table<OskRecAggro>(OSK_FOURCC('A', 'G', 'R', 'O'), {{0x5101, OskRecAggro{2048, 600, 300, 0}}});
         e.qs->t.agro = ag.data();
         CHECK(osk_quest_actor_rings(e.qs, ref, 0x5101, &r) && r.warn == 2048 && r.warn_attack == 600 && r.attack == 300);
-        CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 9000.f) == 2048.f);
+        CHECK(range(ref, 0x5101, 9000.f) == 2048.f);
         CHECK(!osk_quest_actor_rings(e.qs, placed, 0x5100, &r)); // on sight
         e.qs->t.agro = nullptr;
     }
     as(0x5103);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5103) == 1);
     as(0x5112);
-    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5112, 1024.f) == 1024.f); // older paks: no radius
+    CHECK(range(ref, 0x5112, 1024.f) == 1024.f); // older paks: no radius
     as(0x5111);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
-    CHECK(osk_quest_actor_shies(e.qs, ref, 0x5111) == 1500.f); // a deer: runs from who comes near
+    CHECK(shies(ref, 0x5111) == 1500.f); // a deer: runs from who comes near
     as(0x5101);
-    CHECK(osk_quest_actor_shies(e.qs, ref, 0x5101) == 0.f); // (this one attacks)
+    CHECK(shies(ref, 0x5101) == 0.f); // (this one attacks)
     as(0x5113);
-    CHECK(osk_quest_actor_shies(e.qs, ref, 0x5113) == 0.f);
-    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5113) == 0 && osk_quest_actor_aggro_range(e.qs, ref, 0x5113, 1024.f) == 0.f);
+    CHECK(shies(ref, 0x5113) == 0.f);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5113) == 0 && range(ref, 0x5113, 1024.f) == 0.f);
     { // a script gives a deer courage and takes it (WIThief, DA02, the spriggans' animals); its record says nothing then
         const u32 deer = 0xF0007A;
         if (RefState *r = osk_q_ref(e.qs, deer, 1)) r->flags |= RS_DYNAMIC, r->base = 0x5111;
         CHECK(osk_quest_confidence(e.qs, deer, 0x5111) < 2);
         osk_quest_actor_value_set(e.qs, deer, "Confidence", OSK_QAV_SET, 3.f);
-        CHECK(osk_quest_confidence(e.qs, deer, 0x5111) == 3 && osk_quest_actor_shies(e.qs, deer, 0x5111) == 0.f);
+        CHECK(osk_quest_confidence(e.qs, deer, 0x5111) == 3 && shies(deer, 0x5111) == 0.f);
         osk_quest_actor_value_set(e.qs, deer, "Confidence", OSK_QAV_SET, 0.f);
-        CHECK(osk_quest_confidence(e.qs, deer, 0x5111) == 0 && osk_quest_actor_shies(e.qs, deer, 0x5111) == 1500.f);
+        CHECK(osk_quest_confidence(e.qs, deer, 0x5111) == 0 && shies(deer, 0x5111) == 1500.f);
     }
     // a script set it on the player: from as far as it sees
     as(0x5101);
@@ -2147,6 +2165,7 @@ int fg_hook(void *user, u32 actor, u32 topic) {
     return 1;
 }
 constexpr u32 FG_STONE_REF = 0xFF000801u, FG_STONE_BASE = 0x2160, FG_MOVED_REF = 0x2170;
+constexpr u32 FG_VOL_BASE = 0x2180, FG_VOL_REF = 0x2190;  // an activator used through its volume, not its model
 u32 fg_moved_acti(void *, u32, u32 cell, const f32[3], f32, OskQuestWorldActi *out, u32) {
     if (cell != 0x5555u) return 0;
     out[0].ref = FG_MOVED_REF;  // drawn where a script put it
@@ -2166,7 +2185,7 @@ u32 fg_world_acti(void *, u32 world, u32 cell, const f32 pos[3], f32 radius, Osk
 static void test_issue10_greeters_and_world_acti() {
     enum : u32 {
         Q_GATE = 0x2100, NPC_GUARD = 0x2110, REF_GUARD = 0x2120, PK_GATE = 0x2130, PK_IDLE = 0x2131, D_GATE = 0x2140,
-        WCELL_G = 0x2150, ACTI_STONE = FG_STONE_BASE
+        WCELL_G = 0x2150, ACTI_STONE = FG_STONE_BASE, ACTI_VOL = FG_VOL_BASE
     };
     auto ctda = [](u8 op_, f32 val, u16 fn, u32 p1) {
         return sub("CTDA", cat({pod((u8)(op_ << 5)), Bytes(3, 0), pod(val), pod(fn), pod((u16)0), pod(p1), pod((u32)0),
@@ -2220,16 +2239,26 @@ static void test_issue10_greeters_and_world_acti() {
     Bytes npcs = group(label_tag("NPC_"), 0,
                        record("NPC_", 0, NPC_GUARD, cat({sub("EDID", zs("FgGateGuard")), sub("FULL", zs("Guard")),
                                                          sub("PKID", pod((u32)PK_GATE)), sub("PKID", pod((u32)PK_IDLE))})));
-    Bytes acti = group(label_tag("ACTI"), 0,
-                       record("ACTI", 0, ACTI_STONE, cat({sub("EDID", zs("FgStandingStone")), sub("VMAD", vmad_one("FgStone")),
-                                                          sub("FULL", zs("The Warrior Stone"))})));
+    Bytes a_stone = record("ACTI", 0, ACTI_STONE, cat({sub("EDID", zs("FgStandingStone")), sub("VMAD", vmad_one("FgStone")),
+                                                       sub("FULL", zs("The Warrior Stone"))}));
+    // Its bounds sit 240 units up, clear of the eye; what is in the way is the XPRM volume around it.
+    Bytes a_vol = record("ACTI", 0, ACTI_VOL,
+                         cat({sub("EDID", zs("FgCairnDoor")), sub("VMAD", vmad_one("FgStone")), sub("FULL", zs("Cairn Door")),
+                              sub("OBND", cat({pod((s16)0), pod((s16)-160), pod((s16)240), pod((s16)25), pod((s16)160),
+                                               pod((s16)420)}))}));
+    Bytes acti = group(label_tag("ACTI"), 0, cat({a_stone, a_vol}));
     Bytes wrld = record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel")));
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_G, cat({sub("DATA", pod((u16)0))}));
     Bytes r_guard = record("ACHR", esm::REC_PERSISTENT, REF_GUARD,
                            cat({sub("NAME", pod((u32)NPC_GUARD)), sub("DATA", floats({1000.f, 0.f, 0.f, 0, 0, 0}))}));
     Bytes r_moved = record("REFR", esm::REC_PERSISTENT, FG_MOVED_REF,
                            cat({sub("NAME", pod((u32)ACTI_STONE)), sub("DATA", floats({3000.f, 900.f, 0.f, 0, 0, 0}))}));
-    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN, group(WCELL_G, esm::GRP_CELL_PERSISTENT, cat({r_guard, r_moved})));
+    Bytes r_vol = record("REFR", esm::REC_PERSISTENT, FG_VOL_REF,
+                         cat({sub("NAME", pod((u32)ACTI_VOL)), sub("DATA", floats({3000.f, 1800.f, 0.f, 0, 0, 0})),
+                              sub("XPRM", cat({floats({30.f, 120.f, 120.f}), floats({0.f, 0.f, 0.f}), pod(0.f), pod((u32)1)})),
+                              sub("XTRI", pod((u32)15))}));
+    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN,
+                            group(WCELL_G, esm::GRP_CELL_PERSISTENT, cat({r_guard, r_moved, r_vol})));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
     Bytes plugin = cat({tes4(esm::REC_MASTER, {}), acti, npcs, qust, packs, wgroup});
 
@@ -2298,6 +2327,8 @@ static void test_issue10_greeters_and_world_acti() {
     qc.tables.npkg = find_tab(ar.payloads, "NPKG");
     qc.tables.actv = find_tab(ar.payloads, "ACTV");
     qc.tables.aist = find_tab(ar.payloads, "AIST");
+    qc.tables.obnd = find_tab(rr.payloads, "OBND");
+    qc.tables.trig = find_tab(ar.payloads, "TRIG");
     qc.max_refs = 64;
     qc.max_values = 256;
     qc.hooks.force_greet = fg_hook;
@@ -2356,6 +2387,20 @@ static void test_issue10_greeters_and_world_acti() {
     CHECK(osk_script_form_get_var(vm, FG_STONE_REF, 0, osk_script_name(vm, "used"), &v) == OSK_OK && v.v.i == 1);
     const f32 away[3] = {0.f, 1.f, 0.f};
     CHECK(osk_quest_use_target(qs, eye, away, 200.f, nullptr, 0) == 0);  // looking elsewhere
+
+    // An activator whose model stands clear of the eye (dunVolunruudDoorActivator: its bounds begin 112 units off the
+    // floor) is still used from in front of it, through the volume it was drawn with. Without that the Volunruud
+    // ceremonial doors offer nothing and the quest cannot go on.
+    osk_quest_sys_set_player(qs, (const f32[3]){2900.f, 1800.f, 0.f}, 0x3C, 0);
+    step(40);
+    const f32 eyev[3] = {2900.f, 1800.f, 100.f};  // below the bounds (z 240..420), inside the volume (z -120..120)
+    char vprompt[64] = {};
+    CHECK(osk_quest_use_target(qs, eyev, fwd, 200.f, vprompt, sizeof vprompt) == FG_VOL_REF);
+    std::printf("volunruud: activator through its volume, prompt \"%s\"\n", vprompt);
+    CHECK(std::strstr(vprompt, "Cairn Door") != nullptr);
+    CHECK(osk_quest_activate(qs, FG_VOL_REF, OSK_PLAYER_REF) == 1);
+    const f32 upfwd[3] = {0.f, 0.f, 1.f};
+    CHECK(osk_quest_use_target(qs, eyev, upfwd, 200.f, nullptr, 0) != FG_VOL_REF);  // the volume is not aimed at
     // One the tables do hold, taken by a script into another cell (a stone of Barenziah, into the Thalmor Embassy): to be
     // used there, and no longer where it was.
     const f32 eye1[3] = {2900.f, 900.f, 100.f};
@@ -2417,6 +2462,31 @@ static bool cond1(Env &e, u16 func, u8 op, f32 value, u32 subj, u32 p1 = 0, u32 
 }
 // What a running quest reserves other quests do not get, unless their alias may take it: a named thing, a place, one of a
 // type (the staff of Arniel's Endeavour went to a hagraven whom Darklight Tower's own quest keeps and puts away)
+// T-QUEST26: a quest that completes while one of its objectives is still open no longer steers the player. The
+// Golden Claw: the trader's claw is handed in without ever taking the stage that completes "talk to him", so that
+// objective stays displayed. It kept its map marker and its line in the HUD, pointing at dialogue that was gone.
+static void test_q_completed_open_objective(Env &e) {
+    OskQuestSys *qs = e.qs;
+    osk_quest_stop(qs, QUEST);
+    run(e, 60);
+    boss_back(qs);
+    CHECK(osk_quest_start(qs, QUEST));
+    run(e, 60);
+    char hud[128];
+    u32 hq = 0;
+    OskQuestTarget tg[4];
+    CHECK(osk_quest_objective_state(qs, QUEST, 10) == OSK_QOBJ_DISPLAYED);
+    CHECK(osk_quest_active_objective(qs, hud, sizeof hud, &hq) && hq == QUEST); /* it steers while it runs */
+    CHECK(osk_quest_active_targets(qs, tg, 4) >= 1);
+    /* stage 20 completes the quest; its fragment completes objective 10, which the skipped stage would not have done */
+    CHECK(osk_quest_set_stage(qs, QUEST, 20));
+    run(e, 60);
+    osk_q_objective_set(qs, QUEST, 10, OSK_QOBJ_COMPLETED, 0);
+    CHECK(osk_quest_is_completed(qs, QUEST) && osk_quest_is_running(qs, QUEST)); /* completed, its script runs on */
+    CHECK(osk_quest_objective_state(qs, QUEST, 10) == OSK_QOBJ_DISPLAYED);       /* open: nothing completed it */
+    CHECK(!osk_quest_active_objective(qs, hud, sizeof hud, &hq));                /* no step in the HUD */
+    CHECK(osk_quest_active_targets(qs, tg, 4) == 0);                             /* and no marker */
+}
 static void test_reserved(Env &e) {
     OskQuestSys *qs = e.qs;
     const u32 q[4] = {Q_WANTS, Q_WANTS_PLACE, Q_WANTS_TYPE, Q_SHARES};
@@ -4217,6 +4287,7 @@ int main() {
     test_levelled_lists();
     test_casts_to_base_types();
     test_issue18_dragon_flight();
+    test_q_completed_open_objective(e); /* last: it restarts the quest and runs the clock on */
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

@@ -88,6 +88,7 @@ ORIGINAL_TOO = (
     "'issamelocation' in mq106burialmoundscript.onupdate",          # asks where the player is: nowhere, in the wilds
     "'setav' in qf_dunvaltheimkeepqst_000adfe7.fragment_",          # bandits who are optional and not there
     "'addtofaction' in qf_dunfaldarstoothqst_0004e667.fragment_22", # he left at once: the quest is over, its people let go
+    "'isenabled' in magictrap.firetrap",                            # the soul gem was taken out of the trap while it fired
 )
 
 

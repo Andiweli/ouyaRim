@@ -685,7 +685,6 @@ static void apply_settings(void) {
                        .autosave_minutes = st->autosave_minutes,
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
-    osk_gfx_set_shadows(!st->no_shadows);
     if (!s_q_own && Q.id != (u32)osk_quality_mode(st->mode)) {
         osk_quality_preset(&Q, osk_quality_mode(st->mode));
         OskGfxConfig gc = {0};
@@ -694,8 +693,19 @@ static void apply_settings(void) {
         osk_app_set_quality(&Q);
         osk_quality_log(&Q, "settings");
     }
+    osk_gfx_set_shadows(!st->no_shadows, Q.shadows_live != 0);
 }
 
+/* A save's picture: under a menu that of the world behind it, else the one asked for a moment ago. */
+static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
+static u32 s_since_menu = 1000; /* frames since it closed: the journal is gone when the save it was told to make is made */
+static const void *save_picture(u16 *w, u16 *h) {
+    u32 age;
+    const u16 *p = osk_gfx_save_picture(&age);
+    if (!p || (!s_backdrop && s_since_menu > 4 && age > 8)) return NULL;
+    *w = OSK_SAVE_PICTURE_W, *h = OSK_SAVE_PICTURE_H;
+    return p;
+}
 static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
 
 static void start_load(int slot) {
@@ -840,17 +850,14 @@ static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
     if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
     if (menu == OSK_QMENU_TRAIN) return open_train(ref, npc);
     if (menu != OSK_QMENU_BARTER) return 0;
-    const OskRecLookup *t = ui_tab("VEND");
+    OskMerchantInfo mi;
     OskRecNpc nr;
     const OskCgLook *look = osk_app_player_look();
     const int p_fem = look ? (look->female != 0) : 0;
     const int m_fem = ui_row("NPC_", npc, &nr, sizeof nr) ? ((nr.acbs_flags & 1u) != 0) : 0;
-    for (u32 i = 0; t && i < t->hdr.count; i++) { /* the faction that makes them a merchant */
-        OskRecVend v;
-        if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
-        OskMerchantInfo mi;
-        if (osk_merchant_info(t->keys[i], &mi)) (void)osk_merchant_open(&mi, osk_app_game_days());
-        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name, (u8)(p_fem != m_fem), 0, {0, 0}, ref};
+    if (osk_app_merchant(ref, &mi)) {
+        (void)osk_merchant_open(&mi, osk_app_game_days());
+        const OskUiBarter b = {mi.chest, mi.base, mi.list, mi.not_list, mi.buys_stolen, name, (u8)(p_fem != m_fem), 0, mi.own, 0, ref};
         return osk_ui_open_barter(&b);
     }
     OSK_LOGW("menu: %08x has nothing to sell", (unsigned)ref);
@@ -999,7 +1006,17 @@ static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, 
     if (!strcmp(cmd, "mem")) { /* what is held now, for long runs: engine memory, the C heap, the GPU pools */
         OskGfxAudit ga;
         osk_gfx_audit(&ga, 0);
-        const size_t heap = mallinfo().uordblks;
+        const struct mallinfo mi = mallinfo();
+        const size_t heap = mi.uordblks;
+        size_t lo = 0, hi = (size_t)_newlib_heap_size_user; /* the largest piece one could still ask for */
+        while (hi - lo > 4096u) {
+            const size_t mid = lo + (hi - lo) / 2u;
+            void *volatile p = malloc(mid);
+            if (p) free(p), lo = mid;
+            else hi = mid;
+        }
+        OSK_LOGI("script: MEM heap has %u KB of %u KB from the system, %u KB of it free in pieces, largest piece one gets %u KB", (unsigned)(mi.arena >> 10),
+                 (unsigned)(_newlib_heap_size_user >> 10), (unsigned)(mi.fordblks >> 10), (unsigned)(lo >> 10));
         OSK_LOGI("script: MEM engine %u KB, heap %u KB, cdram %u of %u KB (largest gap %u), main %u of %u KB (gap %u), %u textures %u meshes %u terrains, ui %u KB, ring peak %u failed %u",
                (unsigned)(osk_mem_total_used() >> 10), (unsigned)(heap >> 10), ga.pool_used_kb[0], ga.pool_kb[0], ga.pool_largest_free_kb[0], ga.pool_used_kb[1], ga.pool_kb[1],
                ga.pool_largest_free_kb[1], ga.textures, ga.meshes, ga.terrains, ga.ui_kb, ga.frame_ring_peak_kb, ga.frame_ring_fail);
@@ -1513,10 +1530,10 @@ static void menu_art_load(const char *root) {
 }
 /* The original stops the world behind its menus: the first menu frame shows the world without any HUD, the next one takes a
  * copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
-static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
 static void backdrop_tick(int menu, const OskFrameView *v) {
+    s_since_menu = menu ? 0 : s_since_menu < 1000 ? s_since_menu + 1 : s_since_menu;
     if (!menu) s_backdrop = 0, osk_gfx_backdrop_arm(0);
-    else if (s_backdrop == 0) s_backdrop = 1, osk_gfx_backdrop_arm(1); /* (grab ends that, once the frame is drawn) */
+    else if (s_backdrop == 0) s_backdrop = 1, osk_gfx_backdrop_arm(1), osk_gfx_save_picture_want(); /* (grab ends that, once the frame is drawn) */
     else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab(v->z_near, v->z_far) == 0 ? 2 : -1;
 }
 /* The quick menu, the journal with its system pages, Favorites and message boxes leave the world as it is; the others have it
@@ -1754,6 +1771,7 @@ int main(void) {
     S.newgame = (u8 *)malloc(IMG_CAP);
     osk_app_saves_init(NULL, IMG_CAP, map_extra, NULL);
     osk_app_set_save_now(save_now);
+    osk_app_saves_picture(&(OskAppSavesPicture){osk_gfx_save_picture_want, save_picture});
     osk_ui_init();
     osk_ui_settings_from_ini(osk_settings_ini());
     osk_ui_set_notice(osk_app_message);

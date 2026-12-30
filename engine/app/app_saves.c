@@ -25,7 +25,10 @@ static struct {
     int writing;      /* the slot, -1 none */
     int quick, off, reading;
     f32 held_s;
+    int posed;        /* frames since the picture was asked for, 0 = it was not */
 } S = {.writing = -1};
+static OskAppSavesPicture s_pic;
+void osk_app_saves_picture(const OskAppSavesPicture *p) { s_pic = *p; }
 
 void osk_app_saves_init(u8 *img, u32 cap, OskAppSaveExtraFn extra, void *user) {
     if (S.own) free(S.img);
@@ -82,6 +85,7 @@ int osk_app_saves_make(int slot, const OskUiContext *c) {
     m.race = look && look->race ? look->race : 0x13746u;
     m.level = sk ? sk->level : 1;
     m.flags = slot == OSK_SAVE_SLOT_QUICK ? OSK_SAVEF_QUICK : osk_save_slot_is_auto(slot) ? OSK_SAVEF_AUTO : 0;
+    if (s_pic.take) m.picture = s_pic.take(&m.picture_w, &m.picture_h);
     const u64 t0 = osk_time_us();
     const u32 n = osk_app_saves_put(&m);
     S.serialise_us = (u32)(osk_time_us() - t0);
@@ -132,6 +136,8 @@ void osk_app_saves_frame(const OskAppSavesFrame *f) {
     S.ctx = f->ctx;
     S.off = f->off;
     S.reading = f->reading;
+    const int posed = S.posed;
+    S.posed = 0;
     const OskUiScreen sc = osk_ui_screen();
     const int menu = !f->off && (sc == OSK_UI_TWEEN || sc == OSK_UI_INVENTORY || sc == OSK_UI_MAGIC || sc == OSK_UI_SKILLS || sc == OSK_UI_MAP);
     const OskAppCombatInfo *ci = osk_app_combat_info();
@@ -146,9 +152,20 @@ void osk_app_saves_frame(const OskAppSavesFrame *f) {
     /* A save finishes the quests still starting on the game thread first (1.1 s after a load door): it waits for them
      * (they get a loading screen's share of the frame meanwhile). Under a menu nothing starts, and the wait that is
      * being saved before would be over. */
-    const int settled = want && (osk_app_save_settled() || osk_app_is_paused() || S.held_s >= WAIT_MAX_S);
+    const int settled = want && (posed || osk_app_save_settled() || osk_app_is_paused() || S.held_s >= WAIT_MAX_S);
     S.held_s = want && !settled ? S.held_s + (f->real_s < 0.1f ? f->real_s : 0.1f) : 0.f;
     if (!settled) return;
+    /* Its picture: the next frame's, there two or three frames later. Under a menu it is that of the world behind it, there a
+     * moment after the menu opens. */
+    if (s_pic.want) {
+        u16 w, h;
+        const int menu_up = osk_app_is_paused();
+        if (posed < 8 && ((!posed && !menu_up) || !s_pic.take(&w, &h))) {
+            if (!posed && !menu_up) s_pic.want();
+            S.posed = posed + 1;
+            return;
+        }
+    }
     if (quick) {
         if (osk_app_saves_make(OSK_SAVE_SLOT_QUICK, f->ctx)) S.quick = 0;
         return;

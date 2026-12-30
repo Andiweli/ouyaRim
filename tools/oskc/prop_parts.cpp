@@ -28,6 +28,9 @@ struct Word { const char *folder, *event, *clip; int how, step = 0; };
     {"norplatformtrap/", up, "up", REACH, n}, {"norplatformtrap/", dn, "down", REACH, n}, \
     {"norplatformtrap/", "Mid@" up, "up", LEAVE, n}, {"norplatformtrap/", "Mid@" dn, "down", LEAVE, n}
 #define TURN(event, clip, how) {"observatory/armillary/", event, clip, how}
+#define DOME(event, clip) {"observatory/dome0", event, clip, FORTH}
+#define RINGS(event, clip, how) {"astrolabe/armillary/", event, clip, how}
+#define HUB(event, clip, how) {"astrolabe/hub/", event, clip, how}
 const Word kWords[] = {
     {"levers/ruinslever", "PullDown", "pulldown", FORTH}, {"levers/ruinslever", "PushDown", "pushdown", FORTH},
     {"levers/ruinslever", "PullUp", "pullup", FORTH}, {"levers/ruinslever", "PushUp", "pushup", FORTH},
@@ -67,10 +70,24 @@ const Word kWords[] = {
     TURN("Engage", "seq00", FORTH), TURN("Ice01", "seq01", FORTH), TURN("Ice02", "seq02", FORTH), TURN("Ice03", "seq03", FORTH), TURN("Ice04", "seq04", FORTH),
     TURN("Ice05", "seq05", FORTH), TURN("Ice06", "seq06", FORTH), TURN("Fire01", "seq01", BACK), TURN("Fire02", "seq02", BACK), TURN("Fire03", "seq03", BACK),
     TURN("Fire04", "seq04", BACK), TURN("Fire05", "seq05", BACK), TURN("Fire06", "seq06", BACK),
+    // (the domes' beams come down when they stand right: the first after five steps, the second after six, the third after one; only
+    //  the sixth place of a dome has a way for its bones then, the other two stay as they are)
+    DOME("Ice01", "seq01"), DOME("Ice02", "seq02"), DOME("Ice03", "seq03"), DOME("Ice04", "seq04"), DOME("Ice05", "seq05"), DOME("Ice06", "seq06"),
+    DOME("Ice07", "seq07"), DOME("Ice08", "seq08"),
+    {"observatory/dome01/", "LightRay", "seq00", FORTH}, {"observatory/dome02/", "LightRay", "seq07", FIRST}, {"observatory/dome03/", "LightRay", "seq02", FIRST},
+    RINGS("Pos02", "seq01", FORTH), RINGS("Pos03", "seq02", FORTH), RINGS("Pos04", "seq03", FORTH), RINGS("Pos05", "seq04", FORTH), RINGS("Pos06", "seq05", FORTH),
+    RINGS("Rev01", "seq01", BACK), RINGS("Rev02", "seq02", BACK), RINGS("Rev03", "seq03", BACK), RINGS("Rev04", "seq04", BACK), RINGS("Rev05", "seq05", BACK),
+    HUB("Trigger01", "seq01", FORTH), HUB("Trigger02", "seq02", FORTH), HUB("Trigger03", "seq03", FORTH), HUB("Trigger04", "seq04", FORTH),
+    {"traps/dwefirepillar/", "Trigger01", "trigger01", FORTH}, {"traps/dwefirepillar/", "Trans01", "loop01", FORTH}, {"traps/dwefirepillar/", "Reset01", "reset01", FORTH},
+    {"traps/hingetrap/", "Trigger01", "trip01", FORTH}, {"traps/hingetrap/", "Disarm01", "disarm01", FORTH}, {"traps/hingetrap/", "Rearm01", "trip01", FIRST},
+    HUB("Complete", "seq00", FORTH), HUB("HardReset", "seq01", FIRST),
     STEP("128Up", "128Dn", 1), STEP("256Up", "256Dn", 2), STEP("384Up", "384Dn", 3), STEP("512Up", "512Dn", 4), STEP("640Up", "640Dn", 5), STEP("768Up", "768Dn", 6),
 };
 #undef STEP
 #undef TURN
+#undef DOME
+#undef RINGS
+#undef HUB
 
 const int kPoses = 9; // of a clip that bends a skin
 
@@ -232,6 +249,20 @@ struct Beams {
                 for (const NifShaderAnim &a : g.mat.anims) if (low(a.sequence) == low(s.clip)) leads[s.clip].insert(g.block_index), shapes.insert(g.block_index);
         }
         if (shapes.empty()) side.clear();
+        for (const auto &q : seq) { // one without a curve (what holds them dark) is of the shapes it shows or hides
+            if (leads.count(q.first)) continue;
+            for (const NifGeom &g : plain.geoms) {
+                if (!shapes.count(g.block_index)) continue;
+                std::string n = g.parent_name;
+                bool its = q.second.shown.count(g.name) != 0;
+                for (int up = 0; !its && !n.empty() && up < 64; up++) {
+                    its = q.second.shown.count(n) != 0;
+                    const auto p = plain.node_parent_by_name.find(n);
+                    n = p != plain.node_parent_by_name.end() ? p->second : std::string();
+                }
+                if (its) leads[q.first].insert(g.block_index);
+            }
+        }
         return true;
     }
     bool parse(const std::string &clip, const std::vector<u8> &nd, NifFile &f, std::string &err) const {
@@ -542,7 +573,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
     po.collision = po.node_worlds = true; // (what a node hangs on: a claw turns with the lock it is in)
     if (!bsa.extract(model, nd, &err) || !nif_parse(nd.data(), nd.size(), po, nif, err)) { out.report = err; return false; }
     // each event: what it plays of which clip, and how it stands when that is over (the graph has gone on by itself)
-    struct Play { std::string name, clip; int how, step; f32 at; std::string then; f32 then_at; };
+    struct Play { std::string name, clip; int how, step; f32 at; std::string then; f32 then_at; f32 rate = 1.f, from = 0.f; }; // rate: how fast the graph plays it, from: seconds into the clip where it begins
     std::vector<Play> plays;
     auto stands = [&](int s, Play &p) {
         if (s < 0) return;
@@ -559,7 +590,8 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
             const int how = h.held ? (h.at > 0.5f ? LAST : FIRST) : h.speed < 0 ? BACK : FORTH;
             if (p.clip.empty()) p.clip = h.clip;
             if (h.clip != p.clip || how != x->how) other += std::string(", ") + x->event + " is " + base_name(h.clip) + " " + std::to_string(how) + " (not " + x->clip + " " + std::to_string(x->how) + ")";
-            stands(s, p);
+            if (h.clip == p.clip && h.speed != 0.f) p.rate = std::fabs(h.speed), p.from = how == FORTH && x->how == FORTH ? h.from : 0.f;
+            if (h.clip == p.clip || h.held || x->how != FIRST) stands(s, p); // (else it is the way of another place, not of the one this stands in)
         }
         if (p.clip.empty()) { out.report = std::string("no clip ") + x->clip; return false; }
         plays.push_back(p);
@@ -659,7 +691,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
     Beams beams;
     if (!beams.read(bsa, project, nd, err)) { out.report = err; return false; }
     std::vector<std::vector<Beams::Seg>> lights;
-    for (const Play &p : plays) beams.says_end = clips[p.clip].stop, lights.push_back(beams.along(graph, p.name));
+    for (const Play &p : plays) beams.says_end = (clips[p.clip].stop - p.from) / p.rate, lights.push_back(beams.along(graph, p.name));
     if (!beams.shapes.empty())
         nif.geoms.erase(std::remove_if(nif.geoms.begin(), nif.geoms.end(), [&](const NifGeom &g) { return beams.shapes.count(g.block_index) != 0; }), nif.geoms.end());
     for (const std::string &n : nodes) {
@@ -695,7 +727,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
         const Play &x = plays[at_play];
         const Sequence &q = clips[x.clip];
         const bool blends = x.how >= REACH, waits = x.name == OSK_PROP_REST;
-        f32 len = x.how <= BACK || blends ? q.stop : 0.f; // as long as its clip, or the light that is still coming on then
+        f32 len = x.how <= BACK || blends ? (q.stop - x.from) / x.rate : 0.f; // as long as its clip, or the light that is still coming on then
         if (x.how <= BACK)
             for (const Beams::Seg &l : lights[at_play]) if (beams.of[l.beam].how == Beams::RUNS) len = std::max(len, l.from + beams.seconds(beams.of[l.beam].clip));
         const int n = len > 0.f ? std::max(2, (int)std::lround(len * 30.f) + 1) : 1;
@@ -711,7 +743,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
                 for (int k = 0; k < n; k++) {
                     const f32 u = n > 1 ? (f32)k / (f32)(n - 1) : 0.f;
                     const f32 v = x.how == LEAVE ? 1.f - u : u, part = blends ? v * v * (3.f - 2.f * v) : 1.f; // (hkbBlendingTransitionEffect, smooth)
-                    const f32 way = q.stop > 0.f ? std::min(1.f, len * u / q.stop) : 1.f;
+                    const f32 way = q.stop > 0.f ? std::min(1.f, (x.from + len * u * x.rate) / q.stop) : 1.f;
                     const f32 at = blends ? (f32)x.step / 6.f : x.how == FORTH ? way : x.how == BACK ? 1.f - way : x.at;
                     const M rel = mul(chain_at(&q, node[p], q.stop * at), back);
                     double r[4];

@@ -173,7 +173,7 @@ static int brew(OskMadeItem *m, int *known) {
     names_of(out[0].mgef, name, sizeof name);
     memset(m, 0, sizeof *m);
     m->kind = bad ? OSK_ITEM_POISON : OSK_ITEM_POTION;
-    m->n = (u8)(n < OSK_ITEM_EFFECTS ? n : OSK_ITEM_EFFECTS);
+    m->n = (u8)(n < OSK_MADE_EFFECTS ? n : OSK_MADE_EFFECTS);
     for (u32 i = 0; i < m->n; i++) {
         m->fx[i].mgef = out[i].mgef;
         m->fx[i].magnitude = out[i].mag;
@@ -257,15 +257,18 @@ static void alchemy_craft(void) {
     const int makes = brew(&m, &known);
     u32 form = 0;
     char found[900], fx[OSK_NAME_LEN];
-    u32 f = (u32)snprintf(found, sizeof found, "<font color='#999999'>Created %s\n\nDiscovered effects:", makes ? m.name : "");
-    const u32 none = f;
+    u32 f = 0, none = 0;
     if (makes) {
         m.base = bottle(&m);
         form = osk_items_make(&m);
-        if (!form || osk_inv_add(osk_inv_player(), form, 1, 0) <= 0) { /* the ingredients stay */
+        const u32 count = W.ctx && W.ctx->perks ? osk_pperk_potions_made(W.ctx->perks, form) : 1u; /* (Sinderion's Serendipity: two at times) */
+        if (!form || osk_inv_add(osk_inv_player(), form, count, 0) <= 0) { /* the ingredients stay */
             osk_ui_notice("Inventory is full.");
             return;
         }
+        f = count < 2u ? (u32)snprintf(found, sizeof found, "<font color='#999999'>Created %s\n\nDiscovered effects:", m.name)
+                       : (u32)snprintf(found, sizeof found, "<font color='#999999'>Created (%u) %s\n\nDiscovered effects:", (unsigned)count, m.name);
+        none = f;
         for (u32 i = 0; i < A.n; i++) {
             OskItemInfo it, o;
             osk_items_get(A.pick[i], &it);
@@ -312,7 +315,7 @@ static struct {
     int slider;          /* it is up */
     char custom_name[44];
 } E;
-static const char *const k_soul[] = {"", "Petty", "Lesser", "Common", "Greater", "Grand"};
+const char *const ui_soul_name[6] = {"", "Petty", "Lesser", "Common", "Greater", "Grand"};
 static const f32 k_charge[] = {0, 250, 500, 1000, 2000, 3000};
 
 void craft_enchant_set_name(const char *name) {
@@ -378,7 +381,7 @@ static void enchant_rows(void) {
             const u8 slv = osk_inv_soulgem_soul_level(s->form);
             OskItemInfo it;
             osk_items_get(s->form, &it);
-            snprintf(r->name, sizeof r->name, "%s (%s)", it.name, ui_say(k_soul[slv < 6 ? slv : 5]));
+            snprintf(r->name, sizeof r->name, "%s (%s)", it.name, ui_say(ui_soul_name[slv < 6 ? slv : 5]));
         }
         state(r);
     }
@@ -475,9 +478,9 @@ static int enchanted(OskMadeItem *m) {
     m->base = osk_item_base(E.pick[ITEM]);
     m->ench = E.pick[ENCH];
     m->ench2 = craft_perk(OSK_PERK_EXTRA_EFFECT) ? E.pick_ench2 : 0;
-    u32 n = effects_of_cap(m->ench, str, m->fx, OSK_ITEM_EFFECTS);
-    if (m->ench2 && n < OSK_ITEM_EFFECTS)
-        n += effects_of_cap(m->ench2, str, m->fx + n, OSK_ITEM_EFFECTS - n);
+    u32 n = effects_of_cap(m->ench, str, m->fx, OSK_MADE_EFFECTS);
+    if (m->ench2 && n < OSK_MADE_EFFECTS)
+        n += effects_of_cap(m->ench2, str, m->fx + n, OSK_MADE_EFFECTS - n);
     m->n = (u8)n;
     if (E.custom_name[0]) snprintf(m->name, sizeof m->name, "%s", E.custom_name);
     if (weapon) m->max_charge = soul_cap;
@@ -581,7 +584,7 @@ static void enchant_show(const CraftRow *r) {
     UiEffect e[OSK_ITEM_EFFECTS];
     OskItemEffect f[OSK_ITEM_EFFECTS];
     u32 n = 0;
-    if (enchanted(&m)) memcpy(f, m.fx, sizeof f), n = m.n;
+    if (enchanted(&m)) memcpy(f, m.fx, sizeof m.fx), n = m.n;
     else if ((E.pick[ENCH] || r->what == ENCH) && r != &none)
         n = effects_of_cap(E.pick[ENCH] ? E.pick[ENCH] : r->form, enchanting_strength(), f, OSK_ITEM_EFFECTS);
     for (u32 i = 0; i < n; i++) e[i] = (UiEffect){f[i].mgef, f[i].magnitude, 0, f[i].duration};
@@ -602,7 +605,7 @@ static void enchant_show(const CraftRow *r) {
         swfm_sets(o, "skillText", swf_tostr(W.p, swf_get(W.p, card, "skillText")));
     } else if (r->what == SOUL || E.pick[SOUL]) {
         const u8 slv = osk_inv_soulgem_soul_level(E.pick[SOUL] ? E.pick[SOUL] : r->form);
-        if (slv > 0) swfm_sets(o, "soulLVL", k_soul[slv < 6 ? slv : 5]);
+        if (slv > 0) swfm_sets(o, "soulLVL", ui_soul_name[slv < 6 ? slv : 5]);
     }
     swfm_sets(o, "effects", fx);
     if (E.pick[ITEM] && E.pick[ENCH] && osk_items_kind(E.pick[ITEM]) == OSK_ITEM_WEAPON) { /* how often it can be used (0x851380) */

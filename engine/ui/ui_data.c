@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[64];
+static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[96];
 static struct { u32 fcc; u8 idx; } s_tab_cache[64];
 
 const OskRecLookup *ui_tab(const char type[5]) {
@@ -247,13 +247,16 @@ u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap) {
     return shown;
 }
 
-u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap) {
+u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap) { /* of a spell or a scroll */
     OskRecSpel s;
+    OskRecScrl c;
+    const int scroll = !ui_row("SPEL", spel, &s, sizeof s);
     u32 raw[8 * 4];
-    if (!ui_row("SPEL", spel, &s, sizeof s)) return 0;
-    u32 n = osk_rec_lookup_list(ui_tab("SPEL"), s.effects, 4, raw, cap < 8 ? cap : 8), k = 0;
+    if (scroll && !ui_row("SCRL", spel, &c, sizeof c)) return 0;
+    const u32 conds = scroll ? c.cond_mask : s.cond_mask;
+    u32 n = osk_rec_lookup_list(ui_tab(scroll ? "SCRL" : "SPEL"), scroll ? c.effects : s.effects, 4, raw, cap < 8 ? cap : 8), k = 0;
     for (u32 i = 0; i < n; i++) {
-        if (s.cond_mask >> i & 1) continue; /* needs a perk */
+        if (conds >> i & 1) continue; /* needs a perk */
         out[k].mgef = raw[i * 4];
         memcpy(&out[k].mag, &raw[i * 4 + 1], 4);
         out[k].area = raw[i * 4 + 2];

@@ -260,6 +260,7 @@ static struct {
     OskInvStack st[CONT_POOL];
     u32 ref[OSK_CONT_MAX]; /* s[].ref, 0 = free: what a search runs over */
     u32 clock, top;      /* st[top..] is free */
+    u32 some[512];       /* a bit for each reference there may be a slot of: most have none, and a cell that goes asks for all of its */
     u8 told;
 } C;
 
@@ -276,9 +277,16 @@ static void free_slot(ContSlot *s) {
 void inv_loot_reset(void) {
     for (u32 i = 0; i < OSK_CONT_MAX; i++) free_slot(&C.s[i]);
     C.clock = C.top = 0;
+    memset(C.some, 0, sizeof C.some);
 }
 
+static u32 some_bit(u32 ref) { return (ref * 2654435761u) >> 18; }
+static void slot_ref(ContSlot *s, u32 ref) {
+    C.ref[s - C.s] = s->ref = ref;
+    C.some[some_bit(ref) >> 5] |= 1u << (some_bit(ref) & 31u);
+}
 static ContSlot *find(u32 ref) {
+    if (!(C.some[some_bit(ref) >> 5] >> (some_bit(ref) & 31u) & 1u)) return NULL;
     for (u32 i = 0; ref && i < OSK_CONT_MAX; i++)
         if (C.ref[i] == ref) return &C.s[i];
     return NULL;
@@ -392,7 +400,7 @@ OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zon
     if (!s) {
         s = new_slot(CONT_START);
         if (!s) return NULL; /* (does not happen: containers are given up for it) */
-        C.ref[s - C.s] = s->ref = ref;
+        slot_ref(s, ref);
         s->base = base;
         s->kind = (u8)kind, s->robbed = 0;
         s->safe = safe_cont(base, kind);
@@ -562,7 +570,8 @@ OskResult osk_loot_load(const void *src, u32 size) {
         p += hs;
         ContSlot *s = new_slot(h[3]);
         if (!s) return OSK_ERR_FORMAT; /* (they were counted) */
-        C.ref[s - C.s] = s->ref = h[0], s->base = h[1], s->kind = (u8)h[2], s->level = h[4], s->zone = h[5];
+        slot_ref(s, h[0]);
+        s->base = h[1], s->kind = (u8)h[2], s->level = h[4], s->zone = h[5];
         s->robbed = (h[2] & KIND_ROBBED) != 0;
         s->safe = safe_cont(h[1], s->kind);
         s->modified = 1;

@@ -90,7 +90,6 @@ typedef struct OskPlayerCombat {
     u8 perk_bullseye;        /* 15% paralyze chance on arrows */
     u8 perk_power_bash;      /* hold attack while blocking for Power Bash */
     u8 perk_deadly_bash;     /* 5x shield bash damage */
-    u8 perk_disarming_bash;  /* chance to disarm target on Power Bash */
     u8 perk_shield_charge;   /* sprint while blocking knocks down targets */
     u8 perk_cushioned;       /* halves fall damage when wearing Heavy Armor */
     u8 perk_power_stance;    /* Fighting Stance / Champion's Stance (-25% power attack stamina) */

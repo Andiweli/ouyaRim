@@ -740,12 +740,22 @@ NATIVE(mc_curveto) {
 }
 NATIVE(mc_clear) { UNUSED; Clip *c = as_clip(self); if (c) swfi_vec_clear(c); return V_undef(); }
 
-/* MovieClipLoader: pictures from the host are not files; report success at once so menus carry on. Only the local map is
- * shown (SWF_PICTURE). */
+/* MovieClipLoader: pictures from the host are not files; report success at once so menus carry on. Shown are the local map
+ * (SWF_PICTURE) and the picture of a save (SWF_SAVE_PICTURE), which the movie fits into its frame when told that it is there. */
+NATIVE(ml_listen) {
+    UNUSED;
+    if (self.t == SWF_OBJ && ARG(0).t == SWF_OBJ) swfi_put(p, self.o, swfi_cstr(p, "__listener"), argv[0], PF_DONTENUM);
+    return V_bool(1);
+}
 NATIVE(ml_loadclip) {
     UNUSED;
     Clip *c = argc > 1 ? as_clip(argv[1]) : NULL;
     if (c && !strcmp(swf_tostr(p, argv[0]), "img://Local_Map")) c->picture = 1;
+    if (c && !strcmp(swf_tostr(p, argv[0]), "img://BGSSaveLoadHeader_Screenshot")) {
+        c->picture = 2;
+        Prop *l = self.t == SWF_OBJ ? swfi_own(self.o, swfi_cstr(p, "__listener")) : NULL;
+        if (l) { Val to = l->v; swfi_callm(p, to, swfi_cstr(p, "onLoadInit"), 1, argv + 1); }
+    }
     return V_bool(c != NULL);
 }
 NATIVE(ml_unloadclip) {
@@ -902,7 +912,7 @@ void swfi_lib(P *p) {
     cls(p, g, "MovieClipLoader", n_nop, mlp);
     def(p, mlp, "loadClip", ml_loadclip);
     def(p, mlp, "unloadClip", ml_unloadclip);
-    def(p, mlp, "addListener", l_add);
+    def(p, mlp, "addListener", ml_listen);
     def(p, mlp, "removeListener", l_remove);
     swfi_text_lib(p);
 }

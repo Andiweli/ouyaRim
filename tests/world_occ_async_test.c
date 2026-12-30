@@ -47,6 +47,18 @@ int main(void) {
     n = pick_top(&g_b, pick);
     CHECK(n == 26);
     for (u32 i = 1; i < n; i++) CHECK(g_b.obj[pick[i - 1]].score >= g_b.obj[pick[i]].score);
+    { /* the triangles that hide things: fewer until the answer comes within the frame, all of them where it does anyway */
+        for (u32 frame = 16667u; frame <= 33333u; frame += 16666u) {
+            const f32 fixed = 2000.f, each = 1.8f; /* us, as on the Vita's 4th core; and three times that beside the game's threads */
+            for (f32 slow = 1.f; slow <= 3.f; slow += 1.f) {
+                u32 t = OSK_OCC_ASYNC_TRIS_MOST, us = 0;
+                for (u32 k = 0; k < 400u; k++) us = (u32)(slow * (fixed + each * (f32)t)), t = osk_occ_async_fit(t, us, frame);
+                CHECK(us <= frame * 3u / 4u || t == OSK_OCC_ASYNC_TRIS_LEAST);
+                CHECK(t >= OSK_OCC_ASYNC_TRIS_LEAST && t <= OSK_OCC_ASYNC_TRIS_MOST);
+                if (slow == 1.f && frame > 30000u) CHECK(t == OSK_OCC_ASYNC_TRIS_MOST);
+            }
+        }
+    }
     printf("world_occ_async ok\n");
     return 0;
 }

@@ -94,6 +94,7 @@ typedef struct OskEnvState {
     f32 fog_near, fog_far, fog_power, fog_max;
     f32 fog_params[4];       /* near/(far-near), 1/(far-near), power, max; ABI OSK_F_FOG_PARAMS */
     f32 clip_distance;       /* interiors, 0 = none */
+    f32 room_mirror[3];      /* interiors: what water mirrors, 0 = nothing */
 
     /* sky */
     f32 colors[OSK_WC_COUNT][3]; /* every WTHR row, blended; index with OSK_WC_* */

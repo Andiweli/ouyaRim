@@ -90,6 +90,11 @@ int osk_merchant_visit(u32 chest, f32 days) {
 
 OskInventory *osk_merchant_open(const OskMerchantInfo *m, f32 days) {
     if (!m->chest) return NULL;
+    if (m->own) {
+        OskInventory *pack = osk_loot_open(m->chest, m->base, OSK_CONT_KIND_CORPSE);
+        osk_loot_touch(m->chest);
+        return pack;
+    }
     osk_merchant_visit(m->chest, days);
     OskInventory *inv = osk_loot_open(m->chest, m->base, OSK_CONT_KIND_CONTAINER);
     osk_loot_touch(m->chest); /* keep it: what is sold and bought stays until the next restock */
@@ -271,7 +276,7 @@ u32 osk_staff_enchant(u32 blank, u32 ench, u32 stone, s32 stones) {
     OskMadeItem m;
     u32 n = 0;
     memset(&m, 0, sizeof m);
-    if (!osk_staff_is_blank(blank) || !inv_read_ench(ench, &e, m.fx, OSK_ITEM_EFFECTS, &n) || !n) return 0;
+    if (!osk_staff_is_blank(blank) || !inv_read_ench(ench, &e, m.fx, OSK_MADE_EFFECTS, &n) || !n) return 0;
     m.base = osk_item_base(blank);
     m.n = (u8)n;
     m.ench = ench;

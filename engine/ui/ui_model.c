@@ -6,6 +6,7 @@
 
 #include "asset/pak.h"
 #include "asset/resource.h"
+#include "core/log.h"
 #include "core/math.h"
 #include "fx/particles.h"
 #include "inventory/inventory.h"
@@ -29,7 +30,7 @@ static const f32 k_light[3] = {100, -350, 100}, k_light_color[3] = {0.98f, 0.95f
 #define SIZE_AMMO 0.72f
 
 enum { SLOTS = 5, PARTS = 48, FACES = 8 };
-#define PRIORITY 1e5f /* on screen, large */
+#define PRIORITY OSK_RES_PRIORITY_MENU
 
 static struct {
     struct { u64 key; OskResMesh res; u32 used; } slot[SLOTS]; /* the last few models */
@@ -185,9 +186,18 @@ static void push(OskGpuMesh g, const OskResSubmeshInfo *s) {
 }
 
 static const OskResSubmeshInfo *drawable(OskResMesh res, OskGpuMesh *g, u32 *n) {
+    static u32 asked, last; /* frames it was not there, for the log */
     const OskResSubmeshInfo *subs = NULL;
     osk_res_touch(res, PRIORITY);
-    return (*g = osk_res_mesh_draw_info(res, &subs, n, NULL)) ? subs : NULL;
+    if ((*g = osk_res_mesh_draw_info(res, &subs, n, NULL))) return subs;
+    asked = M.clock - last > 2u ? 1u : asked + 1u;
+    last = M.clock;
+    if (asked == 120u) {
+        char says[640];
+        osk_res_texture_says(0, says, sizeof says);
+        OSK_LOGW("ui: a model of the menu does not come: state %d, draw state %u; %s", (int)osk_res_state(res), (unsigned)osk_res_draw_state(res), says);
+    }
+    return NULL;
 }
 
 static void scene(const OskUiScene *c, f32 dt) {
@@ -214,8 +224,10 @@ void osk_ui_model_shutdown(void) {
 
 /* ---- the lock being picked, played with its models' own clips (LKCL, doors.osk); looked at along +y, x to the right, z up. ---- */
 #define LOCK_DIST 1300.f
-#define PICK_AT_X 14.52f /* the pick turns about this, where its node (LockPick01) is in its clips: in the round of the keyhole */
-#define PICK_AT_Z 7.36f
+#define HOLE_X 14.52f /* the middle of the keyhole's round part (4.7 to its rim) while the lock is at rest: it goes round with what turns */
+#define HOLE_Z 7.6f
+#define PICK_X 14.52f /* this of the pick, just before its end, is kept there, and the pick turns about it */
+#define PICK_Z 8.86f
 #define LOCK_FLOATS ((41 + 90) * 3 * 12 + (31 + 30 + 52) * (2 + 1) * 12)
 typedef struct LockClip { const f32 *m; u32 frames, nodes; } LockClip;
 static struct { int read; LockClip clip[OSK_LOCK_MODELS][OSK_LOCK_CLIPS]; f32 m[LOCK_FLOATS]; } LK;
@@ -242,20 +254,15 @@ static void mul34(f32 o[12], const f32 a[12], const f32 b[12]) {
         for (int k = 0; k < 4; k++) r[i * 4 + k] = a[i * 4] * b[k] + a[i * 4 + 1] * b[4 + k] + a[i * 4 + 2] * b[8 + k] + (k == 3 ? a[i * 4 + 3] : 0);
     memcpy(o, r, sizeof r);
 }
-/* node n of a clip at `at` (0..1) of it, the model turned about y by `turned` degrees, in front of the camera */
-static void lock_node(const LockClip *c, f32 at, u32 n, f32 turned, f32 o[12]) {
-    static const f32 front[12] = {-1, 0, 0, 0, 0, -1, 0, -LOCK_DIST, 0, 0, 1, 3};
-    const f32 a = turned * 0.0174533f, s = sinf(a), k = cosf(a);
-    const f32 turn[12] = {k, 0, s, PICK_AT_X * (1 - k) - PICK_AT_Z * s, 0, 1, 0, 0, -s, 0, k, PICK_AT_Z * (1 - k) + PICK_AT_X * s};
-    f32 m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-    if (c->frames && n < c->nodes) {
-        const f32 x = (at < 0 ? 0 : at > 1 ? 1 : at) * (f32)(c->frames - 1);
-        const u32 i = (u32)x, j = i + 1 < c->frames ? i + 1 : i;
-        const f32 *p = c->m + (i * c->nodes + n) * 12, *q = c->m + (j * c->nodes + n) * 12, u = x - (f32)i;
-        for (int e = 0; e < 12; e++) m[e] = p[e] + (q[e] - p[e]) * u;
-    }
-    mul34(m, turn, m);
-    mul34(o, front, m);
+/* where node n of a clip is at `at` (0..1) of it */
+static void lock_node(const LockClip *c, f32 at, u32 n, f32 m[12]) {
+    static const f32 rest[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    memcpy(m, rest, sizeof rest);
+    if (!c->frames || n >= c->nodes) return;
+    const f32 x = (at < 0 ? 0 : at > 1 ? 1 : at) * (f32)(c->frames - 1);
+    const u32 i = (u32)x, j = i + 1 < c->frames ? i + 1 : i;
+    const f32 *p = c->m + (i * c->nodes + n) * 12, *q = c->m + (j * c->nodes + n) * 12, u = x - (f32)i;
+    for (int e = 0; e < 12; e++) m[e] = p[e] + (q[e] - p[e]) * u;
 }
 static void lock_scene(const OskFrameView *game) {
     static f32 at[2][OSK_LOCK_NODES][12];
@@ -269,9 +276,19 @@ static void lock_scene(const OskFrameView *game) {
     const u32 pick = p.skeleton ? OSK_LOCKM_SKELETON : OSK_LOCKM_PICK;
     const LockClip *lock = &LK.clip[OSK_LOCKM_SHIV][p.lock_in < 1 ? OSK_LOCKC_INTRO : OSK_LOCKC_ROTATE];
     const int c = p.broken > 0 ? OSK_LOCKC_BREAK : p.pick_in < 1 ? OSK_LOCKC_INTRO : OSK_LOCKC_DAMAGE;
+    static const f32 front[12] = {-1, 0, 0, 0, 0, -1, 0, -LOCK_DIST, 0, 0, 1, 3}; /* of the camera */
+    f32 m[12], held[12];
     for (u32 n = 0; n < OSK_LOCK_NODES; n++) {
-        lock_node(lock, p.lock_in < 1 ? p.lock_in : p.turn, n, 0, at[0][n]);
-        lock_node(&LK.clip[pick][c], p.broken > 0 ? p.broken : p.pick_in < 1 ? p.pick_in : p.worn, n, p.pick, at[1][n]);
+        lock_node(lock, p.lock_in < 1 ? p.lock_in : p.turn, n, m);
+        if (!n) { /* the pick: turned about y, its end in the keyhole wherever that has gone with the lock */
+            const f32 a = p.pick * 0.0174533f, s = sinf(a), k = cosf(a);
+            const f32 x = m[0] * HOLE_X + m[2] * HOLE_Z + m[3], z = m[8] * HOLE_X + m[10] * HOLE_Z + m[11];
+            const f32 turn[12] = {k, 0, s, x - k * PICK_X - s * PICK_Z, 0, 1, 0, 0, -s, 0, k, z + s * PICK_X - k * PICK_Z};
+            mul34(held, front, turn);
+        }
+        mul34(at[0][n], front, m);
+        lock_node(&LK.clip[pick][c], p.broken > 0 ? p.broken : p.pick_in < 1 ? p.pick_in : p.worn, n, m);
+        mul34(at[1][n], held, m);
     }
     static const char *const model[OSK_LOCK_MODELS] = {"meshes/interface/lockpicking/lockpickshiv01.nif", "meshes/interface/lockpicking/lockpick01.nif",
                                                        "meshes/interface/lockpicking/lockpickskeletonkey01.nif"};

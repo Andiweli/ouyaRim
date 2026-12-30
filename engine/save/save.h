@@ -114,6 +114,8 @@ typedef struct OskSaveMeta {
     const char *label;  /* place, 31 characters */
     const char *name;   /* the character (15 characters; up to 31 packed after a short place name) */
     u32 level, race;    /* race: RACE form of a playable race */
+    const void *picture; /* what the save list shows, RGB565 (THMB); NULL = none */
+    u16 picture_w, picture_h;
 } OskSaveMeta;
 
 /* What a save list shows about the character (older saves: "" and 0). */

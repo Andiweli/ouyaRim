@@ -1004,10 +1004,8 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
                 case OSK_PERK_PARAM_FLOAT: if (s.size >= 4) e->value[0] = rdf(s.data); break;
                 case OSK_PERK_PARAM_FLOAT2: if (s.size >= 8) { e->value[0] = rdf(s.data); e->value[1] = rdf(s.data + 4); } break;
                 case OSK_PERK_PARAM_LVLI:
+                case OSK_PERK_PARAM_CHOICE:
                 case OSK_PERK_PARAM_SPEL: if (s.size >= 4) e->form = c.ref(r, rd32(s.data), "EPFD"); break;
-                case OSK_PERK_PARAM_AV_FLOAT:
-                    if (s.size >= 8) { e->form = rd32(s.data); e->value[0] = rdf(s.data + 4); }
-                    break;
                 case OSK_PERK_PARAM_TEXT:
                     e->label = c.strp.add(std::string((const char *)s.data, strnlen((const char *)s.data, s.size)));
                     break;

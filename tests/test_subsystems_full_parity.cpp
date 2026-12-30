@@ -541,7 +541,7 @@ static void magic_values() {
     f32 res[OSK_MAGIC_RES_COUNT] = {};
     for (int r = -100; r <= 200; r += 25) {
         res[OSK_MAGIC_RES_FIRE] = (f32)r;
-        NEAR(osk_magic_resist_mult(res, OSK_AVI_RESIST_FIRE, &g), 1 - std::min(r, 85) / 100., 1e-4);
+        NEAR(osk_magic_resist_mult(res, 0, OSK_AVI_RESIST_FIRE, 1, &g), 1 - std::min(r, 85) / 100., 1e-4);
     }
     // fire, 50% from fire and 50% from magic
     world();

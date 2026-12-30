@@ -23,7 +23,7 @@ std::string lower(std::string s) {
 enum : u32 { NODE_NAME = 32, GENERATOR = 40, SM_START = 56, ST_ENTER = 40, ST_TO = 48, ST_PLAYS = 52, ST_ID = 60, TO_EVENT = 40, TO_STATE = 44, TO_FLAGS = 58, TO_SIZE = 60 };
 enum : u32 { ALLOW_SELF = 512 };
 // hkbClipGenerator: its animation is where a BGSGamebryoSequenceGenerator has its clip (GENERATOR).
-enum : u32 { CLIP_TRIGGERS = 44, CLIP_SPEED = 60, CLIP_AT = 68, CLIP_MODE = 74, TRIGGER_SIZE = 16 };
+enum : u32 { CLIP_TRIGGERS = 44, CLIP_FROM = 56, CLIP_SPEED = 60, CLIP_AT = 68, CLIP_MODE = 74, TRIGGER_SIZE = 16 };
 
 struct Graph {
     const HkxPack &pk;
@@ -208,7 +208,7 @@ bool havok_graph(const BsaSet &bsa, const std::string &project, HavokGraph &out,
             const u32 o = g.gen[i], mode = p.u8_at(o + CLIP_MODE);
             HavokState h;
             h.clip = dir + lower(st[i].clip), h.start = st[i].start, h.to = st[i].to, h.sound = st[i].sound;
-            h.speed = p.f32_at(o + CLIP_SPEED), h.held = mode == 2, h.loops = mode == 1, h.at = p.f32_at(o + CLIP_AT);
+            h.from = p.f32_at(o + CLIP_FROM), h.speed = p.f32_at(o + CLIP_SPEED), h.held = mode == 2, h.loops = mode == 1, h.at = p.f32_at(o + CLIP_AT);
             u32 d = 0, n = 0;
             if (const u32 t = p.ptr(o + CLIP_TRIGGERS); t && p.array(t + 8, d, n))
                 for (u32 k = 0; k < n; k++) {

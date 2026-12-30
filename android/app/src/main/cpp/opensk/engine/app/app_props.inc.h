@@ -354,7 +354,7 @@ static void prop_rests_frame(void) {
 }
 /* Who is on which plate, wire or bear trap (world_prop_pad.h), and what lies on which pedestal. */
 typedef struct PropPad { u32 ref, base, cell; const OskPropPad *pad; f32 m[12], at[3], reach; } PropPad;
-static struct { PropPad e[256]; u32 n; struct { u32 pad, who; u8 thing, seen; } in[64]; u32 nin, at; } s_pads;
+static struct { PropPad e[256]; u32 n; struct { u32 pad, who; u8 thing, seen, hurts; } in[64]; u32 nin, at; } s_pads;
 static u32 app_pick_kind(void *user, u32 base);
 static int app_thing_gone(u32 ref); /* taken, or put away by a script (app.c) */
 static void prop_pad_event(u32 ref, const char *event, u32 who) {
@@ -371,11 +371,12 @@ static int prop_pad_in(u32 pad, u32 who) {
     for (u32 i = 0; i < s_pads.nin; i++) if (s_pads.in[i].pad == pad && s_pads.in[i].who == who) return (int)i;
     return -1;
 }
-static void prop_pad_enter(u32 pad, u32 who, int thing) {
+static void prop_pad_enter(u32 pad, u32 who, int thing, int says) {
     if (s_pads.nin == OSK_ARRAY_COUNT(s_pads.in)) return;
     s_pads.in[s_pads.nin].pad = pad, s_pads.in[s_pads.nin].who = who, s_pads.in[s_pads.nin].thing = (u8)thing, s_pads.in[s_pads.nin].seen = 1;
+    s_pads.in[s_pads.nin].hurts = 0;
     s_pads.nin++;
-    prop_pad_event(pad, "ontriggerenter", who);
+    if (says) prop_pad_event(pad, "ontriggerenter", who);
 }
 static void prop_pads_evict(u32 cell) {
     for (u32 i = s_pads.n; i-- > 0;)
@@ -409,7 +410,7 @@ static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
             const OskCellRef *t = &c->refs[j];
             if (!t->base_form_id || app_pick_kind(NULL, t->base_form_id) != OSK_PICK_ITEM) continue;
             const f32 o[3] = {t->pos[0], t->pos[1], t->pos[2] - 8.f};
-            if (osk_prop_pad_holds(pad, p->m, o, 8.f, 16.f) && prop_pad_in(p->ref, t->form_id) < 0 && !app_thing_gone(t->form_id)) prop_pad_enter(p->ref, t->form_id, 1);
+            if (osk_prop_pad_holds(pad, p->m, o, 8.f, 16.f) && prop_pad_in(p->ref, t->form_id) < 0 && !app_thing_gone(t->form_id)) prop_pad_enter(p->ref, t->form_id, 1, 1);
         }
     }
 }
@@ -418,7 +419,7 @@ static int prop_trap_ahead(const f32 at[3], f32 yaw, f32 far) {
     for (u32 i = 0; i < s_pads.n; i++) {
         const PropPad *p = &s_pads.e[i];
         const f32 dx = p->at[0] - at[0], dy = p->at[1] - at[1], r = p->reach + far + 30.f;
-        if (strncmp(p->pad->model, "traps/", 6) || p->pad->kind == OSK_PROP_PAD_THINGS || dx * dx + dy * dy > r * r || app_thing_gone(p->ref)) continue;
+        if (strncmp(p->pad->model, "traps/", 6) || p->pad->kind == OSK_PROP_PAD_THINGS || p->pad->kind == OSK_PROP_PAD_FLAMES || dx * dx + dy * dy > r * r || app_thing_gone(p->ref)) continue;
         for (f32 d = 16.f; d <= far; d += 16.f) {
             const f32 feet[3] = {at[0] + sinf(yaw) * d, at[1] + cosf(yaw) * d, at[2] - 24.f};
             if (osk_prop_pad_holds(p->pad, p->m, feet, 26.f, 48.f)) return 1;
@@ -426,15 +427,42 @@ static int prop_trap_ahead(const f32 at[3], f32 yaw, f32 far) {
     }
     return 0;
 }
-static void prop_pads_body(u32 who, const f32 feet[3], f32 radius, f32 height) {
+/* The spikes and the flames: the first touch and what follows it, as a Havok contact says both. Of the spikes only who comes down on them
+ * is told of (HazardBase looks at how fast), three times a fall: in the game a fall costs that, and standing among them nothing. */
+static void prop_pad_hurts(const PropPad *p, u32 who, const f32 feet[3], const f32 vel[3]) {
+    const int spikes = p->pad->kind == OSK_PROP_PAD_SPIKES, falls = !spikes || fabsf(vel[2]) >= 1.f;
+    int at = prop_pad_in(p->ref, who);
+    if (at < 0) {
+        prop_pad_enter(p->ref, who, 0, 0);
+        if ((at = prop_pad_in(p->ref, who)) < 0) return;
+    }
+    s_pads.in[at].seen = 1;
+    if (falls && !s_pads.in[at].hurts) {
+        osk_quest_trap_hit(osk_quest_app_sys(), p->ref, p->base, who, OSK_QTRAP_START, vel, feet, 0);
+        if (spikes) osk_quest_trap_hit(osk_quest_app_sys(), p->ref, p->base, who, OSK_QTRAP_STAY, vel, feet, 0);
+    }
+    s_pads.in[at].hurts = (u8)falls;
+}
+static void prop_pads_body(u32 who, const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) {
     for (u32 i = 0; i < s_pads.n; i++) {
         const PropPad *p = &s_pads.e[i];
         const f32 dx = feet[0] - p->at[0], dy = feet[1] - p->at[1], r = p->reach + radius;
         if (dx * dx + dy * dy > r * r || p->at[2] > feet[2] + height + p->reach || p->at[2] < feet[2] - p->reach) continue;
         if (!osk_prop_pad_holds(p->pad, p->m, feet, radius, height)) continue;
+        if (p->pad->kind == OSK_PROP_PAD_FLAMES) {
+            OskWorldPropState st;
+            int in = 0;
+            if (!osk_world_prop_state(p->ref, &st) || strcasecmp(st.anim, "Trans01") || st.duration <= 0.f) continue;
+            for (u32 a = 0; a < 4u && !in; a++) in = osk_prop_pad_flame(p->m, st.time / st.duration, a, feet, radius, height);
+            if (!in) continue;
+        }
+        if (p->pad->kind >= OSK_PROP_PAD_SPIKES) {
+            if (!app_thing_gone(p->ref)) prop_pad_hurts(p, who, feet, vel);
+            continue;
+        }
         const int at = prop_pad_in(p->ref, who);
         if (at >= 0) s_pads.in[at].seen = 1;
-        else if (!app_thing_gone(p->ref)) prop_pad_enter(p->ref, who, 0);
+        else if (!app_thing_gone(p->ref)) prop_pad_enter(p->ref, who, 0, 1);
     }
 }
 static void prop_pads_frame(void) {
@@ -443,10 +471,10 @@ static void prop_pads_frame(void) {
     for (u32 i = 0; i < s_pads.nin; i++) if (!s_pads.in[i].thing) s_pads.in[i].seen = 0;
     const OskGameSettings *gs = A.player.settings;
     if (A.camera.mode != OSK_CAMERA_FREE && !(CB.ok && CB.pc.dead))
-        prop_pads_body(0x14u, A.player.pos, gs ? gs->radius : 22.f, (gs ? gs->height : 128.f) * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f));
+        prop_pads_body(0x14u, A.player.pos, gs ? gs->radius : 22.f, (gs ? gs->height : 128.f) * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), (const f32[3]){A.player.vel[0], A.player.vel[1], A.player.grounded ? 0.f : A.player.vel[2]});
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *cb = osk_combatant_get(CB.cap_ref[i]);
-        if (!cb || !(cb->flags & OSK_CBT_F_DEAD)) prop_pads_body(CB.cap_ref[i], CB.caps[i].feet, CB.caps[i].radius, CB.caps[i].height);
+        if (!cb || !(cb->flags & OSK_CBT_F_DEAD)) prop_pads_body(CB.cap_ref[i], CB.caps[i].feet, CB.caps[i].radius, CB.caps[i].height, (const f32[3]){0.f, 0.f, 0.f});
     }
     for (u32 i = s_pads.nin; i-- > 0;) {
         u32 at = 0;
@@ -461,11 +489,14 @@ static void prop_pads_frame(void) {
                  * and one that has been struck by it hears no second (TrapHitBase leaves CanHit first of all) */
                 if (turn % 3u == 0) osk_quest_trap_hit(osk_quest_app_sys(), s_pads.in[i].pad, s_pads.e[at].base, s_pads.in[i].who, OSK_QTRAP_START, (const f32[3]){0.f, 0.f, 1.f}, s_pads.e[at].at, 0);
             }
+            /* still in it: twice a second, as the quests' own volumes say it (gas harms by that) */
+            if ((turn + 11u * i) % 30u == 0 && s_pads.e[at].pad->kind < OSK_PROP_PAD_SPIKES) prop_pad_event(s_pads.in[i].pad, "ontrigger", s_pads.in[i].who);
             continue;
         }
         const u32 pad = s_pads.in[i].pad, who = s_pads.in[i].who;
         s_pads.in[i] = s_pads.in[--s_pads.nin];
-        if (here) prop_pad_event(pad, "ontriggerleave", who);
+        if (here && s_pads.e[at].pad->kind >= OSK_PROP_PAD_SPIKES) osk_quest_trap_hit(osk_quest_app_sys(), pad, s_pads.e[at].base, who, OSK_QTRAP_STOP, NULL, NULL, 0);
+        else if (here) prop_pad_event(pad, "ontriggerleave", who);
     }
 }
 static struct { OskScriptNativeFn fn; void *user; } s_trig_count;
@@ -795,7 +826,7 @@ enum { WPROP_ANIM = 1u << 0, WPROP_HELD = 1u << 1 /* a translation left it at (o
        WPROP_PENDING = 1u << 3 /* of a save: its cell has not come in yet */, WPROP_QUIET = 1u << 4 /* shown as it was: nothing new for the scripts */,
        WPROP_GLIDES = 1u << 5 /* saved on its way */, WPROP_SWUNG = 1u << 6 /* by a DRAN row: the quests know the side it is on */,
        WPROP_STEPPED = 1u << 7 /* a pillar: `value` is the step it stands at (or turns to) */, WPROP_HOME = 1u << 8 /* its animation took it back to its place */,
-       WPROP_HUSH = 1u << 9 /* what a script's OnLoad sets makes no sound */ };
+       WPROP_HUSH = 1u << 9 /* what a script's OnLoad sets makes no sound */, WPROP_FORGETS = 1u << 10 /* as it was placed, when it comes in again */ };
 typedef struct WProp {
     u32 ref, flags;
     char anim[OSK_PROP_NAME];
@@ -890,7 +921,7 @@ static void prop_goes_round(u32 ref, const char *anim, WProp *p) {
     PropClipSrc s;
     u32 i = 0;
     const OskWorldCell *c = osk_world_prop_state(ref, &st) && !strcasecmp(st.anim, anim) ? prop_cell(ref, &i) : NULL;
-    const OskPropHavokSeq *q = c && prop_clip_src(c->refs[i].base_form_id, &s) ? osk_prop_havok_seq(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior)), OSK_PROP_HAVOK_LOOP) : NULL;
+    const OskPropHavokSeq *q = c && prop_clip_src(c->refs[i].base_form_id, &s) ? osk_prop_havok_round(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior))) : NULL;
     if (q && q->loop == 1 && osk_world_prop_play(ref, q->name, NULL, 1.f, 0) && p) snprintf(p->anim, sizeof p->anim, "%s", q->name), p->flags &= ~(u32)WPROP_QUIET;
 }
 static void app_prop_world_event(u32 ref, const char *anim, const char *event, void *user) {
@@ -945,6 +976,10 @@ static const char *prop_swing_anim(u32 ref, u32 base, const OskRecDoorAnim *a, c
     if (!s || (int)s->open == open) return NULL; /* the word moved nothing */
     return open != ((a->flags & OSK_DOORF_REVERSED) != 0) ? "open" : "close";
 }
+static int prop_forgets(u32 base, const char *anim) {
+    PropClipSrc s;
+    return prop_clip_src(base, &s) && osk_prop_havok_forgets(prop_clip_str(&s, s.model->behavior), anim);
+}
 static f32 app_prop_world_play(void *user, u32 ref, u32 base, u32 cell_id, u32 ref_index, const char *anim) {
     (void)user;
     OskRecDoorAnim da;
@@ -981,6 +1016,7 @@ static f32 app_prop_world_play(void *user, u32 ref, u32 base, u32 cell_id, u32 r
     if (osk_world_prop_state(ref, &st) && strcasecmp(st.anim, anim)) return 0.001f; /* "Stop": it stands */
     WProp *p = wprop_get(ref, 1);
     if (p) p->flags = (p->flags & ~(u32)(WPROP_QUIET | WPROP_PENDING | WPROP_SWUNG | WPROP_STEPPED | WPROP_HOME | WPROP_HUSH)) | WPROP_ANIM | swung | (now ? WPROP_HUSH : 0u), snprintf(p->anim, sizeof p->anim, "%s", anim);
+    if (p) p->flags = prop_forgets(base, anim) ? p->flags | WPROP_FORGETS : p->flags & ~(u32)WPROP_FORGETS;
     if (p && osk_world_prop_state(ref, &st) && st.source == OSK_PROP_PLAY_MOTION && c && ref_index < c->ref_count) { /* where that takes it */
         OskPropMotion m;
         memset(&m, 0, sizeof m);
@@ -1122,7 +1158,8 @@ static int trig_count_native(OskScriptCall *c, void *user) { /* a volume of the 
         for (u32 i = 0; ref && i < s_pads.nin; i++) c->ret.v.i += s_pads.in[i].pad == ref;
     return r;
 }
-/* PlaceAtMe of what is no thing but happens: a hazard, an explosion. */
+/* PlaceAtMe of what is no thing but happens: a hazard, an explosion. It is nobody's (TESV.exe 0x90d1d0 names no owner), so it spares not
+ * even whom it is placed at: the flames of a pillar, gas and burning halls do their harm that way. */
 static struct { OskScriptNativeFn fn; void *user; } s_place_fn;
 static int place_native(OskScriptCall *c, void *user) {
     (void)user;
@@ -1132,7 +1169,7 @@ static int place_native(OskScriptCall *c, void *user) {
     const u32 made = r == OSK_SCRIPT_DONE && c->ret.type == OSK_SCR_T_OBJECT ? c->ret.v.u : 0;
     f32 at[3];
     u32 world = 0, cell = 0;
-    if (made && base && !osk_quest_ref_disabled(qs, made) && script_ref_place(by, at, &world, &cell) && space_is_here(world, cell) && !script_explode(base, at, by)) hazard_made(made, base, at);
+    if (made && base && !osk_quest_ref_disabled(qs, made) && script_ref_place(by, at, &world, &cell) && space_is_here(world, cell) && !script_explode(base, at, 0)) hazard_made(made, base, at);
     return r;
 }
 static void prop_scripts_bind(OskQuestSys *qs) { /* on a new quest system: what its own functions do, and what is seen of it */
@@ -1337,6 +1374,7 @@ static void wprops_restore(void) {
             if (c) {
                 const u32 mi = c->refs[k].mesh_index, base = c->refs[k].base_form_id;
                 PropGraph g;
+                if (prop_forgets(base, anim)) { p->flags &= ~(u32)WPROP_ANIM; continue; }
                 const int rest = prop_graph_src(base, &g) ? prop_graph_rest(&g, anim) : -1;
                 if (rest >= 0) anim = g.pool + g.state[rest].clip, snprintf(p->anim, sizeof p->anim, "%s", anim);
                 if (rest >= 0 && g.state[rest].flags & OSK_PROPS_START && !(p->flags & WPROP_HELD)) { p->flags &= ~(u32)WPROP_ANIM; continue; }
@@ -1385,11 +1423,18 @@ static int prop_clip_now(u32 ref, u32 base, u32 *name, f32 *seconds) {
     *name = OSK_PSYS_CLIP_REST, *seconds = 0.f;
     const int played = osk_world_prop_state(ref, &st) && st.anim && st.anim[0];
     if (played && !prop_graph_src(base, &g) && prop_graph_of(base, &g)) { /* the clip of the NIF that goes with it */
-        const int to = prop_graph_next(&g, prop_graph_at(&g, NULL, st.anim), st.anim);
+        const int to = prop_graph_led(&g, st.anim);
         if (to >= 0) return *name = (u32)osk_path_key(g.pool + g.state[to].clip), *seconds = st.time, 1;
     } else if (played) return *name = (u32)osk_path_key(st.anim), *seconds = st.time, 1;
     if (prop_graph_of(base, &g)) return *name = (u32)osk_path_key(g.pool + g.state[prop_graph_at(&g, NULL, NULL)].clip), 1;
     return prop_clip_src(base, &src);
+}
+/* ... and those that start over each time are forgotten when their cell goes. */
+static void wprops_forget(void) {
+    f32 m[12];
+    if (A.frame_index % 15u) return;
+    for (u32 i = s_wp.n; i-- > 0;)
+        if (s_wp.e[i].flags & WPROP_FORGETS && !osk_world_ref_matrix(s_wp.e[i].ref, m)) osk_world_prop_clear(s_wp.e[i].ref), s_wp.e[i] = s_wp.e[--s_wp.n];
 }
 /* A room's things that a script put elsewhere (MoveTo): outside moved_props_frame has them drawn, inside they stand here. */
 static void wprops_follow(void) {
@@ -1438,6 +1483,7 @@ static void app_props_frame(f32 dt) { /* after osk_world_update */
     prop_breaks_frame();
     prop_pads_frame();
     prop_wake_frame();
+    wprops_forget();
     wprops_follow();
     prop_solids_frame(dt);
 }

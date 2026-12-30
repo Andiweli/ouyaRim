@@ -270,6 +270,7 @@ void app_skills_souls(int set, f32 amount) {
     SK.s.dragon_souls = n > 0.f ? (u32)(n + 0.5f) : 0u;
     if (SK.s.dragon_souls == was) return;
     OSK_LOGI("skills: dragon souls %u -> %u", (unsigned)was, (unsigned)SK.s.dragon_souls);
+    if (SK.s.dragon_souls > was) osk_stat_add("Dragon Souls Collected", (s32)(SK.s.dragon_souls - was));
     if (SK.s.dragon_souls > was && s_live.soul) s_live.soul();
 }
 static int q_get(void *user, u32 actor, int av, int base, f32 *out) {

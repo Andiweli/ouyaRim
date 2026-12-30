@@ -29,7 +29,9 @@ void ig_carriage(const std::string &data) { // 19
     const IgV3 p = ig_player();
     IG_CHECK(left && p.y > 90000.f, "the ride ends by Dawnstar (%.0f %.0f %.0f)", (double)p.x, (double)p.y, (double)p.z);
     ig_idle(60);
+    for (int i = 0; i < 20 && osk_dialogue_active(); i++) ig_press(OSK_BTN_CIRCLE, 30); // (somebody on the road may have come up to him: WE25)
+    const IgV3 from = ig_player();
     ig_hold(0, 45, 0.f, 1.f);
-    IG_CHECK(ig_dist(p, ig_player()) > 80.f, "he is on his feet and can walk (%.0f)", (double)ig_dist(p, ig_player()));
+    IG_CHECK(ig_dist(from, ig_player()) > 80.f, "he is on his feet and can walk (%.0f)", (double)ig_dist(from, ig_player()));
     ig_budget("a carriage ride");
 }

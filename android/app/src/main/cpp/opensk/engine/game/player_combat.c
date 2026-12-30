@@ -60,7 +60,6 @@ OskHit osk_pcombat_make_bash_hit(const OskPlayerCombat *pc, int power_bash, cons
     h.weapon_damage = osk_combat_bash_damage(shield, shield ? pc->def.shield_base_ar : pc->def.weapon_base_dmg, pc->def.block_skill, 0, g) *
                       (power_bash ? OSK_POWER_BASH_DAMAGE : OSK_BASH_DAMAGE) * (shield && pc->perk_deadly_bash ? 5.f : 1.f);
     h.stagger = power_bash ? OSK_POWER_BASH_STAGGER : OSK_BASH_STAGGER; /* the attack data's; whom it hits says how much of it */
-    h.disarm = (u8)(power_bash && pc->perk_disarming_bash);
     return h;
 }
 

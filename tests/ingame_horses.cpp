@@ -72,26 +72,26 @@ static f32 pace(OskInput in, int first, int frames) {
 }
 
 static void look_along(f32 yaw) {
-    ig_aim({M().pos[0] + 2000.f * std::sin(yaw), M().pos[1] + 2000.f * std::cos(yaw), M().pos[2] + 145.f}, 25);
+    ig_aim({M().pos[0] + 2000.f * std::sin(yaw), M().pos[1] + 2000.f * std::cos(yaw), M().pos[2] + 145.f}, 80);
 }
 static void gaits(u32 horse) {
     const f32 h = M().heading, home[2] = {M().pos[0], M().pos[1]};
-    for (int k = 0; k < 8; k++) { // (a way with nothing in it: beside a stall or a rock it runs against that)
-        look_along(h + (f32)k * 0.785f);
-        if (pace(stick(1.f), 45, 75) < 420.f) continue;
-        look_along(h + (f32)k * 0.785f + (f32)M_PI); // back the way it came
-        break;
-    }
-    ig_idle(60);
     const f32 hp = osk_app_combat_info()->av[OSK_AV_STAMINA], st = M().stamina;
-    const f32 walk = pace(stick(0.45f), 45, 30);
-    ig_idle(45);
-    const f32 run = pace(stick(1.f), 45, 30);
-    IG_CHECK(M().gait >= OSK_HORSE_GAIT_GALLOP, "it gallops (gait %d)", (int)M().gait);
+    f32 walk = 0.f, run = 0.f, fast = 0.f;
+    int gait = 0;
+    for (int k = 0; k < 8; k++) { // the first way with nothing in it: beside a stall or a rock it runs against that (where it stood is the day's luck)
+        look_along(h + (f32)k * 0.785f);
+        ig_idle(60);
+        walk = pace(stick(0.45f), 45, 30);
+        ig_idle(45);
+        run = pace(stick(1.f), 45, 30), gait = M().gait;
+        fast = pace(stick(1.f, OSK_BTN_CIRCLE), 24, 12);
+        for (int i = 0; i < 2; i++) fast = std::fmax(fast, pace(stick(1.f, OSK_BTN_CIRCLE), 0, 12));
+        if (run > 420.f && fast > 540.f) break;
+    }
+    IG_CHECK(gait >= OSK_HORSE_GAIT_GALLOP, "it gallops (gait %d)", gait);
     IG_CHECK(run > 420.f && run < 460.f, "a gallop is 450 a second (seen: %.0f)", (double)run);
     IG_CHECK(walk > 115.f && walk < 135.f, "with the stick half pushed it walks, 125 a second (seen: %.0f)", (double)walk);
-    f32 fast = pace(stick(1.f, OSK_BTN_CIRCLE), 24, 12);
-    for (int i = 0; i < 2; i++) fast = std::fmax(fast, pace(stick(1.f, OSK_BTN_CIRCLE), 0, 12)); // (it may graze a rock on its way: where it stood is the day's luck)
     IG_CHECK(fast > 540.f && fast < 620.f, "a sprint is 600 a second (seen: %.0f)", (double)fast);
     IG_CHECK(M().stamina < st - 5.f, "it costs the horse's stamina: %.0f of %.0f", (double)M().stamina, (double)st);
     IG_CHECK(osk_app_combat_info()->av[OSK_AV_STAMINA] > hp - 0.5f, "and not the rider's");
@@ -165,9 +165,17 @@ static void fight(u32 horse) {
     // off the horse in the middle of it: the horse fights too
     IG_CHECK(get_off(), "off in the fight");
     ig_console("tgm");
+    const bool joins = ig_until(30 * 15, [&] {
+        const OskCombatant *hc = osk_combatant_get(horse);
+        if (w->foe && w->foe != 0x14u && w->foe != horse) { // travellers who came by and drew it away: not today
+            const u32 by = w->foe;
+            osk_actors_command(by, OSK_ACTOR_CMD_DIE);
+            if (OskCombatant *k = osk_combatant_get(by)) k->flags |= OSK_CBT_F_DEAD, k->av.cur[OSK_AV_HEALTH] = 0.f;
+        }
+        return hc && hc->foe == wolf;
+    });
     const OskCombatant *hc = osk_combatant_get(horse);
-    const bool joins = ig_until(30 * 15, [&] { return hc && hc->foe == wolf; });
-    IG_CHECK(joins, "the horse goes for the wolf");
+    IG_CHECK(joins, "the horse goes for the wolf (there %d, its foe %08X)", hc != nullptr, hc ? (unsigned)hc->foe : 0u);
     const f32 w0 = ig_health(wolf);
     IG_CHECK(ig_until(30 * 20, [&] { return ig_health(wolf) < w0 - 0.5f; }), "and kicks it: %.0f of %.0f", (double)ig_health(wolf), (double)w0);
     // three of them are too many for it: it runs

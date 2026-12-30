@@ -64,7 +64,7 @@ static int s_checks, s_fails;
 enum : u32 {
     KW_FLOWER = 0x900, FLST_FLOWERS = 0x901, ROSE = 0x910, LILY = 0x911, ROCK = 0x912, RELIC = 0x913, PICK = 0xA, GOLD = 0xF, SKELETON_KEY = 0x3A070,
     SWORD = 0x920, INGOT = 0x921, GEM_GRAND = 0x922, GEM_PETTY = 0x923, HERB_A = 0x924, HERB_B = 0x925,
-    BOOK = 0x930, NOTE = 0x931, TOME = 0x932, BLANK = 0x933,
+    BOOK = 0x930, NOTE = 0x931, TOME = 0x932, BLANK = 0x933, SCROLL = 0x934,
     FX_HEAL = 0x940, FX_FIRE = 0x941, FX_WARD = 0x942, ENCH_FIRE = 0x943,
     SP_BOLT = 0x950, SP_WARD = 0x951, SHOUT = 0x952, POWER = 0x953,
     PERK_A1 = 0x960, PERK_A2 = 0x961, PERK_B = 0x962,
@@ -156,7 +156,7 @@ static void write_records(const std::string &path) {
     }
     auto book = [&](u32 form, const char *name, const char *text, u8 flags) {
         OskRecBook b{};
-        b.item = item("BOOK", name, 10, 1), b.flags = flags, b.text = text ? strl.add(text) : 0;
+        b.item = item("BOOK", name, 10, 1), b.flags = flags, b.teaches = flags & 4 ? SP_BOLT : 0, b.text = text ? strl.add(text) : 0;
         t["BOOK"].put(form, b);
     };
     book(BOOK, "A Test of Books", "Once there was a test.", 0);
@@ -184,6 +184,9 @@ static void write_records(const std::string &path) {
     };
     spell(SP_BOLT, "Bolt", OSK_SPEL_SPELL, FX_FIRE);
     spell(SP_WARD, "Ward", OSK_SPEL_SPELL, FX_WARD);
+    OskRecScrl sc{};
+    sc.item = item("SCRL", "Scroll of Bolt", 100, .5f), sc.effects = t["SCRL"].list({FX_FIRE, bits(40.f), 0, 0}, 4);
+    t["SCRL"].put(SCROLL, sc);
     spell(POWER, "Old Power", OSK_SPEL_POWER, FX_WARD);
     OskRecShou sh{};
     sh.name = strp.add("Test Shout"), sh.spells[0] = SP_BOLT, sh.recovery[0] = 15, sh.recovery[1] = 20, sh.recovery[2] = 45;
@@ -603,8 +606,18 @@ static void book_menu() {
     OskInventory *inv = osk_inv_player();
     osk_inv_clear(inv);
     osk_inv_add(inv, TOME, 1, 0), osk_inv_add(inv, BOOK, 1, 0);
+    osk_inv_add(inv, SCROLL, 1, 0);
     osk_ui_open_inventory();
     EXPECT(up(OSK_UI_INVENTORY));
+    // issue #195: what a scroll and a spell tome do stands on their cards, those of a potion; a book has none of it
+    auto field = [&](u32 form, const char *k) {
+        OskInvStack st{};
+        st.form = form, st.count = 1;
+        return std::string(swf_tostr(ui_swf.p, swf_get(ui_swf.p, ui_swf_item_info(&st), k)));
+    };
+    EXPECT(field(SCROLL, "type") == "6" && field(SCROLL, "effects").find("Fire Damage") != std::string::npos && field(SCROLL, "effects").find("40") != std::string::npos);
+    EXPECT(field(TOME, "type") == "6" && field(TOME, "effects").find("Fire Damage") != std::string::npos && field(TOME, "skillName") == "Destruction");
+    EXPECT(field(BOOK, "type") == "4" && field(BOOK, "effects").empty());
     SwfResult r{};
     ui_swf.out = &r;
     ui_inv_activate_stack((u32)osk_inv_find(inv, TOME));
@@ -1607,6 +1620,16 @@ int main(int argc, char **argv) {
         CHECK(ui_map_covers(0x3c)); CHECK(ui_map_covers(child)); CHECK(!ui_map_covers(0x2ee41));
         const OskUiMarker *m;
         CHECK(osk_ui_map_markers(&m) == 2); CHECK(m[1].at.ref == 0x200);
+        {   // the compass's places: this world's within reach, the nearest first, known or not, none that is off
+            const f32 at[3] = {35000.f, 0.f, 0.f}, far[3] = {25000.f, 0.f, 0.f};
+            const OskUiMarker *p[2];
+            CHECK(osk_ui_map_near(at, 0x3c, 20000.f, p, 2) == 1 && p[0] == &m[0]);
+            CHECK(osk_ui_map_near(far, 0x3c, 20000.f, p, 2) == 0);
+            CHECK(osk_ui_map_near(at, child, 1e6f, p, 2) == 1 && p[0] == &m[1]);
+            osk_ui_map_set_off_fn([](u32 ref) { return (int)(ref == 0x100); });
+            CHECK(osk_ui_map_near(at, 0x3c, 20000.f, p, 2) == 0);
+            osk_ui_map_set_off_fn(nullptr);
+        }
         for (const u32 id : {0x100u, 0x500u, 0x999u}) {
             std::vector<u8> buf(4096);
             OskSaveWriter w;
@@ -1654,7 +1677,9 @@ int main(int argc, char **argv) {
         osk_ui_map_set_off_fn([](u32) { return 1; });
         osk_ui_map_update(at_it, 0x3c, 0); CHECK(!m[0].discovered);
         osk_ui_map_set_off_fn(nullptr);
+        CHECK(osk_ui_map_take_found() == nullptr);
         osk_ui_map_update(near_it, 0x3c, 0); osk_ui_map_update(at_it, 0x3c, 0); CHECK(m[0].discovered);
+        CHECK(osk_ui_map_take_found() == &m[0]); CHECK(osk_ui_map_take_found() == nullptr); // told of once
         CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(osk_ui_map_markers(&m) == 0);
         osk_ui_map_reset_discovered();
     }

@@ -110,7 +110,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_VISUAL /* (ref, RFCT) = f32 fx_clock second it ends, < 0 until stopped (VisualEffect.Play) */,
        KV_VISUALTO /* (ref, RFCT) = whom it is turned to */,
        KV_ABILITY /* (MGEF, n) = the actor an ability or disease keeps the effect's scripts n running on (osk_q_fx_object) */,
-       KV_ASHES /* (pile, 0) = whom it is what is left of (Actor.AttachAshPile) */ };
+       KV_ASHES /* (pile, 0) = whom it is what is left of (Actor.AttachAshPile) */,
+       KV_WASALIAS /* (quest, alias) = whom it held when the quest ended: its entries in the journal still name them */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
@@ -355,7 +356,7 @@ typedef struct OskQCondNative { OskQuestSys *qs; u32 row; } OskQCondNative;
 #define OSK_Q_LIVE_STAYS 1e9f   /* until something else is said of it */
 enum { OSK_QLIVE_NONE = 0, OSK_QLIVE_DOOR /* v = 2 opening, 4 closing */, OSK_QLIVE_KNOCK /* v = OSK_QKNOCK_* */,
        OSK_QLIVE_BUMP /* a = who, b = 1 small, v = direction */, OSK_QLIVE_HIT /* a = aggressor, b = flags, src = weapon */,
-       OSK_QLIVE_FRIEND_HIT /* v = blows of a friend's */, OSK_QLIVE_IDLE /* a = the last idle played */, OSK_QLIVE_ARRESTING /* a = whom */,
+       OSK_QLIVE_IDLE /* a = the last idle played */, OSK_QLIVE_ARRESTING /* a = whom */,
        OSK_QLIVE_TRESPASS /* a = cell */, OSK_QLIVE_MOTION /* b = OSK_QMOT_* */, OSK_QLIVE_VICTIM /* a = who did them wrong */, OSK_QLIVE_BODY /* a = killer; nobody has found it yet */,
        OSK_QLIVE_ALARMED /* a = the criminal they raise the alarm about */, OSK_QLIVE_WARNS /* a = the trespasser, v = level 0..2 */,
        OSK_QLIVE_FEEDS /* a = whom, b = 1 vampire, 2 cannibal */ };
@@ -410,6 +411,7 @@ struct OskQuestSys {
     struct { u32 speaker, info; f32 left; } says[OSK_Q_SAYS]; /* lines of Say that are being spoken */
     struct { u32 quest, stack; f32 left; } scene_stop[16]; /* T-QUEST8: "stop quest on end", after the end fragment */
     u32 nscene_stop;
+    struct { u32 scene; f32 left; } scene_upset[4]; /* scenes that ended just now because one of their people died, fights or is talked to */
     u32 upd_us[4];          /* last osk_quest_sys_update: scenes, start queue, AI, script VM (us) */
     /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
     u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */
@@ -432,6 +434,7 @@ struct OskQuestSys {
     u8 lcrt_built;
     u8 vt_memo_list;        /* GetIsVoiceType: last parameter was a FLST (unknown) */
     u32 vt_memo_form;
+    u32 cond_ref, cond_pkg; /* whose package's conditions are asked now: its data, whether he runs it yet or not */
     /* world */
     f32 player_pos[3];
     u32 player_world, player_cell;
@@ -560,6 +563,8 @@ struct OskQuestSys {
     f32 unknown_t;
     u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
     u32 un_next;            /* next ref state unload_step looks at */
+    u32 load_late[64], nload_late; /* loaded from a save in the middle of a move: they hear it when that is over */
+    f32 trap_t;                    /* how long the bars of Saarthal are up for nothing (trap_right_step) */
     u32 cl_mnext;           /* T-QUEST8: ... then the next ref state (refs that were moved into the cell) */
     u8 cl_active, cx_active, cx_on, pad_cl[1];
     /* T-QUEST8: what the player can use around them (levers, altars, scripted furniture, talking activators): a list
@@ -620,6 +625,7 @@ struct OskQuestSys {
     u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
     f32 skipped_t; /* hours have just passed: who is on the way arrives (osk_quest_hour_passes) */
     u32 ai_arrived[OSK_Q_AI_MAX]; /* who of them has */
+    struct { u32 ref; f32 t; } beside[8]; /* came with the player and waits for a place beside him (osk_q_ai_player_left) */
     u8 let_go_due; /* a save was just loaded: people it has halfway go on with their day */
     u8 sm_quest_busy;
     u32 dropped_ref[16], ndropped_ref; /* references the player dropped as plain piles (osk_quest_item_left) */
@@ -640,6 +646,8 @@ enum { QCLK_YEAR = 0, QCLK_MONTH, QCLK_DAY, QCLK_HOUR, QCLK_DAYS_PASSED, QCLK_TI
 /* table helpers */
 static inline const u32 *osk_q_list(const void *tab, OskRecList l, u32 w) { return osk_rec_list(tab, l, w); }
 int osk_q_index(const OskQuestSys *qs, u32 quest);  /* row index or -1 */
+/* sets or clears one OSK_QOBJ_* bit of an objective (defined in quest.c) */
+const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 bit, int on);
 const char *osk_q_str(const OskQuestSys *qs, u32 off);
 RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
 int osk_q_ref_gone(const OskQuestSys *qs, u32 form);
@@ -732,6 +740,7 @@ void osk_q_slides_step(OskQuestSys *qs, f32 dt);
 void osk_q_los_step(OskQuestSys *qs, f32 dt);
 void osk_q_stats_step(OskQuestSys *qs);
 void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by);
+void osk_q_av_mod_max(OskQuestSys *qs, u32 actor, int av, f32 by); /* the maximum, and what is left of it with it */
 u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref); /* the scene it plays in */
 int osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic); /* 1: there was a line */
 int osk_q_saying(const OskQuestSys *qs, u32 speaker);
@@ -906,6 +915,7 @@ u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count); /* what the reference
  * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
 int osk_q_is_objref(OskQuestSys *qs, u32 form);
 u32 osk_q_carried_ref(const OskQuestSys *qs, u32 container, u32 base); /* a reference of `base` in there (a quest item), 0 none */
+u32 osk_q_own_ref(OskQuestSys *qs, u32 actor, u32 base); /* the same; one of the player's whose base has scripts gets a reference if it has none */
 u32 osk_q_ref_container(OskQuestSys *qs, u32 ref);
 void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container);
 

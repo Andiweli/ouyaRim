@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "game/num.h"
+#include "game/stats.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -59,6 +60,7 @@ static void train(void) {
     else if (osk_inv_count(osk_inv_player(), OSK_FORM_GOLD) < price) osk_ui_notice("You have insufficient gold to train.");
     else if (W.ctx->train && W.ctx->train(V.skill)) {
         osk_inv_remove(osk_inv_player(), OSK_FORM_GOLD, price);
+        osk_stat_add("Training Sessions", 1);
         if (V.trainer_ref) {
             OskInventory *ti = osk_loot_open(V.trainer_ref, V.trainer_base, OSK_CONT_KIND_CORPSE);
             if (ti) {

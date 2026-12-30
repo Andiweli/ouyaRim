@@ -829,13 +829,25 @@ int osk_combat_arm_pick(const f32 score[2], f32 blade_reach, f32 radii, f32 dist
     if (bow) bow_s += 0.1f; else blade_s += 0.1f;                       /* fCombatInventoryEquippedScoreBonus */
     return bow_s > blade_s;
 }
+int osk_combat_stands_off(const OskCombatStand *s) {
+    if (s->spell <= 0.f || s->spell_range <= 1024.f) return 0; /* fCombatRangedDistance: a short stream is no reason to stay away */
+    if (s->both ? s->blade < 0.1f * s->spell : s->blade <= s->spell) return 1; /* fCombatInventoryEquipmentMinScoreMult: the spell alone */
+    if (s->dist < s->foe_range + 512.f) return 0;                              /* fmodifiedTargetAttackRange */
+    const f32 x = s->defensive - s->offensive, much = x > 0.f ? 2.f + 0.5f * x : 1.5f + 0.5f * (x + 1.f); /* fCombatInventoryDesiredRangeScoreMultMin, Mid, Max */
+    return s->blade + (s->both ? s->spell : 0.f) <= much * s->spell;
+}
 /* TESV.exe 0x6e2740: a blow is remembered for fFriendHitTimer (10 s), those within fFriendMinimumLastHitTime (0.5 s) of the
  * last are one with it; allowed are iFriendHitCombatAllowed (Skyrim.esm: 4), iFriendHitNonCombatAllowed (0),
- * iAllyHitCombatAllowed (1000 and more: any number), iAllyHitNonCombatAllowed (3). */
+ * iAllyHitCombatAllowed (1000 and more: any number, and those before are forgotten), iAllyHitNonCombatAllowed (3). */
+int osk_combat_slips(const OskCombatant *c, f32 now) {
+    int n = 0;
+    for (u32 i = 0; i < c->slip_n; i++) n += now - c->slips[i] <= 10.f && c->slips[i] <= now;
+    return n;
+}
 int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now) {
-    const int allowed = kind == 3 ? (fighting ? 1000 : 3) : (fighting ? 4 : 0);
-    if (allowed >= 1000) return 1;
+    const int allowed = kind == 2 ? 1000 : kind == 3 ? (fighting ? 1000 : 3) : (fighting ? 4 : 0);
     if (allowed < 1) return 0;
+    if (allowed >= 1000) c->slip_n = 0;
     u32 n = 0;
     for (u32 i = 0; i < c->slip_n; i++)
         if (now - c->slips[i] <= 10.f && c->slips[i] <= now) c->slips[n++] = c->slips[i];
@@ -899,6 +911,24 @@ int osk_combat_lost(OskCombatant *c, int notices, f32 dist, const f32 player[3],
         return OSK_LOST_GIVES_UP;
     }
     return c->lost_t >= OSK_LOST_AFTER_S ? OSK_LOST_SEARCHES : OSK_LOST_FIGHTS;
+}
+
+int osk_combat_area(OskCombatant *c, const f32 self[3], const f32 target[3], f32 heading, f32 view_cone) { /* TESV.exe CombatAreaStandard FUN_007ac250, FUN_007acfc0 */
+    const f32 dx = self[0] - target[0], dy = self[1] - target[1], dz = self[2] - target[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    int here = !c->area_on || c->last_hit_t < 1.f;
+    if (!here) {
+        const f32 off = fabsf(remainderf(atan2f(dx, dy) - heading, 6.2831853f)), half = view_cone * 0.5f * 0.01745329f;
+        here = off < half && dist < OSK_AREA_VIEW_FAR + (OSK_AREA_VIEW_NEAR - OSK_AREA_VIEW_FAR) * off / half;
+    }
+    if (here) memcpy(c->area, self, sizeof c->area), c->area_on = 1, c->area_back = 0;
+    const f32 radius = c->last_hit_t < OSK_AREA_STRUCK_S ? OSK_AREA_STRUCK_RADIUS : OSK_AREA_RADIUS;
+    f32 s2 = 0.f, t2 = 0.f;
+    for (int k = 0; k < 3; k++) s2 += (self[k] - c->area[k]) * (self[k] - c->area[k]), t2 += (target[k] - c->area[k]) * (target[k] - c->area[k]);
+    const f32 in = radius - 256.f;
+    if (t2 < radius * radius) return c->area_back = 0, OSK_AREA_FREE;
+    if (s2 >= radius * radius) c->area_back = 1;
+    else if (s2 < in * in) c->area_back = 0;
+    return c->area_back ? OSK_AREA_BACK : s2 >= in * in ? OSK_AREA_HOLDS : OSK_AREA_FREE;
 }
 
 static int has_part(const char *e, const char *part) {

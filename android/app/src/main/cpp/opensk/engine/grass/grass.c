@@ -916,6 +916,7 @@ static void chunk_build_instance(u32 gi, u32 ii) {
 /* T-SPIKE: advances BS's chunk build by up to budget_us (0 = to the end): expand rows (checked per row), then the
  * layout, then vertex generation (checked every 8 instances), then the GPU mesh. Returns 1 when the chunk finished
  * (drawable, empty, or dropped for a retry), 0 = more next frame. */
+static int (*s_hidden)(const f32 mn[3], const f32 mx[3]); /* osk_grass_set_occ_test */
 static u32 s_logged_step;
 /* T-RTIDLE: 0 = the render thread may be working: no GPU object is made or freed (gfx would wait for it) */
 static int s_gpu_ok = 1;
@@ -1162,7 +1163,7 @@ void osk_grass_idle(void) {
 void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     if (!G.init || !v || !out) return;
     G.frame++;
-    G.st.chunks_drawn = G.st.instances_drawn = G.st.tris_drawn = G.st.draws = G.st.chunks_over_budget = G.st.chunks_far = 0;
+    G.st.chunks_drawn = G.st.instances_drawn = G.st.tris_drawn = G.st.draws = G.st.chunks_over_budget = G.st.chunks_far = G.st.chunks_hidden = 0;
     if (!world_form) { /* interior: keep the table + meshes, free the chunks once */
         if (G.world && !G.parked) grass_park();
         return;
@@ -1222,14 +1223,18 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
         f32 rd = chunk_dist(c, v->cam_pos);
         if (rd > G.R) continue;
-        /* frustum: sphere around the chunk AABB against the clip planes of view_proj */
+        /* the chunk's box against the clip planes of view_proj */
         f32 cxy[3] = {(c->bmin[0] + c->bmax[0]) * 0.5f, (c->bmin[1] + c->bmax[1]) * 0.5f, (c->bmin[2] + c->bmax[2]) * 0.5f};
         f32 ex = c->bmax[0] - c->bmin[0], ey = c->bmax[1] - c->bmin[1], ez = c->bmax[2] - c->bmin[2];
-        f32 rad = 0.5f * sqrtf(ex * ex + ey * ey + ez * ez);
         int out_of_view = 0;
         for (u32 p = 0; p < npl && !out_of_view; p++)
-            if (pl[p][0] * cxy[0] + pl[p][1] * cxy[1] + pl[p][2] * cxy[2] + pl[p][3] < -rad) out_of_view = 1;
+            if (pl[p][0] * cxy[0] + pl[p][1] * cxy[1] + pl[p][2] * cxy[2] + pl[p][3] <
+                -0.5f * (fabsf(pl[p][0]) * ex + fabsf(pl[p][1]) * ey + fabsf(pl[p][2]) * ez)) out_of_view = 1;
         if (out_of_view) continue;
+        if (s_hidden && rd > G_CHUNK_U * 0.25f && s_hidden(c->bmin, c->bmax)) {
+            G.st.chunks_hidden++;
+            continue;
+        }
         f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
         f32 t = (dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -1324,6 +1329,8 @@ OskResult osk_grass_init(const OskGrassConfig *cfg) {
     G.init = 1;
     return OSK_OK;
 }
+
+void osk_grass_set_occ_test(int (*hidden)(const f32 mn[3], const f32 mx[3])) { s_hidden = hidden; }
 
 void osk_grass_set_reach(f32 radius, f32 full, u32 max_tris) {
     if (!G.init) return;

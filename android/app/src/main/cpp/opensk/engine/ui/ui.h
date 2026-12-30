@@ -337,9 +337,9 @@ int osk_ui_map_off(const OskUiMarker *m);
  * Discovers markers within the radius (Skyrim-like: walking near a location reveals it). Cheap (call per frame). */
 void osk_ui_map_update(const f32 player_pos[3], u32 place, int interior);
 const OskUiMarker *osk_ui_map_take_found(void); /* a place discovered since the last call, NULL = none */
-/* The places within reach on the same map, nearest first, discovered or not (at most 32). */
-u32 osk_ui_map_near(const f32 pos[3], u32 world, f32 reach, const OskUiMarker **out, u32 cap);
 u32 osk_ui_map_markers(const OskUiMarker **out);
+/* The places within `range` (3D) of p in this world, known or not, the nearest first. */
+u32 osk_ui_map_near(const f32 p[3], u32 world, f32 range, const OskUiMarker **out, u32 cap);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
 void osk_ui_map_travel(u32 ref, int on); /* can one travel there fast (as after having been there)? */
 int osk_ui_map_hear_of(u32 ref);   /* it is on the map from now on; 1 = it was not */
@@ -400,8 +400,13 @@ void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) 
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). 0 = there is nothing to read (a spell tome is used up). NULL = no hook. */
 void osk_ui_set_book_hook(int (*fn)(u32 form));
+int osk_ui_book_pages(int *at);
+const char *osk_ui_book_text(u32 *lost); /* of the open book, its pictures as letters; *lost: how many it has not got */
+int osk_ui_read_book(u32 form); /* one he carries; 1 = it is open (a spell tome is learnt and gone) */
 /* Reads a book: ref = it lies in the world (take: the player may take it). 0 = it has no text. */
 int osk_ui_open_book(u32 form, u32 ref, int take, int steal);
+/* The names in its text (<Alias=...>): what comes back is allocated with malloc; NULL = the text as it is. */
+void osk_ui_set_book_text(char *(*fn)(u32 form, u32 ref, const char *text));
 void osk_ui_set_equip_hook(void (*fn)(u32 form)); /* T-QUEST8: the player equipped an item */
 /* Opens the transfer screen for a container/corpse ref (osk_loot_open). owned: taking marks items stolen (marker
  * only, no crime system). auto_close_s > 0 (captures): take everything and close after that many seconds.
@@ -413,7 +418,8 @@ typedef struct OskUiBarter {
     const char *name;
     u8 opposite_sex;      /* 1 = merchant is opposite sex of player (Allure) */
     u8 invested;          /* 1 = player invested in this merchant (Fence) */
-    u8 pad_b[2];
+    u8 own;               /* chest is the merchant himself: he sells what he carries and does not wear, of the kinds he buys */
+    u8 pad_b;
     u32 merchant_ref;     /* the merchant, for the conditions of the player's perks (0 = unknown) */
 } OskUiBarter;
 int osk_ui_open_barter(const OskUiBarter *b);

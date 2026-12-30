@@ -1,0 +1,5 @@
+/* effect2_fit_px1_f.cg - effect2_fit_px_f for one lamp (inc_effect2_frag.cg OSK_LAMPS). */
+#define OSK_LAMPS 1
+#define OSK_LIGHT_PX 1
+#define OSK_FIT 1
+#include "inc_effect2_frag.cg"

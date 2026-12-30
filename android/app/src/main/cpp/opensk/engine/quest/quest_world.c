@@ -62,12 +62,29 @@ u32 osk_q_carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
     return 0;
 }
 
+/* A thing whose base has scripts is a reference in the game wherever it is: here the player's gets one once it matters (given by
+ * a script, bought, made, or in a save of before: Hircine's Ring gave no power). 0 = its base has none. */
+static u32 scripted_ref(OskQuestSys *qs, u32 base) {
+    const OskScrBindForm *bf = qs->bind && base && base != 0xFu ? osk_script_bindings_find(qs->bind, base) : NULL;
+    const u32 ref = bf && bf->attach_count ? osk_q_place(qs, base, OSK_PLAYER_REF) : 0;
+    RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
+    if (!r) return 0;
+    r->flags |= RS_DISABLED_SET | RS_DISABLED;
+    osk_q_bump_enable_gen(qs);
+    osk_q_ref_set_container(qs, ref, OSK_PLAYER_REF); /* T-QUEST4: GetInContainer(Player) */
+    return ref;
+}
+u32 osk_q_own_ref(OskQuestSys *qs, u32 actor, u32 base) {
+    const u32 ref = osk_q_carried_ref(qs, actor, base);
+    return ref || actor != OSK_PLAYER_REF ? ref : scripted_ref(qs, base);
+}
+
 /* T-QUEST6: the actor equips / reads an item it carries (the Elder Scroll at the Time-Wound, MQ206 20): OnObjectEquipped
  * on the actor, OnEquipped(actor) and OnRead on the item reference. Without a ref the carried reference of that base is
- * looked up (KV_INCONT). Returns the reference that got the events (0: only the actor's). */
+ * looked up (osk_q_own_ref). Returns the reference that got the events (0: only the actor's). */
 u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!qs || !actor || !base) return 0;
-    if (!ref) ref = osk_q_carried_ref(qs, actor, base);
+    if (!ref) ref = osk_q_own_ref(qs, actor, base);
     u32 *k = osk_q_kv(qs, KV_EQUIP, actor, base, 1); /* (the game's inventory knows better: OskQuestItemFns.equipped) */
     if (k) *k = 1u;
     osk_quest_object_equipped(qs, actor, base, ref, 0);
@@ -294,6 +311,7 @@ void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
     }
     if (from && from != to) osk_q_item_add(qs, from, base, -count);
     if (to) osk_q_item_add(qs, to, ref == item && ref ? ref : base, count);
+    if (!ref && to == OSK_PLAYER_REF && from != to && count > 0 && !osk_q_carried_ref(qs, to, base)) ref = scripted_ref(qs, base); /* (hears that it has a new owner) */
     if (base) item_moved_events(qs, ref, base, count, from, to);
     /* 'REMP'. V1, the kind of removal, stays 0: the calls that end here do not say */
     if (base && count > 0 && from == OSK_PLAYER_REF && to != OSK_PLAYER_REF) osk_quest_story_item_removed(qs, OSK_PLAYER_REF, ref, 0, base, 0);
@@ -319,10 +337,7 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
      * there (an alias created in it, an item a script put there) is that reference. Any other item whose base has scripts
      * gets a reference now, as the game gives scripted items one: OnContainerChanged runs (the Glenmoril witches' heads). */
     if (!ref && container) ref = osk_q_carried_ref(qs, container, base);
-    if (!ref && qs->bind && base != 0xFu) {
-        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, base);
-        if (bf && bf->attach_count) ref = osk_q_place(qs, base, OSK_PLAYER_REF);
-    }
+    if (!ref) ref = scripted_ref(qs, base);
     OskScriptVM *vm = qs->vm;
     OskScriptValue a[4];
     memset(a, 0, sizeof a);

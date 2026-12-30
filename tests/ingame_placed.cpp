@@ -210,5 +210,31 @@ void ig_placed(const std::string &data) {
         IG_CHECK(osk_world_prop_state(ramp, &st) && !strcasecmp(st.anim, "Trigger01"), "the ramp falls (\"%s\")", st.anim);
     } else IG_CHECK(false, "into Riften");
 
+    // Somebody a quest gives something to do sets out from where his day has him, not from where the editor put him: Pavo Attius is
+    // in Left Hand Mine while the Forsworn hold Kolskeggr, and walked out of his house beside it to his death
+    {
+        const u32 pavo = 0x000199B6u;
+        const IgV3 mine = {-165341.f, 1548.f, -4560.f};
+        ig_console("startquest FreeformKolskeggrA");
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, {-170031.f, 5884.f, -4040.f}, 2.3f), "to Karthwasten's road");
+        IG_CHECK(ig_until(900, [&] { return osk_quest_ai_current_package(ig_qs(), pavo) != 0; }), "his quest has something for Pavo Attius to do");
+        IgV3 at{};
+        IG_CHECK(where(pavo, &at) && ig_dist(at, mine) < 3000.f, "he is at Left Hand Mine (%.0f away, at %.0f %.0f %.0f)", (double)ig_dist(at, mine), (double)at.x, (double)at.y, (double)at.z);
+        ig_idle(300);
+        IG_CHECK(where(pavo, &at) && ig_dist(at, mine) < 3000.f, "and stays there (%.0f away)", (double)ig_dist(at, mine));
+    }
+
+    // Two who fight and are in different places by now have no fight any more: Esbern "fought" a man of the Ratway for the rest of the
+    // game (a save made in the middle of it kept that), and every scene he was in held still, the peace council among them
+    {
+        const u32 esbern = 0x00019DFDu, ratway = 0x001069F6u;
+        osk_quest_start_combat(ig_qs(), esbern, ratway);
+        const f32 there[3] = {53898.f, -37514.f, 23688.f};
+        osk_quest_put_ref(ig_qs(), esbern, there, 0.f, IG_TAMRIEL, 0);
+        IG_CHECK(osk_quest_combat_target(ig_qs(), esbern) == ratway, "a fight");
+        ig_until(60 * 20, [&] { return osk_quest_combat_target(ig_qs(), esbern) == 0; });
+        IG_CHECK(osk_quest_combat_target(ig_qs(), esbern) == 0, "is over once they are far from each other");
+    }
+
     ig_budget("placed things");
 }

@@ -28,6 +28,7 @@ typedef struct OskRecLookup {
     const u8 *res;      /* T-P3: resident bytes [res_off, res_off + res_size) of the payload (NULL = none) */
     u32 res_off, res_size;
     int keys_shared;    /* keys point into the resident payload (not malloc'd) */
+    u32 slot;           /* 1 + the place among the open tables, 0 = its own (rec_lookup.c) */
     u64 again;          /* osk_rec_lookup_need: not asked for before this time (us) */
 } OskRecLookup;
 

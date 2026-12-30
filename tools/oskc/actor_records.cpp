@@ -654,9 +654,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     // ---- XLIB: things in the place of one from a levelled list ----
     TableBuilder standin_t(OSK_FOURCC('X', 'L', 'I', 'B'), sizeof(OskRecStandIn));
     u32 standins = 0, staying = 0;
-    std::set<u32> kept; // what can be taken, opened or picked: only for these does it matter that they never come back
+    std::set<u32> kept; // what can be taken, opened, picked or used: only for these does it matter that they never come back
     for (const Record &r : lo.records())
-        for (const char *t : {"WEAP", "ARMO", "AMMO", "ALCH", "BOOK", "MISC", "INGR", "SLGM", "KEYM", "SCRL", "DOOR", "CONT", "FLOR", "TREE"})
+        for (const char *t : {"WEAP", "ARMO", "AMMO", "ALCH", "BOOK", "MISC", "INGR", "SLGM", "KEYM", "SCRL", "DOOR", "CONT", "FLOR", "TREE", "ACTI"})
             if (!std::memcmp(&r.type, t, 4)) kept.insert(r.form_id);
     for (const Record &r : lo.records()) {
         if (r.type != tag("REFR") || (r.flags & esm::REC_DELETED) || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;

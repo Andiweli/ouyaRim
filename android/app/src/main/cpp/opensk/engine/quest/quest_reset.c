@@ -11,6 +11,8 @@
  * plays the dungeon music, and "Cleared" stands on the map from then on, whoever comes back. */
 #include "quest/quest_internal.h"
 
+#include <math.h>
+
 #include <osk/actors.h>
 #include <osk/records_dobj.h>
 #include <osk/records_ext.h>
@@ -106,6 +108,7 @@ void osk_quest_actor_respawned(OskQuestSys *qs, u32 ref) {
     osk_quest_ref_resurrect(qs, ref);
     osk_quest_body_whole(qs, ref);
     osk_q_scripts_anew(qs, ref);
+    if (osk_quest_ref_hears_reset(qs, ref)) osk_quest_ref_reset(qs, ref);
     osk_q_boss_state(qs, ref);
 }
 
@@ -134,6 +137,43 @@ void osk_quest_ref_relock(OskQuestSys *qs, u32 ref) {
     r->flags &= ~(u32)(RS_LOCKED | RS_LOCKED_SET | RS_LOCK_BROKEN);
     if (!osk_q_ref_is_locked(qs, ref)) r->flags = was; /* it had none */
     else osk_quest_ref_lock_changed(qs, ref);
+}
+
+/* A door stands as it was placed: open or closed (0x44bcf0). */
+void osk_quest_door_as_placed(OskQuestSys *qs, u32 ref) {
+    RefState *r = ref ? osk_q_ref(qs, ref, 0) : NULL;
+    if (!r || !(r->flags & (RS_OPEN_SET | RS_OPEN))) return;
+    r->flags &= ~(u32)(RS_OPEN_SET | RS_OPEN);
+    qs->door_gen++;
+}
+int osk_quest_door_moved(const OskQuestSys *qs, u32 ref) {
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+    if (!r || !(r->flags & (RS_OPEN_SET | RS_OPEN))) return 0;
+    return ((r->flags & RS_OPEN) != 0) != (qs->t.drop && osk_rec_find(qs->t.drop, ref) != NULL);
+}
+
+/* ---- OnReset (0x4cb1c0): what a script put on a thing or on somebody does when the place is as new. It fills the ore vein,
+ * sets the trap, puts the lever back and lays the ambush again. Only who has scripts that ran can have changed. */
+static int hears(OskQuestSys *qs, const RefState *r) {
+    if (!r || !qs->vm || !(r->flags & (1u << 31)) || r->flags & (RS_DYNAMIC | RS_DELETED)) return 0;
+    return osk_script_handles(qs->vm, osk_script_obj(r->form, 0), osk_script_name(qs->vm, "onreset"));
+}
+int osk_quest_ref_hears_reset(OskQuestSys *qs, u32 ref) { return qs && ref && hears(qs, osk_q_ref(qs, ref, 0)); }
+/* The people whose place this is (their references are not among the cell's things). say: they are told; else 1 as soon as one would be. */
+u32 osk_quest_people_reset(OskQuestSys *qs, u32 cell, u32 world, s32 gx, s32 gy, int say) {
+    u32 n = 0, who[64];
+    for (u32 i = 0; i < qs->ref_cap && n < OSK_ARRAY_COUNT(who); i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & (1u << 31)) || r->flags & RS_DEAD) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, r->form);
+        if (!l || !(l->flags & OSK_REFL_ACTOR)) continue;
+        if (world ? l->cell || l->world != world || (s32)floorf(l->pos[0] / OSK_CELL_SIZE) != gx || (s32)floorf(l->pos[1] / OSK_CELL_SIZE) != gy : l->cell != cell) continue;
+        if (!hears(qs, r)) continue;
+        if (!say) return 1;
+        who[n++] = r->form;
+    }
+    for (u32 i = 0; i < n; i++) osk_quest_ref_reset(qs, who[i]); /* (the table may move meanwhile) */
+    return n;
 }
 
 /* ---- Cell.Reset: a script wants the place as new (the Companions' CR05: its leader lives again). Who died there is back at

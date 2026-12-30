@@ -44,7 +44,7 @@ Outputs next to `env.osk` (default `/Users/jwalr/OpenSK-Vita-data/`): `env_dump.
 
 **Cloud banks**: Skyrim hands every placed sky static to its Sky object, which keeps it loaded at any distance, shows it while the
 current weather lists it, fades it with the weather's transition and colours it with the `NAM0` row "sky statics"; lamps do not light it
-(seen in the running game's memory). 775 stand in Tamriel. `engine/world/world_clouds.c` draws them; those with an enable parent
+(seen in the running game's memory). 775 stand in Tamriel. `engine/world/world_clouds.c` draws them (switched off, see HANDOFF.md "Known cuts"); those with an enable parent
 (Sovngarde, Skuldafn) stay with their cells and take the same colour.
 
 Not converted: `SNAM` sounds, `MODL` aurora, `LNAM`.

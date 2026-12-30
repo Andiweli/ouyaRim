@@ -15,7 +15,7 @@
 #define GLYPH_W 5
 #define GLYPH_H 7
 #define TEXT_SCALE 2
-#define MAX_TEXT_QUADS 1536
+#define MAX_TEXT_QUADS 3072 /* a letter with a shadow is three: the journal with a long entry and a full list takes some 2100 */
 
 typedef struct TextVertex {
     float x, y, u, v;

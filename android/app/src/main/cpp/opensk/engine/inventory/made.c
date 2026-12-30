@@ -88,7 +88,7 @@ void inv_made_info(const OskMadeItem *m, OskItemInfo *o) {
     }
     if (m->n) {
         o->effect_count = m->n;
-        memcpy(o->effects, m->fx, sizeof o->effects);
+        memcpy(o->effects, m->fx, sizeof m->fx);
     }
 }
 
@@ -113,7 +113,7 @@ typedef struct MadeItemV1 {
     u32 base;
     u8 kind, quality, n, pad;
     s32 value;
-    OskItemEffect fx[OSK_ITEM_EFFECTS];
+    OskItemEffect fx[OSK_MADE_EFFECTS];
     u32 ench;
     char name[44];
 } MadeItemV1;
@@ -162,7 +162,7 @@ OskResult osk_made_load(const void *src, u32 size) {
     for (u32 i = 0; i < head[1]; i++) {
         OskMadeItem *m = &M.m[i];
         m->name[sizeof m->name - 1] = 0;
-        if (m->n > OSK_ITEM_EFFECTS || m->kind >= OSK_ITEM_KIND_COUNT || m->base >= OSK_FORM_MADE) return OSK_ERR_FORMAT;
+        if (m->n > OSK_MADE_EFFECTS || m->kind >= OSK_ITEM_KIND_COUNT || m->base >= OSK_FORM_MADE) return OSK_ERR_FORMAT;
         int bad = !isfinite(m->max_charge) || !isfinite(m->charge_cost);
         for (u32 k = 0; k < m->n; k++) bad |= !isfinite(m->fx[k].magnitude);
         if (bad) return OSK_ERR_FORMAT;

@@ -264,9 +264,9 @@ static void separates(void) {
     CHECK(gap(a, b) > 1.f && gap(a, b) <= 2.f * 150.f * dt + 1e-3f);
     for (int i = 0; i < 30; i++) actors_separate(NULL, dt);
     CHECK(fabsf(gap(a, b) - 44.f) < 0.2f && a->sep_touch > 0.f && b->sep_touch > 0.f);
-    a->visible = 0, b->visible = 0; /* nobody looks: at once */
+    a->visible = 0, b->visible = 0; /* nobody looks: in one jump, by the fourth call (such two are looked at in turns) */
     memcpy(b->pos, a->pos, sizeof b->pos);
-    actors_separate(NULL, dt);
+    for (int i = 0; i < 4; i++) actors_separate(NULL, dt);
     CHECK(fabsf(gap(a, b) - 44.f) < 0.2f);
 
     /* a scene's actor, one in a seat, a harnessed or ridden horse: they stay, the other goes */

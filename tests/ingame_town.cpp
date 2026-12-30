@@ -9,7 +9,7 @@ extern "C" {
 #include <cmath>
 
 static const u32 INN = 0x133C6, TRADER = 0x133C9, INN_DOOR = 0x13424, INN_EXIT = 0x13419, TRADER_DOOR = 0x1341F, TRADER_EXIT = 0x133E9;
-static const u32 LUCAN = 0x13487, CAMILLA = 0x13488, ORGNAR = 0x13486;
+static const u32 LUCAN = 0x13487, CAMILLA = 0x13488, ORGNAR = 0x13486, BELETHOR = 0x1A672;
 static const u32 GOLD = 0xF, IRON = 0x5ACE4, STRIPS = 0x800E4, LEATHER = 0xDB5D2, DAGGER = 0x1397E; // (0xA: lockpick)
 static const u32 SPEECH = 17; // actor value
 
@@ -243,6 +243,54 @@ static void trade() {
     ig_menus_close();
 }
 
+// GetOffersServicesNow: at his place and in his hours; who has no chest sells out of his pack (TESV.exe 0x6B9E00, 0x5E7C30)
+static bool serves(u32 ref) {
+    OskRecCond k{};
+    k.func = 255, k.op = OSK_COND_EQ, k.value.f = 1.f;
+    OskCondCtx ctx{};
+    ctx.subject = ctx.target = ref;
+    ig_idle(3); // (asked once a frame)
+    return osk_quest_cond_eval_list(ig_qs(), &k, 1, &ctx) != 0;
+}
+static void merchants() {
+    const double days = osk_quest_game_days(ig_qs());
+    char back[48];
+    std::snprintf(back, sizeof back, "set gamehour to %.3f", (days - std::floor(days)) * 24.);
+    ig_console("set gamehour to 12");
+    IG_CHECK(serves(LUCAN) && serves(BELETHOR), "Lucan and Belethor sell at noon behind their counters");
+    ig_console("set gamehour to 22");
+    IG_CHECK(!serves(BELETHOR) && serves(LUCAN), "Belethor not at ten at night, but Lucan as long as his claw is gone (MS13 puts him in a faction that never closes)");
+    ig_console("set gamehour to 12");
+    ig_console("prid 00013487");
+    ig_console("moveto 00013486");
+    ig_console("prid");
+    // (the first time counts: out of sight he is soon back where his day has him)
+    IG_CHECK(ig_until(60, [] { return !serves(LUCAN); }), "nor in the inn");
+    ig_console("prid 00013487");
+    ig_console("moveto 00013488");
+    ig_console("prid");
+    IG_CHECK(ig_until(60, [] { return serves(LUCAN); }), "but in his shop again");
+    std::vector<u32> before;
+    for (const OskActorState &a : ig_actors()) before.push_back(a.ref_id);
+    ig_console("player.placeatme 00073FBD 1");
+    u32 hunter = 0;
+    ig_until(120, [&] {
+        for (const OskActorState &a : ig_actors())
+            if (a.ref_id >= 0xFF000000u && std::find(before.begin(), before.end(), a.ref_id) == before.end()) hunter = a.ref_id; // (not Lucan, just back)
+        return hunter != 0;
+    });
+    OskMerchantInfo mi{};
+    IG_CHECK(hunter && serves(hunter) && osk_app_merchant(hunter, &mi) && mi.own && mi.chest == hunter, "a hunter %08X sells wherever he is, out of his own pack (%d, %08X)", hunter, mi.own, mi.chest);
+    const OskInventory *pack = mi.own ? osk_merchant_open(&mi, osk_app_game_days()) : nullptr;
+    IG_CHECK(pack && pack->n > 2, "there is something in it (%u kinds)", pack ? (unsigned)pack->n : 0u);
+    if (hunter) {
+        char line[40];
+        std::snprintf(line, sizeof line, "prid %08x", hunter);
+        ig_console(line), ig_console("disable"), ig_console("prid");
+    }
+    ig_console(back);
+}
+
 // ---------------------------------------------------------------- the crafts
 // a thing to work at that belongs to somebody is for everybody; beds are not
 static bool bench(u32 ref, u32 base, const char *name, bool owned = false) {
@@ -275,6 +323,16 @@ static void smith() {
     }
     ig_menus_close();
     need(IRON, 2), need(DAGGER, 1);
+    // Alvor sits at it: no menu, but he gets up for the player (TESV.exe 0x73aa90); who is only on his way does not count
+    const u32 alvor = 0x13482, stone = 0x1C785;
+    char what[200];
+    if (ig_approach(stone)) {
+        const bool sat = ig_until(1200, [&] { return osk_actors_test_furniture(alvor, stone, osk_app_collision(), what, sizeof what) == 2; });
+        IG_CHECK(sat && !osk_actors_furn_free(stone, 0), "Alvor sits at the grindstone (%s)", what);
+        if (ig_approach(stone)) ig_press(OSK_BTN_CROSS, 60);
+        IG_CHECK(osk_ui_screen() != OSK_UI_CRAFT, "the player cannot use it now");
+        IG_CHECK(ig_until(600, [&] { return osk_actors_furn_free(stone, 0) != 0; }), "but Alvor gets up for him");
+    }
     if (bench(0x1C785, 0, "grindstone")) {
         const s32 iron = have(IRON), plain = have(DAGGER);
         OskItemInfo was;
@@ -457,11 +515,11 @@ static void sneak_and_steal() {
     IG_CHECK(!detected(LUCAN), "upstairs, crouched, Lucan does not");
     IG_CHECK(skill(OSK_AV_SNEAK) == sk, "and sitting there teaches nothing (%.3f -> %.3f)", (double)sk, (double)skill(OSK_AV_SNEAK));
     bool crept = false; // behind somebody's back, on the move
-    for (int k = 0; k < 24 && !crept; k++) {
+    for (int k = 0; k < 240 && !crept; k++) {
         const u32 who = k & 1 ? LUCAN : CAMILLA;
         OskActorState s{};
         osk_actors_get_loaded(who, &s);
-        const f32 h = s.heading + (f32)(k / 2 % 3 - 1) * 0.5f, d = 320.f - 60.f * (f32)(k / 6);
+        const f32 h = s.heading + (f32)(k / 2 % 3 - 1) * 0.5f, d = 320.f - 60.f * (f32)(k / 6 % 5);
         const IgV3 at{s.pos[0] - std::sin(h) * d, s.pos[1] - std::cos(h) * d, s.pos[2] + 8.f};
         if (!ig_ray_clear({s.pos[0], s.pos[1], s.pos[2] + 110.f}, {at.x, at.y, at.z + 70.f})) continue;
         ig_stand(at, h);
@@ -608,6 +666,11 @@ static void law() {
         bool stolen = false;
         for (u32 i = 0; i < osk_inv_player()->n; i++) stolen = stolen || (osk_inv_player()->s[i].flags & OSK_INVF_STOLEN);
         IG_CHECK(!stolen, "what was stolen is taken away");
+        // led to the jail and let go at its door (27065 599 -1753): on the street, not where the marker is, 166 under it
+        ig_until(900, [] { return std::fabs(ig_player().x - 27064.6f) < 300.f && std::fabs(ig_player().y - 599.f) < 300.f; });
+        ig_idle(60);
+        const auto let = ig_player();
+        IG_CHECK(std::fabs(let.x - 27064.6f) < 300.f && std::fabs(let.y - 599.f) < 300.f && let.z > -1800.f, "let go at the jail's door, on the street (%.0f %.0f %.0f)", (double)let.x, (double)let.y, (double)let.z);
     } else IG_CHECK(false, "the guard stops the player (bounty %u)", (unsigned)owed);
 
     // blows before a guard's eyes: 40 for an assault; then the jail
@@ -853,6 +916,7 @@ void ig_town(const std::string &data) {
         apart("the trader's", 18.f);
         trade();
         sneak_and_steal();
+        merchants();
         back_out(TRADER_EXIT, {22022.2f, -45713.1f, 50.f}, "the trader's way out");
     }
     ig_budget("Riverwood");

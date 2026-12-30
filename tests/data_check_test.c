@@ -29,12 +29,19 @@ int main(void) {
     CHECK(!osk_data_check(root, msg, sizeof msg) && strstr(msg, "older version"));
     manifest("", 0, 5, 1);
     CHECK(osk_data_check(root, msg, sizeof msg) && !msg[0]);
-    manifest("doors", -1, 5, 1);
+    manifest("ui", -1, 5, 1);
     CHECK(!osk_data_check(root, msg, sizeof msg) && strstr(msg, "older version"));
-    manifest("doors", -99, 5, 1); /* 1.0's list has no formats */
+    manifest("ui", -99, 5, 1); /* 1.0's list has no formats */
     CHECK(!osk_data_check(root, msg, sizeof msg) && strstr(msg, "older version"));
-    manifest("doors", 1, 5, 1);
+    manifest("ui", 1, 5, 1);
     CHECK(!osk_data_check(root, msg, sizeof msg) && strstr(msg, "newer version"));
+    for (const OskDataFormat *d = osk_data_formats; d->stage; d++) { /* the older files a part says still do pass, the ones before them do not */
+        if (!d->since) continue;
+        manifest(d->stage, d->since - d->format, 5, 1);
+        CHECK(osk_data_check(root, msg, sizeof msg) && !msg[0]);
+        manifest(d->stage, d->since - d->format - 1, 5, 1);
+        CHECK(!osk_data_check(root, msg, sizeof msg) && strstr(msg, "older version"));
+    }
     manifest("", 0, 6, 1);
     CHECK(!osk_data_check(root, msg, sizeof msg) && strstr(msg, "data_check_a.osk"));
     manifest("", 0, 5, 0);

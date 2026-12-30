@@ -117,6 +117,8 @@ typedef struct OskGameVoice { /* main thread only */
     f32 pos[3], vel[3];
     OskAttenuation atten;
     f32 sent_volume, sent_pan, sent_lpf, sent_pitch;
+    f32 occ;       /* what stands between it and the ear, and when that was looked for (OskAudio.updates; 0: not yet) */
+    u32 occ_at;
 } OskGameVoice;
 
 #define OSK_AUDIO_MAX_PORTALS 32u
@@ -162,6 +164,7 @@ typedef struct OskAudio {
     u32 pause_game;                     /* last requested pause mask */
     u8 reverb_pending, pause_pending;   /* command did not fit in the queue: sent again by osk_audio_update */
     f32 reverb_transition_sec;
+    u32 updates;
     OskAudioOcclusionFn occ_fn;
     void *occ_user;
     OskAudioPortal portals[OSK_AUDIO_MAX_PORTALS];

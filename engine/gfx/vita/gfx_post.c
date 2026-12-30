@@ -48,21 +48,21 @@ int gfx_post_wanted(void) {
     return !P.failed && g_gfx.fade < 1.0f && (px >= POST_RADIAL_MIN || f->blur >= POST_BLUR_MIN || f->twice > 1e-4f);
 }
 
-/* A picture of its own to draw into and then read. */
-static int target(SceGxmRenderTarget **rt, GfxMem *mem, SceGxmColorSurface *surf, SceGxmTexture *tex, u32 w, u32 h) {
+/* A picture of its own to draw into and then read, by the graphics chip or (`cpu`) from main memory. */
+static int target(SceGxmRenderTarget **rt, GfxMem *mem, SceGxmColorSurface *surf, SceGxmTexture *tex, u32 w, u32 h, u32 scenes, int cpu) {
     SceGxmRenderTargetParams rp;
     memset(&rp, 0, sizeof rp);
     rp.width = (u16)w;
     rp.height = (u16)h;
-    rp.scenesPerFrame = 1;
+    rp.scenesPerFrame = (u16)scenes;
     rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rp.driverMemBlock = -1;
     if (sceGxmCreateRenderTarget(&rp, rt) < 0) return 0;
     const u32 size = w * h * 4u;
-    if (gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, mem) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_MAIN, mem) < 0) return 0;
+    if ((cpu || gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, mem) < 0) && gfx_mem_alloc(size, 256, GFX_POOL_MAIN, mem) < 0) return 0;
     if (sceGxmColorSurfaceInit(surf, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
                                SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, w, mem->ptr) < 0 ||
-        sceGxmTextureInitLinear(tex, mem->ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 0) < 0)
+        sceGxmTextureInitLinear(tex, mem->ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1) < 0)
         return 0;
     sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
@@ -73,6 +73,7 @@ static int target(SceGxmRenderTarget **rt, GfxMem *mem, SceGxmColorSurface *surf
 
 /* at osk_gfx_init: a blow blurs the screen in the middle of a fight, no time for it then */
 static void light_init(void);
+static void save_picture_init(void);
 void gfx_post_init(void) {
     P.failed = 1;
     light_init();
@@ -80,8 +81,9 @@ void gfx_post_init(void) {
     P.prog = gfx_program_get("post_copy_v", "post_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
     P.mix = gfx_program_get("post_v", "post_mix_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
     G.prog = gfx_program_get("glow_v", "glow_f", GFX_VL_TEXT, GFX_BLEND_ADD);
-    if (G.prog >= 0 && !target(&G.rt, &G.mem, &G.surf, &G.tex, GLOW_W, GLOW_H)) G.prog = -1;
-    if (P.prog < 0 || P.mix < 0 || !target(&P.rt, &P.mem, &P.surf, &P.tex, POST_W, POST_H)) return;
+    if (G.prog >= 0 && !target(&G.rt, &G.mem, &G.surf, &G.tex, GLOW_W, GLOW_H, 1, 0)) G.prog = -1;
+    if (P.prog < 0 || P.mix < 0 || !target(&P.rt, &P.mem, &P.surf, &P.tex, POST_W, POST_H, 2, 0)) return; /* (2: a save's picture goes through it) */
+    save_picture_init();
     if (gfx_mem_alloc(GRID_POINTS * 8u + GRID_IDX * 2u, 16, GFX_POOL_MAIN, &P.grid) < 0) return;
     f32 *v = (f32 *)P.grid.ptr;
     u16 *idx = (u16 *)(v + GRID_POINTS * 2);
@@ -150,7 +152,7 @@ void gfx_light_note(const OskFrameView *view) { /* the first view of a frame cou
 
 static int finished(SceGxmTexture *t) { /* the picture just drawn, to be read */
     if (sceGxmTextureInitLinear(t, g_gfx.disp_mem[g_gfx.back].ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, g_gfx.disp_stride[g_gfx.back],
-                                g_gfx.rh, 0) < 0)
+                                g_gfx.rh, 1) < 0) /* (0 would be all the smaller ones too, and there are none) */
         return 0;
     sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
@@ -215,7 +217,9 @@ u32 osk_gfx_luma_points(u8 luma[32 * 18]) { /* (script step flicker: it sees eac
     return L.px_frame;
 }
 
+static void save_picture_shutdown(void);
 void gfx_post_shutdown(void) {
+    save_picture_shutdown();
     if (P.rt) sceGxmDestroyRenderTarget(P.rt);
     if (P.mem.ptr) gfx_mem_free_now(&P.mem);
     if (P.grid.ptr) gfx_mem_free_now(&P.grid);
@@ -330,11 +334,94 @@ void gfx_post_mix(void) {
     gfx_state_reset();
 }
 
+/* ---- the picture of a save ----
+ * Taken like the screen effects' copy: the world's scene ends before anything lies over it, and the picture is drawn at half its
+ * size and from that at the save's. It is read once the graphics chip is done with that frame, so nothing waits for it. */
+static struct {
+    SceGxmRenderTarget *rt;
+    GfxMem mem;
+    SceGxmColorSurface surf;
+    SceGxmTexture tex;
+    int prog, want, drawn, have;     /* asked for; on its way; read */
+    u32 frame;                       /* in which it was drawn */
+    u16 px[OSK_SAVE_PICTURE_W * OSK_SAVE_PICTURE_H];
+} V = {.prog = -1};
+
+static void save_picture_init(void) {
+    const int prog = gfx_program_get("glow_v", "glow_f", GFX_VL_TEXT, GFX_BLEND_NONE); /* a texture as it is */
+    if (prog >= 0 && target(&V.rt, &V.mem, &V.surf, &V.tex, OSK_SAVE_PICTURE_W, OSK_SAVE_PICTURE_H, 1, 1)) V.prog = prog;
+}
+static void save_picture_shutdown(void) {
+    if (V.rt) sceGxmDestroyRenderTarget(V.rt);
+    if (V.mem.ptr) gfx_mem_free_now(&V.mem);
+    memset(&V, 0, sizeof V);
+    V.prog = -1;
+}
+void osk_gfx_save_picture_want(void) {
+    osk_gfx_rt_sync();
+    V.want = V.prog >= 0;
+}
+int gfx_save_picture_wanted(void) { return V.want; }
+
+static int smaller(SceGxmRenderTarget *rt, const SceGxmColorSurface *to, u32 w, u32 h, const SceGxmTexture *from, f32 u, const u16 *idx) {
+    QuadV *v = (QuadV *)gfx_frame_alloc(4u * sizeof *v, 16);
+    if (!v || sceGxmBeginScene(g_gfx.ctx, 0, rt, NULL, NULL, NULL, to, NULL) < 0) return 0;
+    sceGxmSetViewport(g_gfx.ctx, (f32)w * 0.5f, (f32)w * 0.5f, (f32)h * 0.5f, -(f32)h * 0.5f, 0.0f, 1.0f);
+    for (u32 c = 0; c < 4; c++) {
+        const u32 right = c & 1u, low = c >> 1;
+        v[c] = (QuadV){right ? 1.0f : -1.0f, low ? -1.0f : 1.0f, right ? u : 0.0f, (f32)low, 0xFFFFFFFFu, 0};
+    }
+    quads(V.prog, v, idx, 0);
+    sceGxmSetFragmentTexture(g_gfx.ctx, 0, from);
+    sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, idx, 6);
+    gfx_state_reset();
+    sceGxmEndScene(g_gfx.ctx, NULL, NULL);
+    return 1;
+}
+/* Between the world's scene and the HUD's (osk_gfx_end_frame): no scene is open. */
+void gfx_save_picture_copy(void) {
+    static const u8 k[6] = {0, 1, 2, 2, 1, 3};
+    SceGxmTexture t;
+    V.want = V.drawn = V.have = 0;
+    u16 *idx = (u16 *)gfx_frame_alloc(6u * sizeof *idx, 16);
+    if (!idx || !finished(&t)) return;
+    for (u32 i = 0; i < 6; i++) idx[i] = k[i];
+    if (!smaller(P.rt, &P.surf, POST_W, POST_H, &t, (f32)g_gfx.rw / (f32)g_gfx.disp_stride[g_gfx.back], idx) ||
+        !smaller(V.rt, &V.surf, OSK_SAVE_PICTURE_W, OSK_SAVE_PICTURE_H, &P.tex, 1.0f, idx))
+        return;
+    V.drawn = 1, V.frame = g_gfx.frame;
+}
+const u16 *osk_gfx_save_picture(u32 *age) {
+    osk_gfx_rt_sync();
+    if (V.want) return NULL;
+    if (V.drawn) {
+        if ((s32)(osk_gfx_completed_frame() - V.frame) < 0) return NULL;
+        u32 row[OSK_SAVE_PICTURE_W];
+        u16 *to = V.px;
+        for (u32 y = 0; y < OSK_SAVE_PICTURE_H; y++) {
+            memcpy(row, (const u32 *)V.mem.ptr + y * OSK_SAVE_PICTURE_W, sizeof row); /* (uncached memory: copied out in long reads) */
+            for (u32 x = 0; x < OSK_SAVE_PICTURE_W; x++) *to++ = (u16)((row[x] & 0xF8u) << 8 | (row[x] >> 5 & 0x7E0u) | (row[x] >> 19 & 0x1Fu));
+        }
+        V.drawn = 0, V.have = 1;
+    }
+    if (V.have) *age = g_gfx.frame - V.frame;
+    return V.have ? V.px : NULL;
+}
+
 void osk_gfx_blood(const OskScreenBlood *b) {
     if (b && b->n) g_gfx.blood = *b;
     else g_gfx.blood.n = 0;
 }
 
+/* How far what there is to see of each of the picture's four drops goes from its middle, 1 = the edge of its quarter, along k_side: outside
+ * they change nothing (by less than 1/255), and 25 whole squares took 0.7 ms. */
+static const f32 k_side[8][2] = {{1, 0}, {0.70711f, 0.70711f}, {0, 1}, {-0.70711f, 0.70711f}, {-1, 0}, {-0.70711f, -0.70711f}, {0, -1}, {0.70711f, -0.70711f}};
+static const f32 k_drop[4][8] = {
+    {0.94f, 0.94f, 0.94f, 0.95f, 0.94f, 0.94f, 0.94f, 0.95f},
+    {0.89f, 0.95f, 1.00f, 1.02f, 1.00f, 0.95f, 0.87f, 0.84f},
+    {0.84f, 0.76f, 0.84f, 0.89f, 0.86f, 0.81f, 0.84f, 0.91f},
+    {0.75f, 0.68f, 0.73f, 0.80f, 0.75f, 0.72f, 0.76f, 0.80f},
+};
 /* Over the world's picture, under the fades (osk_gfx_end_frame). The program draws a faint ring of light about each as well when the
  * light is in the picture: a twentieth of white at most, left out. */
 void gfx_blood_draw(void) {
@@ -342,30 +429,31 @@ void gfx_blood_draw(void) {
     const u32 n = b->n < OSK_SCREEN_DROPS ? b->n : OSK_SCREEN_DROPS;
     const SceGxmTexture *thick = n && P.blood >= 0 ? gfx_texture_get(b->thick) : NULL, *glow = thick ? gfx_texture_get(b->glow) : NULL;
     if (!glow || g_gfx.fade >= 1.0f) return;
-    QuadV *v = (QuadV *)gfx_frame_alloc(n * 4u * sizeof *v, 16);
-    u16 *idx = v ? (u16 *)gfx_frame_alloc(n * 6u * sizeof(u16), 16) : NULL;
+    QuadV *v = (QuadV *)gfx_frame_alloc(n * 8u * sizeof *v, 16);
+    u16 *idx = v ? (u16 *)gfx_frame_alloc(n * 18u * sizeof(u16), 16) : NULL;
     if (!idx) return;
     for (u32 i = 0; i < n; i++) {
         const f32 h = b->d[i].half * 2.0f, w = h * (f32)GFX_H / (f32)GFX_W;
-        for (u32 c = 0; c < 4; c++, v++) { /* (the program turns the pictures upside down) */
-            const u32 right = c & 1u, top = c < 2u;
-            v->x = b->d[i].x + (right ? w : -w), v->y = b->d[i].y + (top ? h : -h);
-            v->u = b->d[i].u + (right ? 0.0f : 0.5f), v->v = b->d[i].v + (top ? 0.5f : 0.0f);
+        const f32 *far = k_drop[(b->d[i].v > 0.25f ? 2u : 0u) + (b->d[i].u > 0.25f ? 1u : 0u)];
+        for (u32 c = 0; c < 8; c++, v++) { /* the corner between two sides; (the program turns the pictures upside down) */
+            const f32 *s = k_side[c], *t = k_side[(c + 1u) & 7u], p = far[c], q = far[(c + 1u) & 7u], d = 1.0f / (s[0] * t[1] - s[1] * t[0]);
+            const f32 x = (p * t[1] - q * s[1]) * d, y = (q * s[0] - p * t[0]) * d;
+            v->x = b->d[i].x - w * x, v->y = b->d[i].y + h * y;
+            v->u = b->d[i].u + 0.25f + 0.25f * x, v->v = b->d[i].v + 0.25f + 0.25f * y;
             v->color = (u32)(b->d[i].a * 255.0f + 0.5f) << 24, v->add = 0;
         }
-        static const u8 k[6] = {0, 1, 2, 2, 1, 3};
-        for (u32 c = 0; c < 6; c++) idx[i * 6u + c] = (u16)(i * 4u + k[c]);
+        for (u32 c = 0; c < 6; c++) idx[i * 18u + c * 3u] = (u16)(i * 8u), idx[i * 18u + c * 3u + 1u] = (u16)(i * 8u + c + 1u), idx[i * 18u + c * 3u + 2u] = (u16)(i * 8u + c + 2u);
     }
     SceGxmContext *ctx = g_gfx.ctx;
     const GfxProgram *p = gfx_program(P.blood);
     void *vb = NULL;
-    quads(P.blood, v - n * 4u, idx, 0);
+    quads(P.blood, v - n * 8u, idx, 0);
     if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) >= 0 && vb && p->model.param) {
         const f32 m[12] = {b->light[0], b->light[1]};
         memcpy((f32 *)vb + p->model.offset, m, sizeof m);
         sceGxmSetFragmentTexture(ctx, 0, thick);
         sceGxmSetFragmentTexture(ctx, 1, glow);
-        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, idx, n * 6u);
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, idx, n * 18u);
     }
     gfx_state_reset();
 }

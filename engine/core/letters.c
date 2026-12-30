@@ -45,7 +45,10 @@ int osk_letters_open(const void *file, u32 size, int (*up)(const void *blocks, u
     return 0;
 }
 
+static int (*s_pictures)(u32 code, OskLetterPic *out);
+void osk_letters_pictures(int (*fn)(u32 code, OskLetterPic *out)) { s_pictures = fn; }
 int osk_letters_get(u32 code, f32 px, f32 shown, OskLetterPic *out) {
+    if (code - OSK_LETTERS_PICTURES < 256u) return s_pictures ? s_pictures(code, out) : 0;
     if (!L.file) return 0;
     const OskLettersFile *h = FILE_OF;
     const u32 *c = (const u32 *)(const void *)(L.file + h->codes_off);
@@ -63,6 +66,7 @@ int osk_letters_get(u32 code, f32 px, f32 shown, OskLetterPic *out) {
     const f32 k = px / z->px;
     out->image = L.image[z->first_page + l->page];
     out->x = l->x_off * k, out->y = l->y_off * k, out->w = l->w * k, out->h = l->h * k;
+    out->rise = 0, out->own = 0;
     out->advance = l->advance_q4 / 16.f * k;
     out->u0 = (f32)l->u / z->page_w, out->v0 = (f32)l->v / z->page_h;
     out->u1 = (f32)(l->u + l->w) / z->page_w, out->v1 = (f32)(l->v + l->h) / z->page_h;

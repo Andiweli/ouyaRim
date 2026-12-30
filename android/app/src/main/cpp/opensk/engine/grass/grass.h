@@ -55,6 +55,7 @@ typedef struct OskGrassStats {
     u32 skipped_water, skipped_budget;
     u32 chunks_over_budget;       /* visible chunks dropped this frame by max_tris_drawn */
     u32 chunks_far;               /* chunks drawn at far density this frame */
+    u32 chunks_hidden;            /* chunks in view behind a wall, a rock or a hill: not drawn */
 } OskGrassStats;
 
 void osk_grass_default_config(OskGrassConfig *cfg);
@@ -62,6 +63,8 @@ OskResult osk_grass_init(const OskGrassConfig *cfg);
 void osk_grass_shutdown(void);
 /* How far it is seen and how far it stands as dense as near, from now on (the radius up to 4096). */
 void osk_grass_set_reach(f32 radius, f32 full, u32 max_tris);
+/* Is all of a box behind something? (osk_world_occ_neon_test_aabb; NULL = not asked) */
+void osk_grass_set_occ_test(int (*hidden)(const f32 mn[3], const f32 mx[3]));
 /* One frame: (re)opens the OSKG table when world_form changes (0 = interior: no grass, chunks freed, table kept), builds chunks that
  * entered the radius, releases far ones, appends draws to out. */
 void osk_grass_frame(const OskFrameView *view, OskDrawList *out, u32 world_form);

@@ -8,13 +8,16 @@ streamed data arrives late, so the async paths really wait; paced to 30 Hz, the 
 and fails if any route has a game-thread sync
 file call, counting every frame from the route start (settle / travel frames included: summary
 hitch_attribution.sync_io_route), not only the recorded CSV frames (sync_io_total).
+It also fails when a route draws more than it may (ROUTES): each draw costs the render thread ~10 us on the Vita.
 Find the caller of a failure with OSK_SYNC_IO_TRACE=1 (osk-sim prints a backtrace per counted call).
 Exit 77 (ctest skip) without the converted paks.
 usage: sync_io_test.py OSK_SIM ROUTES_DIR OUT_DIR [DATA_DIR]
 """
 import json, os, subprocess, sys
 
-ROUTES = ['riverwood_walk', 'riverwood_whiterun_flythrough', 'riverwood_interior']
+# and the draws a frame may have on average: 1.3.0 had 642, 814 and 220 (each cloud bank around the mountains was one, and the
+# walks stuttered on the Vita); without them 525, 700 and 220
+ROUTES = {'riverwood_walk': 580, 'riverwood_whiterun_flythrough': 760, 'riverwood_interior': 250}
 
 
 def main():
@@ -50,6 +53,9 @@ def main():
             print('FAIL: %s: route did not run through (frames %d, blocked %s)' % (r, j.get('total_frames', 0),
                                                                                   j.get('tracking', {}).get('blocked')))
             ok = False
+        draws = j.get('counters', {}).get('draw_calls', {}).get('avg', 0)
+        if not 0 < draws <= ROUTES[r]:
+            print('FAIL: %s: %.0f draws a frame, at most %d are allowed' % (r, draws, ROUTES[r])); ok = False
         if run is None or rec is None:
             print('FAIL: %s: summary has no sync_io_route / sync_io_total' % r); ok = False
         elif run != 0 or rec != 0:

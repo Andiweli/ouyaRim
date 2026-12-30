@@ -78,7 +78,8 @@ typedef struct OskItemEffect {
     u32 duration;        /* seconds (0 = instant) */
 } OskItemEffect;
 
-#define OSK_ITEM_EFFECTS 4
+#define OSK_ITEM_EFFECTS 8 /* the Archmage's robes have seven */
+#define OSK_MADE_EFFECTS 4 /* of what the player made; in saved games */
 typedef struct OskItemInfo {
     u32 form;
     u32 fourcc;          /* record type ('WEAP', ...), 0 unknown */
@@ -115,6 +116,7 @@ int osk_items_is_npc(u32 base_form);       /* NPC_ */
 /* Row data (cached; the first lookup of a form reads one row + its name). Returns 1 when the form is a known item;
  * unknown forms still fill a MISC placeholder and return 0. */
 int osk_items_get(u32 form, OskItemInfo *out);
+void osk_items_set_name_fn(void (*fn)(u32 form, char *name, u32 cap)); /* a name with a quest's in it ("Letter from <Alias=Enemy>") */
 int osk_item_shown(u32 form); /* 0 = not playable: in no list, nobody can take it. Scripts may still give it to the player (cuffs) */
 const char *osk_item_kind_name(u8 kind);
 const char *osk_item_category_name(u32 cat);
@@ -149,7 +151,7 @@ typedef struct OskMadeItem { /* compared as bytes: clear it first */
     u8 quality;          /* 0 as bought, 1 fine .. 6 legendary; on */
     u8 n, pad;           /* effects */
     s32 value;           /* 0 = the base's */
-    OskItemEffect fx[OSK_ITEM_EFFECTS];
+    OskItemEffect fx[OSK_MADE_EFFECTS];
     u32 ench;            /* ENCH put on it, 0 = the base's */
     u32 ench2;           /* second ENCH (Extra Effect perk), 0 = none */
     f32 max_charge;      /* weapon enchantment max charge (0 = default from ENCH) */
@@ -283,6 +285,8 @@ void osk_inv_set_perk_fn(int (*fn)(u32 perk));
  * is free again when the quest ends. osk_inv_quest_item: can't be dropped, stored, sold or given away. */
 void osk_inv_set_quest_item_fn(int (*fn)(u32 base));
 int osk_inv_quest_item(const OskInvStack *s);
+void osk_inv_set_quest_place_fn(int (*fn)(u32 base, u32 container));
+int osk_inv_stays(const OskInvStack *s, u32 container); /* a quest item, and not one that belongs into this container */
 /* Told when the player sold something to a merchant (`to`: the chest or person that has it now) or dropped it (0). */
 void osk_inv_set_left_fn(void (*fn)(u32 form, s32 count, u32 to));
 void osk_inv_left(u32 form, s32 count, u32 to);
@@ -296,6 +300,7 @@ void osk_inv_set_charge_fn(u32 (*fn)(u32 weapon_base));
 /* Optional skill value callback (Skyrim AV index -> effective skill) for weapon enchantment charge drain scaling. */
 void osk_inv_set_skill_fn(f32 (*fn)(int av));
 /* Told what eating a raw ingredient teaches (Alchemy, base skill use). */
+void osk_inv_set_resist_fn(f32 (*fn)(s32 av)); /* how much of a harmful effect gets through the player's resistance to it */
 void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp));
 
 typedef struct OskInvEquipStats {
@@ -553,7 +558,8 @@ typedef struct OskMerchantInfo {
     u16 start_hour, end_hour;
     u8 buys_stolen;          /* a fence */
     u8 not_list;             /* the list names what they do not trade in */
-    u8 pad[2];
+    u8 own;                  /* chest is the merchant: out of his own pack (osk_app_merchant) */
+    u8 pad;
 } OskMerchantInfo;
 int osk_merchant_info(u32 faction, OskMerchantInfo *out); /* 0 = not a vendor faction */
 int osk_merchant_open_now(const OskMerchantInfo *m, f32 hour);
@@ -619,6 +625,7 @@ typedef struct OskWorldItemTarget {
     u16 pad;
     s32 count;
     f32 dist;            /* along the ray */
+    f32 met;             /* where the ray goes into the thing itself, -1 = it passes beside it */
     f32 pos[3];
     u32 cell;            /* CELL form the ref is in, 0 unknown */
     u32 owner;           /* the NPC_ / FACT it belongs to when known (the app): kept as extra data of what is stolen */
@@ -663,6 +670,9 @@ void osk_witems_ref_sphere(u32 cell_id, u32 ref_index, const f32 sphere[4]);
 void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]);
 /* Kind (OSK_WUSE_*) of a base form the player can use, 0 = not such a thing. Set before cells load. */
 void osk_witems_set_use_fn(u8 (*fn)(u32 base));
+/* The box a reference is in: its bounds in object space and where it is now. 0 = not known (its model is not in yet). The one the
+ * crosshair's ray goes into comes before all that it only passes near. */
+void osk_witems_set_box_fn(int (*fn)(u32 cell_id, u32 ref_index, u32 ref, f32 mn[3], f32 mx[3], f32 world[12]));
 int osk_witems_is_taken(u32 ref);
 /* Taken and no longer in the world. A picked OSK_WUSE_PLANT is taken but stands (known once its cell is indexed). */
 int osk_witems_is_gone(u32 ref);

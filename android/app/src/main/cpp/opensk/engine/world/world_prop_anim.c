@@ -195,7 +195,7 @@ static void parts_in(Prop *p) {
     P.pt[s].n = n;
     for (u32 i = 0; i < n; i++) {
         P.pt[s].key[i] = track_mesh(&t[i]);
-        P.pt[s].mesh[i] = osk_res_mesh_acquire(P.pt[s].key[i], 1.0f);
+        P.pt[s].mesh[i] = t[i].sphere[3] < 0.f ? 0 : osk_res_mesh_acquire(P.pt[s].key[i], 1.0f); /* (< 0: it only stands in the way) */
     }
     if (set_ready(p->parts)) set_out(&p->prev), p->prev = p->parts; /* after: what both have stays in memory */
     else set_out(&p->parts);
@@ -773,6 +773,11 @@ int osk_world_ref_matrix(u32 ref_id, f32 out[12]) {
     if (w_script_moved(ref_id, pos, rot)) w_euler_matrix(pos, rot, r->scale > 0.f ? r->scale : 1.f, out);
     else memcpy(out, r->world, sizeof r->world);
     return 1;
+}
+int osk_world_ref_bounds(u32 cell_id, u32 ref_index, f32 mn[3], f32 mx[3]) {
+    const OskResMesh h = w_ref_mesh(cell_id, ref_index);
+    if (!h || !osk_res_mesh_bounds(h, mn, mx)) return 0;
+    return mx[0] > mn[0] || mx[1] > mn[1] || mx[2] > mn[2];
 }
 int w_moved_to(u32 form, f32 pos[3]) {
     const Prop *p = prop_find(form);

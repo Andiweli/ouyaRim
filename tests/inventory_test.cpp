@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <array>
 #include <map>
 
 #include <osk/anim.h>
@@ -1163,6 +1164,36 @@ static void test_purses_and_shelves() {
     /* a bow across the top of a chest: its sphere covers the chest, its middle does not */
     CHECK_EQ(pick({mkref(0x7209, CHEST, 100, 0, 0, 40, C), mkref(0x720A, BOW, 100, 0, 30, 50)}, 100, 0, 0), 0x7209u);
     CHECK_EQ(pick({mkref(0x7209, CHEST, 100, 0, 0, 40, C), mkref(0x720A, BOW, 100, 0, 30, 50)}, 100, 0, 30), 0x720Au);
+    /* what the ray goes into before what it passes near: a knife and a fork side by side under a tray's sphere; a cup on the tray;
+     * a flat sack behind a standing one */
+    static std::map<u32, std::array<f32, 6>> s_boxes;
+    s_boxes = {{0x7301, {-12, -1, 0, 12, 1, 1}}, {0x7302, {-12, -1, 0, 12, 1, 1}}, {0x7303, {-20, -20, 0, 20, 20, 2}}, {0x7304, {-4, -4, 0, 4, 4, 8}},
+               {0x7305, {-10, -10, 0, 10, 10, 40}}, {0x7306, {-20, -20, 0, 20, 20, 8}}};
+    static f32 s_turn;
+    s_turn = 0.f;
+    osk_witems_set_box_fn([](u32, u32 index, u32 ref, f32 mn[3], f32 mx[3], f32 m[12]) -> int {
+        (void)index;
+        const auto b = s_boxes.find(ref);
+        if (b == s_boxes.end()) return 0;
+        static const std::map<u32, std::array<f32, 3>> at = {{0x7301, {90, 0, -100}}, {0x7302, {90, 5, -100}}, {0x7303, {80, 0, -102}}, {0x7304, {80, 12, -100}}, {0x7305, {60, 30, -102}}, {0x7306, {90, 30, -102}}};
+        const auto &p = at.at(ref);
+        for (int k = 0; k < 3; k++) mn[k] = b->second[(size_t)k], mx[k] = b->second[(size_t)k + 3];
+        const f32 c = std::cos(s_turn), s = std::sin(s_turn);
+        const f32 w[12] = {c, -s, 0, p[0], s, c, 0, p[1], 0, 0, 1, p[2]};
+        std::memcpy(m, w, sizeof w);
+        return 1;
+    });
+    const std::vector<OskCellRef> table = {mkref(0x7301, GEM, 90, 0, -100, 12), mkref(0x7302, GEM, 90, 5, -100, 12), mkref(0x7303, GEM, 80, 0, -101, 28), mkref(0x7304, GEM, 80, 12, -96, 7)};
+    CHECK_EQ(pick(table, 90, 0, -99.5f), 0x7301u);
+    CHECK_EQ(pick(table, 90, 5, -99.5f), 0x7302u);
+    CHECK_EQ(pick(table, 80, 12, -95), 0x7304u);
+    CHECK_EQ(pick(table, 70, -15, -100), 0x7303u);
+    const std::vector<OskCellRef> sacks = {mkref(0x7305, CHEST, 60, 30, -82, 25, C), mkref(0x7306, CHEST, 90, 30, -98, 28, C)};
+    CHECK_EQ(pick(sacks, 100, 24, -96), 0x7306u);
+    CHECK_EQ(pick(sacks, 60, 30, -70), 0x7305u);
+    s_turn = 1.5708f; /* turned: the knife lies along y */
+    CHECK_EQ(pick({mkref(0x7301, GEM, 90, 0, -100, 12), mkref(0x7302, GEM, 102, 0, -100, 12)}, 90, 10, -99.5f), 0x7301u);
+    osk_witems_set_box_fn(nullptr);
     /* dropped on the shelf (a pile is picked 8 units up) */
     osk_inv_player_reset();
     osk_inv_add(osk_inv_player(), GEM, 1, 0);

@@ -742,7 +742,7 @@ static void bark_say(u32 speaker, u32 info) {
     if (in->flags & OSK_INFO_F_SAY_ONCE) osk_quest_note_dialogue(D.qs, 0, info);
     const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
     fragment(info, speaker, OSK_SCR_FK_BEGIN);
-    if (D.nask && D.ask[0].sub == OSK_FOURCC('H', 'E', 'L', 'O')) osk_quest_story_hello(D.qs, 0, speaker, PLAYER_REF); /* 'AHEL' */
+    if (D.nask && D.ask[0].sub == OSK_FOURCC('H', 'E', 'L', 'O')) D.st.hellos++, osk_quest_story_hello(D.qs, 0, speaker, PLAYER_REF); /* 'AHEL' */
     speech_start(speaker, info, r, src->responses.count, 0);
     D.st.barks++;
     const u32 w = D.said_n < 8 ? D.said_n++ : 7;
@@ -1098,6 +1098,7 @@ int osk_dialogue_begin(u32 actor) {
     if (info && say(topic, info)) return 1;
     D.st.greetings_missing++;
     enter_choosing(NULL);
+    if (D.state == ST_IDLE) OSK_LOGI("dialogue: %08x has nothing to say", (unsigned)actor);
     return D.state != ST_IDLE;
 }
 

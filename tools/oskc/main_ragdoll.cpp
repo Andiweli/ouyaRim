@@ -2,6 +2,7 @@
 //
 //   osk-ragdoll [--data SKYRIM_DATA_DIR] --out ragdoll.osk
 #include "bsa.h"
+#include "esm_reader.h"
 #include "nif.h"
 #include "texture_driver.h"
 #include "util.h"
@@ -250,6 +251,135 @@ std::vector<Body> ordered(const std::vector<Body> &in) {
     return best;
 }
 
+// The bones a placed body's pose (ACHR XRGD) is made of, in its order: every node with a body, as the skeleton's tree has them
+// (TESV.exe 0x488bf0), and the body part each says it is.
+struct PoseSkel { std::vector<u32> bones; std::vector<u8> parts; };
+PoseSkel pose_skel(const NifFile &nif, const std::vector<u8> &d) {
+    PoseSkel o;
+    for (const NifCollisionRef &c : nif.collisions) {
+        const NifBlockTable &bt = nif.blocks;
+        if (!bt.valid(c.block) || bt.type(c.block) != "bhkBlendCollisionObject") continue;
+        Reader r(d.data() + bt.offs[(size_t)c.block], bt.sizes[(size_t)c.block]);
+        r.s32_(), r.u16_();
+        const s32 bb = r.s32_();
+        if (!bt.valid(bb) || bt.sizes[(size_t)bb] < 8) continue;
+        Reader b(d.data() + bt.offs[(size_t)bb], bt.sizes[(size_t)bb]);
+        b.u32_();
+        o.bones.push_back(osk_anim_name_hash(c.owner_name.c_str()));
+        o.parts.push_back((u8)(b.u32_() >> 8 & 0x1fu));
+    }
+    return o;
+}
+// Whether a pose of parts `r` is of skeleton `s`: a row more may follow (what the creature is moved about with has no bone here).
+// Older files of the draugr's skeletons call the neck a part of the head.
+bool pose_of(const std::vector<u8> &r, const std::vector<u8> &s) {
+    if (r.size() < s.size()) return false;
+    for (size_t i = 0; i < s.size(); i++) if (r[i] != s[i] && (r[i] > 1 || s[i] > 1)) return false;
+    for (size_t i = s.size(); i < r.size(); i++) if (r[i]) return false;
+    return true;
+}
+bool plain(const std::vector<u8> &v) { return std::all_of(v.begin(), v.end(), [](u8 b) { return !b; }); }
+constexpr size_t kPoseRow = 28; // u8 body part, 3 bytes of anything, f32 position[3], f32 turn[3]
+struct PoseRows { u32 ref; std::vector<u8> parts; std::vector<f32> at, turn; f32 whole[3]; u32 skel; };
+// The rows of an XRGD: false when it is none, or the body was thrown about (its root is to be where the reference is).
+bool pose_rows(const u8 *p, size_t n, PoseRows &o) {
+    if (!n || n % kPoseRow) return false;
+    for (size_t i = 0; i < n; i += kPoseRow) {
+        f32 v[6];
+        std::memcpy(v, p + i + 4, sizeof v);
+        for (f32 f : v) if (!std::isfinite(f) || std::fabs(f) > 1e4f) return false;
+        if (!i && std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 8.f) return false;
+        o.parts.push_back(p[i]);
+        o.at.insert(o.at.end(), v, v + 3);
+        o.turn.insert(o.turn.end(), v + 3, v + 6);
+    }
+    return true;
+}
+void quat_mul(const f32 p[4], const f32 c[4], f32 o[4]) {
+    o[0] = p[3] * c[0] + p[0] * c[3] + p[1] * c[2] - p[2] * c[1];
+    o[1] = p[3] * c[1] - p[0] * c[2] + p[1] * c[3] + p[2] * c[0];
+    o[2] = p[3] * c[2] + p[0] * c[1] - p[1] * c[0] + p[2] * c[3];
+    o[3] = p[3] * c[3] - p[0] * c[0] - p[1] * c[1] - p[2] * c[2];
+}
+// Rx(-x) Ry(-y) Rz(-z) on column vectors (TESV.exe 0xaab810) as a quaternion
+void turn_quat(const f32 a[3], f32 q[4]) {
+    const f32 x[4] = {-std::sin(a[0] * .5f), 0, 0, std::cos(a[0] * .5f)}, y[4] = {0, -std::sin(a[1] * .5f), 0, std::cos(a[1] * .5f)},
+              z[4] = {0, 0, -std::sin(a[2] * .5f), std::cos(a[2] * .5f)};
+    f32 t[4];
+    quat_mul(x, y, t), quat_mul(t, z, q);
+}
+void quat_pack(const f32 q[4], s16 o[3]) {
+    const f32 l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]), k = (q[3] < 0.f ? -32767.f : 32767.f) / l;
+    for (int i = 0; i < 3; i++) o[i] = (s16)std::lround(q[i] * k);
+}
+
+// How the placed dead lie: the payload of OSK_RAGDOLL_POSES_KEY_PATH.
+std::vector<u8> poses(const osk::esm::LoadOrder &lo, const std::map<u64, PoseSkel> &skels) {
+    using osk::esm::tag;
+    std::vector<OskRagdollPoseSkel> ss;
+    std::vector<const PoseSkel *> of;
+    std::vector<u32> bones;
+    for (const auto &p : skels) {
+        ss.push_back({p.first, plain(p.second.parts), (u16)bones.size(), (u16)p.second.bones.size()});
+        of.push_back(&p.second);
+        bones.insert(bones.end(), p.second.bones.begin(), p.second.bones.end());
+    }
+    std::vector<PoseRows> all;
+    u32 wild = 0, odd = 0, pieces = 0;
+    for (const osk::esm::Record &r : lo.records()) {
+        if (r.type != tag("ACHR") || !(r.flags & osk::esm::REC_STARTS_DEAD) || lo.winner(r.form_id) != &r || r.deleted()) continue;
+        osk::esm::RecordData d;
+        const osk::esm::Subrecord *x = lo.read(r, d) ? d.find(tag("XRGD")) : nullptr;
+        if (!x) continue;
+        PoseRows o{r.form_id, {}, {}, {}, {0, 0, 0}, OSK_RAGDOLL_POSE_OWN};
+        if (!pose_rows(x->data, x->size, o)) { wild++; continue; }
+        const osk::esm::Subrecord *b = d.find(tag("XRGB")); // the whole skeleton, turned under the reference
+        if (b && b->size >= 12) std::memcpy(o.whole, b->data, 12);
+        if (!plain(o.parts)) {
+            size_t most = 0;
+            for (size_t i = 0; i < of.size(); i++)
+                if (!ss[i].plain && of[i]->parts.size() > most && pose_of(o.parts, of[i]->parts)) most = of[i]->parts.size(), o.skel = (u32)i;
+            if (!most) { odd++; continue; }
+        }
+        all.push_back(o);
+    }
+    // One in pieces (a Dwarven sphere's wreck) is none of ours: a part is where it is on most others of its skeleton, or the joints would not hold.
+    std::map<std::pair<u32, size_t>, std::vector<f32>> at;
+    for (const PoseRows &o : all)
+        for (size_t i = 0; o.skel != OSK_RAGDOLL_POSE_OWN && i < ss[o.skel].bone_count * 3u; i++) at[{o.skel, i}].push_back(o.at[i]);
+    for (auto &a : at) std::nth_element(a.second.begin(), a.second.begin() + (long)a.second.size() / 2, a.second.end());
+    std::sort(all.begin(), all.end(), [](const PoseRows &a, const PoseRows &b) { return a.ref < b.ref; });
+    std::vector<OskRagdollPose> pp;
+    std::vector<s16> rot;
+    for (const PoseRows &o : all) {
+        const size_t n = o.skel == OSK_RAGDOLL_POSE_OWN ? o.parts.size() : ss[o.skel].bone_count;
+        bool whole = true;
+        for (size_t i = 0; o.skel != OSK_RAGDOLL_POSE_OWN && i < n * 3; i++) {
+            const std::vector<f32> &m = at[{o.skel, i}];
+            if (std::fabs(o.at[i] - m[m.size() / 2]) > 12.f) whole = false;
+        }
+        if (!whole) { pieces++; continue; }
+        pp.push_back({o.ref, o.skel, (u32)(rot.size() / 3), (u32)n});
+        for (size_t i = 0; i < n; i++) {
+            f32 a[4], w[4], q[4];
+            s16 s[3];
+            turn_quat(&o.turn[i * 3], a);
+            if (!i) turn_quat(o.whole, w), quat_mul(w, a, q), std::memcpy(a, q, sizeof a);
+            quat_pack(a, s);
+            rot.insert(rot.end(), s, s + 3);
+        }
+    }
+    std::printf("%zu placed bodies lie as they were left (%u thrown about, %u in pieces, %u of a skeleton not known)\n", pp.size(), wild, pieces, odd);
+    const OskRagdollPosesHeader h{OSK_RAGDOLL_POSES_MAGIC, OSK_RAGDOLL_POSES_VERSION, (u32)ss.size(), (u32)bones.size(), (u32)pp.size(), (u32)(rot.size() / 3), {0, 0}};
+    std::vector<u8> pl((const u8 *)&h, (const u8 *)&h + sizeof h);
+    auto add = [&](const void *v, size_t n) { pl.insert(pl.end(), (const u8 *)v, (const u8 *)v + n); };
+    add(ss.data(), ss.size() * sizeof ss[0]);
+    add(bones.data(), bones.size() * sizeof bones[0]);
+    add(pp.data(), pp.size() * sizeof pp[0]);
+    add(rot.data(), rot.size() * sizeof rot[0]);
+    return pl;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -264,6 +394,7 @@ int main(int argc, char **argv) {
     BsaSet set;
     if (!set.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     std::map<u64, std::vector<OskRagdollBody>> defs;
+    std::map<u64, PoseSkel> skels;
     for (const OskAnimSetDesc &a : kOskAnimSets) {
         std::string hkx = a.skeleton, nif_path = a.ext_nif ? a.ext_nif : hkx.substr(0, hkx.size() - 4) + ".nif";
         std::vector<u8> d;
@@ -285,6 +416,8 @@ int main(int argc, char **argv) {
         if (b.size() < 2 || b.size() > OSK_RAGDOLL_MAX_BODIES) continue;
         std::vector<OskRagdollBody> &v = defs[osk_path_key(hkx.c_str())];
         for (const Body &x : b) v.push_back(x.d);
+        const PoseSkel ps = pose_skel(nif, d);
+        if (!ps.bones.empty() && ps.bones[0] == b[0].d.bone) skels[osk_path_key(hkx.c_str())] = ps;
     }
     OskRagdollHeader h{OSK_RAGDOLL_MAGIC, OSK_RAGDOLL_VERSION, (u32)defs.size(), 0};
     std::vector<OskRagdollDef> dd;
@@ -297,8 +430,14 @@ int main(int argc, char **argv) {
     std::vector<u8> pl((const u8 *)&h, (const u8 *)&h + sizeof h);
     pl.insert(pl.end(), (const u8 *)dd.data(), (const u8 *)(dd.data() + dd.size()));
     pl.insert(pl.end(), (const u8 *)bb.data(), (const u8 *)(bb.data() + bb.size()));
+    osk::esm::LoadOrder lo;
+    for (const char *m : {"Skyrim.esm", "Update.esm"}) // (an install without the update is one too)
+        if (!lo.add_file(data + "/" + m, &err) && !std::strcmp(m, "Skyrim.esm")) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    const std::vector<u8> lie = poses(lo, skels);
     osk::PakWriter pw;
-    if (!pw.open(out) || !pw.add(osk_path_key(OSK_RAGDOLL_KEY_PATH), OSK_ASSET_RAW, pl.data(), pl.size(), OSK_RAGDOLL_KEY_PATH) || !pw.finish()) {
+    if (!pw.open(out) || !pw.add(osk_path_key(OSK_RAGDOLL_KEY_PATH), OSK_ASSET_RAW, pl.data(), pl.size(), OSK_RAGDOLL_KEY_PATH) ||
+        !pw.add(osk_path_key(OSK_RAGDOLL_POSES_KEY_PATH), OSK_ASSET_RAW, lie.data(), lie.size(), OSK_RAGDOLL_POSES_KEY_PATH) || !pw.finish()) {
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
     }

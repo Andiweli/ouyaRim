@@ -175,7 +175,7 @@ int app_person_combat_style(u32 ref, u32 npc, OskCombatStyle *out) {
     osk_actors_default_combat_style(out);
     /* CSGD: the general offensive / defensive mults (0..1), and the equipment score mults: magic against the weapon */
     out->offensive = c.offensive_mult, out->defensive = c.defensive_mult, out->group_offensive = c.group_offensive_mult;
-    out->melee_mult = c.equip_melee, out->ranged_mult = c.equip_ranged, out->shout_mult = c.equip_shout, out->unarmed_mult = c.equip_unarmed;
+    out->melee_mult = c.equip_melee, out->ranged_mult = c.equip_ranged, out->shout_mult = c.equip_shout, out->unarmed_mult = c.equip_unarmed, out->magic_mult = c.equip_magic;
     if (c.equip_staff > 0.f) out->staff_mult = c.equip_staff; /* (a CSGD without it: the default) */
     if (c.melee[OSK_CSTY_MELEE_ATTACK_STAGGERED] + c.melee[OSK_CSTY_MELEE_BASH] + c.melee[OSK_CSTY_MELEE_SPECIAL_ATTACK] > 0.f) { /* CSME */
         out->attack_staggered_mult = c.melee[OSK_CSTY_MELEE_ATTACK_STAGGERED], out->power_attack_staggered_mult = c.melee[OSK_CSTY_MELEE_POWER_ATTACK_STAGGERED];

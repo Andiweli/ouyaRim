@@ -254,6 +254,50 @@ static f32 horizontal_dist2(const f32 a[3], const f32 b[3]) {
     return dx * dx + dy * dy;
 }
 
+/* Up by at most `step`, on by `move`, down again: taken when that gets further than the flat slide did (to `flat`).
+ * `large`: only onto the level top of a thing placed larger than made. */
+static int step_up(OskPlayer *p, const OskCollisionWorld *w, const OskCapsule *cap, const f32 start[3], const f32 flat[3],
+                   const f32 move[3], f32 walk_cos, f32 step, int large) {
+    const OskGameSettings *s = p->settings;
+    OskSweepHit h;
+    f32 q[3], up[3] = { 0, 0, step }, lift = step;
+    gm_copy(q, start);
+    if (osk_collision_sweep_capsule(w, cap, q, up, s->skin, &h)) lift *= h.t;
+    q[2] += lift;
+    osk_collision_move_slide(w, cap, q, move, s->skin, walk_cos, 1, NULL);
+    const f32 down = lift + s->step_height;
+    if (!(horizontal_dist2(q, start) > horizontal_dist2(flat, start) + 1e-4f) ||
+        !osk_collision_ground_probe(w, cap, q, down, s->skin, &h) ||
+        !(ground_hit(w, &h, walk_cos) || lip_hit(w, &h, walk_cos, start[2] - s->step_height, start[2] + step + s->skin, s->radius)) ||
+        h.point[2] - start[2] > step + s->skin)
+        return 0;
+    if (large) {
+        const f32 mn[3] = { h.point[0] - 1.f, h.point[1] - 1.f, h.point[2] - 1.f }, mx[3] = { h.point[0] + 1.f, h.point[1] + 1.f, h.point[2] + 1.f };
+        if (h.terrain || s->step_height * osk_collision_scale_in(w, mn, mx, h.shape, h.owner) + s->skin < h.point[2] - start[2]) return 0;
+        const f32 k = 2.f / sqrtf(gm_maxf(move[0] * move[0] + move[1] * move[1], 1e-6f)), dn[3] = { 0, 0, -1.f },
+                  o[3] = { h.point[0] + move[0] * k, h.point[1] + move[1] * k, h.point[2] + 4.f };
+        OskRayHit r;
+        if (!osk_collision_raycast(w, o, dn, 8.f, &r) || r.normal[2] < 0.97f) return 0;
+    }
+    q[2] -= down * h.t;
+    gm_copy(p->pos, q);
+    set_grounded(p);
+    p->ground_owner = h.owner;
+    return 1;
+}
+
+/* Stairs placed larger than they were made have steps as much higher (123 of them, up to 1.5 times: the Dwemer ones of
+ * Bthardamz's workshop, 34 units, stopped the player for good), so what he steps over grows with the thing's scale. */
+#define LARGE_STEP_MAX 38.f
+
+static int large_step_up(OskPlayer *p, const OskCollisionWorld *w, const OskCapsule *cap, const f32 start[3], const f32 flat[3],
+                         const f32 move[3], f32 walk_cos) {
+    const f32 r = cap->radius + 4.f, step = p->settings->step_height;
+    const f32 mn[3] = { start[0] - r, start[1] - r, start[2] + step - 4.f }, mx[3] = { start[0] + r, start[1] + r, start[2] + LARGE_STEP_MAX };
+    const f32 large = step * osk_collision_scale_in(w, mn, mx, NULL, 0);
+    return large > step * 1.02f && step_up(p, w, cap, start, flat, move, walk_cos, gm_minf(large, gm_maxf(step, LARGE_STEP_MAX)), 1);
+}
+
 /* Move on the ground by `move` (horizontal): flat slide, and when that falls short (step, ramp,
  * wall) also try step-up / forward / step-down, keeping whichever gets further.
  * Returns 1 when it ended by snapping to walkable ground (set_grounded) without a step-up. */
@@ -267,25 +311,9 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
     f32 want2 = move[0] * move[0] + move[1] * move[1];
     if (want2 > 0) osk_collision_move_slide(w, &cap, flat, move, s->skin, walk_cos, 1, NULL);
 
-    if (want2 > 0 && horizontal_dist2(flat, start) < want2 * 0.999f) {
-        f32 q[3], up[3] = { 0, 0, s->step_height };
-        f32 lift = s->step_height;
-        gm_copy(q, start);
-        if (osk_collision_sweep_capsule(w, &cap, q, up, s->skin, &h)) lift *= h.t;
-        q[2] += lift;
-        osk_collision_move_slide(w, &cap, q, move, s->skin, walk_cos, 1, NULL);
-        f32 down = lift + s->step_height;
-        if (horizontal_dist2(q, start) > horizontal_dist2(flat, start) + 1e-4f &&
-            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) &&
-            (ground_hit(w, &h, walk_cos) || lip_hit(w, &h, walk_cos, start[2] - s->step_height, start[2] + s->step_height + s->skin, s->radius)) &&
-            h.point[2] - start[2] <= s->step_height + s->skin) {
-            q[2] -= down * h.t;
-            gm_copy(p->pos, q);
-            set_grounded(p);
-            p->ground_owner = h.owner;
-            return 0;
-        }
-    }
+    if (want2 > 0 && horizontal_dist2(flat, start) < want2 * 0.999f &&
+        (step_up(p, w, &cap, start, flat, move, walk_cos, s->step_height, 0) || large_step_up(p, w, &cap, start, flat, move, walk_cos)))
+        return 0;
 
     gm_copy(p->pos, flat);
     /* ground snapping: follow slopes and steps downwards */
@@ -397,6 +425,25 @@ int osk_player_held(const OskPlayer *p, const OskCollisionWorld *w, f32 away) {
             }
         }
     return 1;
+}
+int osk_player_way_out(OskWayOut *o, const OskPlayer *p, const OskCollisionWorld *w, int steps, f32 far) {
+    if (!o->way && !o->step) o->from = *p;
+    for (; steps > 0; steps--) {
+        if (!o->step) {
+            o->q = o->from;
+            o->q.view_yaw = o->q.heading = 0.7853982f * (f32)(o->way % 8);
+            o->q.vel[0] = o->q.vel[1] = 0.f;
+        }
+        OskInput in = {0};
+        in.ly = 1.f;
+        in.pressed = in.buttons = o->way >= 8 ? p->settings->btn_jump : 0u;
+        osk_player_update(&o->q, &in, 1.f / 30.f, w);
+        if (horizontal_dist2(o->q.pos, o->from.pos) > far * far) return 1;
+        if (++o->step < 45) continue;
+        o->step = 0;
+        if (++o->way == 16) return 0;
+    }
+    return -1;
 }
 /* Out of there: to the nearest spot he fits in, on a floor about as high, from which he can go on, and with nothing between.
  * toward = the way the stick points (radians), tried first at each distance. 1 = he stands there now. */

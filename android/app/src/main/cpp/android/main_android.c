@@ -743,10 +743,11 @@ static void apply_settings(void) {
 
 /* A save's picture: under a menu that of the world behind it, else the one asked for a moment ago. */
 static int s_backdrop;
+static u32 s_since_menu = 1000; /* frames since it closed: the journal is gone when the save it was told to make is made */
 static const void *save_picture(u16 *w, u16 *h) {
     u32 age;
     const u16 *p = osk_gfx_save_picture(&age);
-    if (!p || (s_backdrop != 2 && age > 6)) return NULL;
+    if (!p || (!s_backdrop && s_since_menu > 4 && age > 8)) return NULL;
     *w = OSK_SAVE_PICTURE_W, *h = OSK_SAVE_PICTURE_H;
     return p;
 }
@@ -894,17 +895,14 @@ static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
     if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
     if (menu == OSK_QMENU_TRAIN) return open_train(ref, npc);
     if (menu != OSK_QMENU_BARTER) return 0;
-    const OskRecLookup *t = ui_tab("VEND");
+    OskMerchantInfo mi;
     OskRecNpc nr;
     const OskCgLook *look = osk_app_player_look();
     const int p_fem = look ? (look->female != 0) : 0;
     const int m_fem = ui_row("NPC_", npc, &nr, sizeof nr) ? ((nr.acbs_flags & 1u) != 0) : 0;
-    for (u32 i = 0; t && i < t->hdr.count; i++) { /* the faction that makes them a merchant */
-        OskRecVend v;
-        if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
-        OskMerchantInfo mi;
-        if (osk_merchant_info(t->keys[i], &mi)) (void)osk_merchant_open(&mi, osk_app_game_days());
-        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name, (u8)(p_fem != m_fem), 0, {0, 0}, ref};
+    if (osk_app_merchant(ref, &mi)) {
+        (void)osk_merchant_open(&mi, osk_app_game_days());
+        const OskUiBarter b = {mi.chest, mi.base, mi.list, mi.not_list, mi.buys_stolen, name, (u8)(p_fem != m_fem), 0, mi.own, 0, ref};
         return osk_ui_open_barter(&b);
     }
     OSK_LOGW("menu: %08x has nothing to sell", (unsigned)ref);
@@ -1578,6 +1576,7 @@ static void menu_art_load(const char *root) {
  * copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
 static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
 static void backdrop_tick(int menu, const OskFrameView *v) {
+    s_since_menu = menu ? 0 : s_since_menu < 1000 ? s_since_menu + 1 : s_since_menu;
     if (!menu) s_backdrop = 0, osk_gfx_backdrop_arm(0);
     else if (s_backdrop == 0) s_backdrop = 1, osk_gfx_backdrop_arm(1), osk_gfx_save_picture_want(); /* (grab ends that, once the frame is drawn) */
     else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab(v->z_near, v->z_far) == 0 ? 2 : -1;

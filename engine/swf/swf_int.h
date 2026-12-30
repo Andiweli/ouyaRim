@@ -85,6 +85,16 @@ typedef struct Text {
     u32 nln, cln;
     float tw, th;
     int maxchars, scroll_line;
+    u32 laid; /* counts the layouts */
+    struct TextDrawn { /* what it was drawn with: the same again draws the same quads (a line spoken took 1 ms a frame, letter by letter) */
+        float m[6], mul[4], add[4], clip[4], box[4], scale;
+        const u32 *shadow;
+        u32 laid;
+        int scroll_line, valign, alpha;
+    } drawn;
+    SwfQuad *quads; /* kept from the second time on */
+    u32 nquads, cquads;
+    u8 kept;
 } Text;
 
 typedef struct SwfVecQuad {

@@ -1,5 +1,6 @@
 /* See fx_trim.h. */
 #include "asset/fx_trim.h"
+#include "asset/fx_clear.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +73,54 @@ static int fades_out(const OskMeshHeader *h, u32 size, const OskMaterial *m, u32
            m->specular[3] == 0.f && (d > 0.01f || d < -0.01f) && !falloff_moves(h, size, index);
 }
 
+static f32 half(u16 v) {
+    const int e = v >> 10 & 31, m = v & 1023;
+    const f32 f = !e ? ldexpf((f32)m, -24) : e == 31 ? 1e9f : ldexpf((f32)(m + 1024), e - 25);
+    return v >> 15 ? -f : f;
+}
+/* A cloud bank: one submesh, the clouds' picture and palette (textures/clouds, effects/gradients). The payload's header is checked. */
+static OskFxTrim *clear_build(const u8 *pl, u32 size, const OskMeshHeader *h) {
+    const OskSubmesh *q = (const OskSubmesh *)(pl + h->submesh_offset);
+    const OskMaterial *m = (const OskMaterial *)(pl + h->material_offset);
+    const u32 need = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_PALETTE_ALPHA;
+    if (h->submesh_count != 1u || !h->material_count || q->material >= h->material_count) return NULL;
+    m += q->material;
+    if (m->diffuse_key != 0x798b9fe54c20ecd3ull || m->env_mask_key != 0x4f7a5e5feca87676ull || (m->flags & need) != need ||
+        m->blend_src != 6 || m->blend_dst != 7 || !(m->alpha <= 1.f) || !q->index_count || q->index_count % 3u ||
+        (u64)q->vertex_first + q->vertex_count > h->vertex_count || (u64)h->index_offset + ((u64)q->index_first + q->index_count) * 2u > size) return NULL;
+    const u16 *ix = (const u16 *)(pl + h->index_offset) + q->index_first;
+    const u8 *vb = pl + h->vertex_offset + (size_t)q->vertex_first * h->vertex_stride;
+    const u32 tris = q->index_count / 3u, bytes = (u32)sizeof(OskFxTrim) + osk_fx_clear_bytes(tris);
+    OskFxTrim *t = (OskFxTrim *)calloc(1, bytes);
+    if (!t) return NULL;
+    t->bytes = bytes, t->clear = 1;
+    OskFxClear *c = osk_fx_trim_clear(t);
+    OskFxClearTri *o = osk_fx_clear_tris(c);
+    c->tris = tris, c->clamp = m->clamp_mode;
+    for (u32 i = 0; i < tris; i++, o++) {
+        f32 lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+        for (u32 k = 0; k < 3u; k++) {
+            const u32 v = ix[i * 3u + k];
+            if (v >= q->vertex_count) { free(t); return NULL; }
+            const u8 *b = vb + (size_t)v * h->vertex_stride;
+            u16 uv[2];
+            memcpy(uv, b + 12, sizeof uv);
+            for (int a = 0; a < 2; a++) {
+                const f32 f = half(uv[a]);
+                if (f < lo[a]) lo[a] = f;
+                if (f > hi[a]) hi[a] = f;
+                if (fabsf(f) > c->umax) c->umax = fabsf(f);
+            }
+            o->ix[k] = (u16)v;
+            if (b[19] > o->a) o->a = b[19];
+        }
+        if (c->umax > 7.9f) { free(t); return NULL; }
+        o->u0 = (s16)floorf(lo[0] * OSK_FX_CLEAR_UV), o->v0 = (s16)floorf(lo[1] * OSK_FX_CLEAR_UV);
+        o->u1 = (s16)ceilf(hi[0] * OSK_FX_CLEAR_UV), o->v1 = (s16)ceilf(hi[1] * OSK_FX_CLEAR_UV);
+    }
+    return t;
+}
+
 OskFxTrim *osk_fx_trim_build(const void *payload, u32 size) {
     const u8 *pl = (const u8 *)payload;
     const OskMeshHeader *h = (const OskMeshHeader *)payload;
@@ -84,7 +133,8 @@ OskFxTrim *osk_fx_trim_build(const void *payload, u32 size) {
     const OskSubmesh *sm = (const OskSubmesh *)(pl + h->submesh_offset);
     const OskMaterial *mt = (const OskMaterial *)(pl + h->material_offset);
     u32 nv = 0, ni = 0;
-    OskFxTrim *t = NULL;
+    OskFxTrim *t = clear_build(pl, size, h);
+    if (t) return t;
     for (int pass = 0; pass < 2; pass++) { /* counts, then copies */
         if (pass) {
             if (!nv) return NULL;
@@ -167,6 +217,31 @@ u32 osk_fx_trim(const OskFxTrim *t, const OskFxTrimList *l, const f32 eye[3], u1
         if (none[ix[i]] & none[ix[i + 1u]] & none[ix[i + 2u]]) continue;
         out[k] = ix[i], out[k + 1u] = ix[i + 1u], out[k + 2u] = ix[i + 2u];
         k += 3u;
+    }
+    return k;
+}
+
+u32 osk_fx_split(const OskFxTrim *t, const OskFxTrimList *l, const u16 *ix, u32 n, const f32 (*ball)[4], u32 balls, u16 *out) {
+    const Vert *all = verts_of(t), *v = all + l->vertex_first;
+    if (!ix) ix = (const u16 *)(all + t->vertices) + l->index_first;
+    u16 *far = out + n;
+    u32 k = 0, f = 0;
+    for (u32 i = 0; i < n; i += 3u) {
+        const f32 *a = v[ix[i]].p, *b = v[ix[i + 1u]].p, *c = v[ix[i + 2u]].p;
+        int hit = 0;
+        for (u32 q = 0; q < balls && !hit; q++) { /* the box around the triangle and the lamp's reach */
+            f32 d2 = 0.0f;
+            for (int x = 0; x < 3; x++) {
+                const f32 ab = a[x] < b[x] ? a[x] : b[x], AB = a[x] < b[x] ? b[x] : a[x], lo = ab < c[x] ? ab : c[x], hi = AB > c[x] ? AB : c[x];
+                const f32 p = ball[q][x], d = p < lo ? lo - p : p > hi ? p - hi : 0.0f;
+                d2 += d * d;
+            }
+            hit = d2 <= ball[q][3] * ball[q][3];
+        }
+        u16 *o = hit ? out + k : far + f;
+        o[0] = ix[i], o[1] = ix[i + 1u], o[2] = ix[i + 2u];
+        if (hit) k += 3u;
+        else f += 3u;
     }
     return k;
 }

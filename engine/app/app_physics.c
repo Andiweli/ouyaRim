@@ -583,6 +583,12 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
 }
 
 /* ------------------------------------------------------------------ blows */
+int app_phys_pose(u32 ref_form, f32 world[12]) {
+    const int i = M.ok && M.nmv ? moved_find(ref_form) : -1;
+    if (i < 0 || !M.mv[i].off) return 0;
+    memcpy(world, M.mv[i].world, sizeof M.mv[i].world);
+    return 1;
+}
 int app_phys_lies(u32 ref_form, f32 pos[3]) {
     const int i = M.ok && M.nmv ? moved_find(ref_form) : -1;
     if (i < 0 || !M.mv[i].off) return 0;

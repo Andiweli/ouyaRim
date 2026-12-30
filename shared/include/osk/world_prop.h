@@ -36,7 +36,7 @@
 
 #define OSK_PROP_ANIM_MAGIC OSK_FOURCC('O', 'S', 'P', 'A')
 #define OSK_PROP_ANIM_VERSION 1
-#define OSK_PROP_TRACKS 40 /* most tracks of one sequence */
+#define OSK_PROP_TRACKS 48 /* most tracks of one sequence */
 #define OSK_PROP_REST "@rest" /* a sequence of that name: how it stands before anything was played, where that is not how the model lies */
 
 static inline u64 osk_prop_anim_key(u64 mesh_key) {

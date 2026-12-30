@@ -66,6 +66,14 @@ static std::string build_pak() {
         reinterpret_cast<OskMaterial *>(m.data() + mh.material_offset)[0].shader_class = OSK_SHADER_SKIN;
         w.add(osk_path_key("meshes/body.nif"), OSK_ASSET_MESH, m.data(), m.size());
     }
+    for (int i = 0; i < 24; i++) { // large triangles (test_occluders)
+        auto m = make_mesh({TestMaterial{}}, 400, 1000.f);
+        OskMeshHeader mh;
+        std::memcpy(&mh, m.data(), sizeof mh);
+        const s16 at[3][3] = {{-30000, 0, -30000}, {30000, 0, -30000}, {0, 0, 30000}};
+        for (int v = 0; v < 3; v++) std::memcpy(m.data() + mh.vertex_offset + v * 20, at[v], 6);
+        w.add(osk_path_key(("meshes/wall" + std::to_string(i) + ".nif").c_str()), OSK_ASSET_MESH, m.data(), m.size());
+    }
     auto bad = make_texture(4, 4);
     w.add(osk_path_key("meshes/wrongtype.nif"), OSK_ASSET_TEXTURE, bad.data(), bad.size());
     w.finish();
@@ -315,6 +323,38 @@ static void test_shared_budget() {
     osk_res_shutdown();
     CHECK_EQ(g.live_count(), 0);
     CHECK_EQ(g.errors, 0);
+}
+
+/* What a mesh hides is made on a thread of its own: it comes a little later than the mesh; a mesh dropped meanwhile, or the end of
+ * everything, does it no harm. */
+static void test_occluders() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    for (int round = 0; round < 12; round++) {
+        CHECK_EQ(osk_res_init(&c), OSK_OK);
+        if (round != 1) osk_res_set_occluders(1);
+        OskResMesh h[24];
+        for (int i = 0; i < 24; i++) h[i] = osk_res_mesh_acquire(osk_path_key(("meshes/wall" + std::to_string(i) + ".nif").c_str()), 10);
+        OskResMeshOcc o;
+        if (round < 2) {
+            settle();
+            for (int i = 0; i < 20000 && osk_res_occluders_waiting(); i++) oskshim_sleep_us(100), osk_res_update();
+            CHECK_EQ(osk_res_occluders_waiting(), 0u);
+            for (OskResMesh m : h) CHECK_EQ(osk_res_mesh_occ(m, &o), round == 0); // (nobody asked for them in the second round)
+            if (round == 0) CHECK(o.tri_count == 1 && o.vert_count == 3);
+            osk_res_set_occluders(0);
+            CHECK_EQ(osk_res_mesh_occ(h[0], &o), round == 0); // (the ones there stay)
+        } else {
+            for (int i = 0; i < round * 3; i++) osk_stream_pump(2000), osk_res_update(), oskshim_sleep_us(50);
+            for (int i = 0; i < 24; i += 2) osk_res_release(h[i]);
+            osk_res_drop_cached();
+            for (int i = 0; i < round; i++) osk_stream_pump(2000), osk_res_update();
+        }
+        osk_res_shutdown();
+        CHECK_EQ(g.live_count(), 0);
+        CHECK_EQ(g.errors, 0);
+    }
 }
 
 /* T-WORLD: osk_res_drop_cached frees every cached (released) mesh and texture at once and leaves referenced ones. */
@@ -750,6 +790,53 @@ static void test_texture_shares() {
     CHECK_EQ(g.errors, 0);
 }
 
+// What a menu shows has room of its own: with the world's budgets full of what is on screen, a lock's or the map's models come at
+// once and whole, take nothing from the world, and stay for the next time.
+static void test_menu_memory() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    auto tsize = [](u64 k) { OskPak *p; const OskPakEntry *e = osk_assets_find(k, &p); return e ? e->size : 0u; };
+    c.budget[OSK_RES_MESH] = g_mesh_size; // the world: one model and its three textures, not a byte more
+    c.budget[OSK_RES_TEXTURE] = tsize(tkey(0)) + tsize(tkey(1)) + tsize(tkey(100));
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh world = osk_res_mesh_acquire(mkey(0), 400);
+    auto seen = [&](int n) { for (int i = 0; i < n; i++) { osk_res_touch(world, 400); frames(1); } };
+    for (int i = 0; i < 2000 && !(osk_res_mesh_gpu(world) && osk_stream_idle()); i++) seen(1);
+    CHECK(osk_res_mesh_gpu(world) != 0);
+    const OskResStats before = *osk_res_stats();
+    CHECK(before.type[OSK_RES_TEXTURE].resident_bytes == c.budget[OSK_RES_TEXTURE]);
+
+    OskResMesh menu[3]; // more than the world's budget holds, three times over
+    for (int i = 0; i < 3; i++) menu[i] = osk_res_mesh_acquire(mkey(2 + i), OSK_RES_PRIORITY_MENU);
+    int whole = 0, took = 0;
+    for (; took < 2000 && whole < 3; took++) {
+        for (auto m : menu) osk_res_touch(m, OSK_RES_PRIORITY_MENU);
+        seen(1);
+        whole = 0;
+        for (auto m : menu) whole += osk_res_draw_state(m) == OSK_RES_DRAW_FULL;
+    }
+    CHECK_EQ(whole, 3);
+    CHECK(osk_res_mesh_gpu(world) != 0 && osk_res_draw_state(world) == OSK_RES_DRAW_FULL);
+    for (int t : {OSK_RES_MESH, OSK_RES_TEXTURE}) CHECK_EQ(osk_res_stats()->type[t].evictions, before.type[t].evictions);
+    CHECK_EQ(osk_res_stats()->tex_downgrades, before.tex_downgrades);
+    CHECK_EQ(osk_res_stats()->tex_trims, before.tex_trims);
+
+    // closed and opened again: still there, nothing is read
+    const u32 made = g.live_count();
+    for (auto m : menu) osk_res_release(m);
+    seen(200);
+    CHECK_EQ((u32)g.live_count(), made);
+    for (int i = 0; i < 3; i++) menu[i] = osk_res_mesh_acquire(mkey(2 + i), OSK_RES_PRIORITY_MENU);
+    seen(1);
+    for (auto m : menu) CHECK_EQ(osk_res_draw_state(m), OSK_RES_DRAW_FULL);
+    for (auto m : menu) osk_res_release(m);
+    osk_res_release(world);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
 int main() {
     std::string pak = build_pak();
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
@@ -764,12 +851,14 @@ int main() {
     test_budget_lru();
     test_shared_budget();
     test_drop_cached();
+    test_occluders();
     test_gpu_alloc_failure();
     test_texture_budget_unpins_cached_mesh();
     test_priority_cancel_fail();
     test_visible_first_timeline();
     test_churn_no_leaks();
     test_terrain_occ_conservative();
+    test_menu_memory();
     test_texture_shares();
     test_read_again(pak);
     osk_stream_shutdown();

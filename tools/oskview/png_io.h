@@ -14,6 +14,7 @@ namespace osk {
 struct Image {
     int w = 0, h = 0;
     std::vector<unsigned char> rgb;  // w*h*3
+    std::vector<unsigned char> alpha;  // w*h, empty = opaque
 };
 
 static inline bool png_write(const char *path, int w, int h, const unsigned char *rgb) {
@@ -47,15 +48,8 @@ static inline bool png_write(const char *path, int w, int h, const unsigned char
     return true;
 }
 
-static inline bool png_read(const char *path, Image &img, std::string *err = nullptr) {
+static inline bool png_decode(const std::vector<unsigned char> &d, Image &img, std::string *err = nullptr) {
     auto fail = [&](const char *m) { if (err) *err = m; return false; };
-    FILE *f = std::fopen(path, "rb");
-    if (!f) return fail("cannot open");
-    std::vector<unsigned char> d;
-    unsigned char buf[65536];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
-    std::fclose(f);
     static const unsigned char sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     if (d.size() < 8 || std::memcmp(d.data(), sig, 8)) return fail("not a PNG");
     auto be32 = [&](size_t o) { return (unsigned)d[o] << 24 | (unsigned)d[o + 1] << 16 | (unsigned)d[o + 2] << 8 | d[o + 3]; };
@@ -105,7 +99,20 @@ static inline bool png_read(const char *path, Image &img, std::string *err = nul
         else if (ch >= 3) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; }
         else { o[0] = o[1] = o[2] = s[0]; }
     }
+    img.alpha.clear();
+    if (ctype == 6 || ctype == 4)
+        for (size_t i = 0; i < (size_t)w * h; i++) img.alpha.push_back(px[i * ch + ch - 1]);
     return true;
+}
+static inline bool png_read(const char *path, Image &img, std::string *err = nullptr) {
+    FILE *f = std::fopen(path, "rb");
+    if (!f) { if (err) *err = "cannot open"; return false; }
+    std::vector<unsigned char> d;
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
+    std::fclose(f);
+    return png_decode(d, img, err);
 }
 
 }  // namespace osk

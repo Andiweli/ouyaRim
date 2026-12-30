@@ -219,12 +219,12 @@ static void test_formulas(void) {
     NEAR(osk_magic_skill_cost(41.f, 15.f, &g), 41.f * (1.f - powf(0.0375f, 0.65f)), 1e-3f);    /* Firebolt at 15: 35.8 */
     /* resistance */
     f32 r[4] = {50.f, 0.f, 0.f, 0.f};
-    NEAR(osk_magic_resist_mult(r, 41, &g), 0.5f, 1e-5f);
-    NEAR(osk_magic_resist_mult(r, 42, &g), 1.f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 0, 41, 1, &g), 0.5f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 0, 42, 1, &g), 1.f, 1e-5f);
     r[0] = 100.f;
-    NEAR(osk_magic_resist_mult(r, 41, &g), 0.15f, 1e-5f); /* capped at 85 */
+    NEAR(osk_magic_resist_mult(r, 0, 41, 1, &g), 0.15f, 1e-5f); /* capped at 85 */
     r[3] = 20.f;
-    NEAR(osk_magic_resist_mult(r, 41, &g), 0.15f * 0.8f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 0, 41, 1, &g), 0.15f * 0.8f, 1e-5f);
     CHECK(osk_magic_resist_index(43) == OSK_MAGIC_RES_FROST && osk_magic_resist_index(24) == -1);
     CHECK(osk_magic_gmst_set(&g, "fMagicPCSkillCostScale", 0.5f) == 1 && g.skill_cost_scale == 0.5f);
     CHECK(osk_magic_gmst_set(&g, "fNope", 1.f) == 0);

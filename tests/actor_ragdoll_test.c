@@ -323,5 +323,50 @@ int main(void) {
                (unsigned)sizeof(OskRagdoll));
         CHECK(live == 0);
     }
+    { /* a placed body as it was left: the root where the reference is, every bone turned in its parent, what is no body goes along */
+        static struct {
+            OskRagdollPosesHeader h;
+            OskRagdollPoseSkel sk[2];
+            u32 bone[7];
+            OskRagdollPose p[3];
+            s16 rot[8][3];
+        } P;
+        memset(&P, 0, sizeof P);
+        P.h = (OskRagdollPosesHeader){OSK_RAGDOLL_POSES_MAGIC, OSK_RAGDOLL_POSES_VERSION, 2, 7, 3, 8, {0, 0}};
+        P.sk[0] = (OskRagdollPoseSkel){111, 0, 0, 4}, P.sk[1] = (OskRagdollPoseSkel){222, 1, 4, 3};
+        const int bn[7] = {B_PELVIS, B_CHEST, B_LUARM, -1, B_PELVIS, B_CHEST, B_HEAD};
+        for (int i = 0; i < 7; i++) P.bone[i] = bn[i] < 0 ? osk_anim_name_hash("Tail") : g_hash[bn[i]]; /* (this skeleton has no tail) */
+        P.p[0] = (OskRagdollPose){0x10, 0, 0, 4}, P.p[1] = (OskRagdollPose){0x20, OSK_RAGDOLL_POSE_OWN, 4, 4}, P.p[2] = (OskRagdollPose){0x30, OSK_RAGDOLL_POSE_OWN, 4, 2};
+        const s16 half = 23170; /* 90 degrees */
+        P.rot[0][0] = half;     /* the pelvis about x: its z is the actor's -y */
+        P.rot[2][1] = half;     /* the upper arm about y: its -z is the chest's -x */
+        P.rot[4][0] = half;
+        CHECK(osk_ragdoll_poses_ok(&P, sizeof P));
+        CHECK(!osk_ragdoll_poses_ok(&P, sizeof P - 8));
+        static f32 bind[8 * 16];
+        for (int i = 0; i < NB; i++) {
+            const int pa = k_parent[i];
+            bind[3 * 16 + i] = bind[7 * 16 + i] = 1.f;
+            for (int k = 0; k < 3; k++) bind[(4 + k) * 16 + i] = k_pos[i][k] - (pa >= 0 ? k_pos[pa][k] : 0.f);
+        }
+        g_skel.bind = bind;
+        const f32 at[3] = {1, 2, 13};
+        static OskAnimMat34 m[NB];
+#define AT(b, x, y, z) do { CHECK_NEAR(((f32 *)m[b])[3], x, 0.1f); CHECK_NEAR(((f32 *)m[b])[7], y, 0.1f); CHECK_NEAR(((f32 *)m[b])[11], z, 0.1f); } while (0)
+        memcpy(m, g_model, sizeof m);
+        ((f32 *)m[B_LFARM])[3] += 5.f; /* (it is no body here: as it hangs on the arm now) */
+        CHECK(osk_ragdoll_lay(&P, 0x10, 999, &g_skel, at, m));
+        AT(B_PELVIS, 1, 2, 13);
+        AT(B_CHEST, 1, 2 - 35, 13);
+        AT(B_LUARM, 1 - 17, 2 - 42, 13);
+        AT(B_LFARM, 1 - 17 - 24, 2 - 42 + 5, 13); /* 24 down and 5 aside in the arm */
+        AT(B_LCALF, 1 - 8, 2 + 32, 13);
+        CHECK(!osk_ragdoll_lay(&P, 0x11, 222, &g_skel, at, m)); /* nobody */
+        CHECK(osk_ragdoll_lay(&P, 0x20, 222, &g_skel, at, m));  /* an animal's own, a row to spare */
+        CHECK(!osk_ragdoll_lay(&P, 0x20, 111, &g_skel, at, m)); /* not on another's bones */
+        CHECK(!osk_ragdoll_lay(&P, 0x30, 222, &g_skel, at, m)); /* too few */
+        P.p[1].rot_count = 5;
+        CHECK(!osk_ragdoll_poses_ok(&P, sizeof P));
+    }
     TEST_REPORT();
 }

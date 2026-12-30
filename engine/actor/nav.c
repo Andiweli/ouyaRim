@@ -285,7 +285,23 @@ static int locate_within(const f32 p[3], f32 max_r, f32 max_dz, u32 *id, f32 *zo
     f32 max_r2 = max_r * max_r;
     f32 near_score = 1e30f;
     u32 near_id = 0xFFFFFFFFu;
+    /* What he stands on is in the square of the grid he is in: nearly always there is something, and nothing near is needed. */
     for (u32 si = 0; si < N.cfg.max_cells; si++) {
+        const Slot *s = &N.slots[si];
+        if (s->state != SLOT_READY || !s->h->grid_w) continue;
+        const OskNavHeader *h = s->h;
+        const s32 gx = (s32)floorf((p[0] - h->bmin[0]) / h->grid_cell), gy = (s32)floorf((p[1] - h->bmin[1]) / h->grid_cell);
+        if (gx < 0 || gy < 0 || gx >= h->grid_w || gy >= h->grid_h) continue;
+        const u32 b = (u32)gy * h->grid_w + (u32)gx;
+        for (u32 k = s->grid[b]; k < s->grid[b + 1]; k++) {
+            const u32 t = s->grid_tris[k];
+            f32 z;
+            if (!tri_contains(s, t, p, &z)) continue;
+            const f32 dz = fabsf(z - p[2]);
+            if (dz < best_dz) best_dz = dz, best = (si << SLOT_SHIFT) | t, best_z = z;
+        }
+    }
+    for (u32 si = 0; si < N.cfg.max_cells && best == 0xFFFFFFFFu; si++) {
         const Slot *s = &N.slots[si];
         if (s->state != SLOT_READY || !s->h->grid_w) continue;
         const OskNavHeader *h = s->h;
@@ -302,19 +318,13 @@ static int locate_within(const f32 p[3], f32 max_r, f32 max_dz, u32 *id, f32 *zo
                 for (u32 k = s->grid[b]; k < s->grid[b + 1]; k++) {
                     u32 t = s->grid_tris[k];
                     f32 z;
-                    if (centre && tri_contains(s, t, p, &z)) {
-                        f32 dz = fabsf(z - p[2]);
-                        if (dz < best_dz) { best_dz = dz; best = (si << SLOT_SHIFT) | t; best_z = z; }
-                    } else if (best == 0xFFFFFFFFu) {
-                        f32 c[3];
-                        tri_centroid(s, t, c);
-                        f32 dx = c[0] - p[0], dy = c[1] - p[1], dz = c[2] - p[2];
-                        f32 d2 = dx * dx + dy * dy;
-                        if (fabsf(dz) < max_dz && d2 < max_r2) {
-                            f32 sc = max_r > 128.f ? d2 + 16.f * dz * dz : d2;
-                            if (sc < near_score) { near_score = sc; near_id = (si << SLOT_SHIFT) | t; }
-                        }
-                    }
+                    f32 c[3];
+                    tri_centroid(s, t, c);
+                    f32 dx = c[0] - p[0], dy = c[1] - p[1], dz = c[2] - p[2];
+                    f32 d2 = dx * dx + dy * dy;
+                    if (!(fabsf(dz) < max_dz && d2 < max_r2) || (centre && tri_contains(s, t, p, &z))) continue; /* (over or under him, too far) */
+                    f32 sc = max_r > 128.f ? d2 + 16.f * dz * dz : d2;
+                    if (sc < near_score) { near_score = sc; near_id = (si << SLOT_SHIFT) | t; }
                 }
             }
     }
@@ -544,10 +554,18 @@ static int bar_crossed(const f32 p[3], const f32 q[3]) {
         if (N.search_bars >> i & 1u && fabsf(0.5f * (p[2] + q[2]) - N.bar[i].z) < 130.f && line_crossed(N.bar[i].a, N.bar[i].b, p, q)) return 1;
     return 0;
 }
+/* Asked for every way he looks for, and the answer goes through owners, factions and what he carries: kept for a while (a door that is
+ * unlocked is no bar any more, and with the bars the answers go). */
+#define BARS_KEEP 300u /* updates */
+static struct { u32 who, at; u64 m; } s_bars_of[64];
 static u64 bars_for(u32 who) {
+    if (!who || !N.passes || !N.bar_n) return 0;
+    const u32 k = (who ^ who >> 6) & 63u;
+    if (s_bars_of[k].who == who && N.updates - s_bars_of[k].at < BARS_KEEP) return s_bars_of[k].m;
     u64 m = 0;
-    for (u32 i = 0; who && N.passes && i < N.bar_n; i++)
+    for (u32 i = 0; i < N.bar_n; i++)
         if (!N.passes(N.passes_user, who, N.bar[i].door)) m |= 1ull << i;
+    s_bars_of[k].who = who, s_bars_of[k].at = N.updates, s_bars_of[k].m = m;
     return m;
 }
 static f32 dist3(const f32 *a, const f32 *b) {
@@ -1076,6 +1094,9 @@ static void stream_cells(const f32 focus[3]) {
         s32 gx = (s16)(s->cell >> 16), gy = (s16)(s->cell & 0xFFFF);
         if (s->world != N.world || abs(gx - cx) > R + 1 || abs(gy - cy) > R + 1) slot_free(s);
     }
+    /* all of them here, or not in the game: looked for again when he is in another cell, else now and then */
+    static struct { u32 world, at; s32 cx, cy; } done;
+    if (done.world == N.world && done.cx == cx && done.cy == cy && N.updates - done.at < 16u) return;
     u32 issued = 0;
     for (s32 r = 0; r <= R && issued < N.cfg.loads_per_update; r++) /* nearest rings first */
         for (s32 y = cy - r; y <= cy + r && issued < N.cfg.loads_per_update; y++)
@@ -1085,6 +1106,7 @@ static void stream_cells(const f32 focus[3]) {
                 if (slot_find(key) || !osk_assets_find(key, NULL)) continue;
                 if (slot_load(N.world, osk_rec_grid_key(x, y), 0)) issued++;
             }
+    done.world = issued ? 0u : N.world, done.at = N.updates, done.cx = cx, done.cy = cy;
 }
 
 static void ticket_finish(Ticket *t, const u32 *cor, u32 len) {
@@ -1258,6 +1280,7 @@ void osk_nav_set_bars(const OskNavBar *b, u32 n, OskNavPassFn passes, void *user
     if (n == N.bar_n && (!n || !memcmp(N.bar, b, n * sizeof *b))) return;
     if (n) memcpy(N.bar, b, n * sizeof *b);
     N.bar_n = n;
+    memset(s_bars_of, 0, sizeof s_bars_of);
     if (N.search_active && N.search_bars) { /* (its bits are of the old ones: once more) */
         N.search_active = 0;
         if (N.tickets[N.search_ticket].state == TK_RUNNING) N.tickets[N.search_ticket].state = TK_QUEUED;

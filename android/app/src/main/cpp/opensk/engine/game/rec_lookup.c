@@ -64,11 +64,36 @@ static int rec_read(const OskRecLookup *t, u32 off, void *out, u32 n) {
     return osk_pak_read_sync((const OskPak *)t->pak, (const OskPakEntry *)t->entry, off, out, n) == (s64)n;
 }
 
+/* The tables that are open: another lookup of the same one reads nothing, not even its header (3 ms of the memory card each time
+ * something in play asked for the first time, or opened one for a single row). `t` holds what they share, `users` of them. */
+#define REC_OPEN_SLOTS 128
+static struct { OskRecLookup t; u32 users; } s_open[REC_OPEN_SLOTS];
+
+static int table_read(OskRecLookup *t, OskPak *pak, const OskPakEntry *e);
+static void table_free(OskRecLookup *t) {
+    if (!t->keys_shared) free(t->keys);
+    if (t->res) res_release(t->res);
+}
 int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
     memset(t, 0, sizeof *t);
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), &pak);
     if (!e || e->size < sizeof t->hdr) return 0;
+    int at = -1;
+    for (int i = 0; i < REC_OPEN_SLOTS; i++) {
+        if (s_open[i].users && s_open[i].t.entry == e && s_open[i].t.pak == pak) {
+            s_open[i].users++;
+            *t = s_open[i].t;
+            return 1;
+        }
+        if (!s_open[i].users && at < 0) at = i;
+    }
+    if (!table_read(t, pak, e)) return 0;
+    if (at >= 0 && (t->res || e->size > OSK_REC_RESIDENT_FULL_KB * 1024u)) /* (one that found no memory is tried again) */
+        t->slot = (u32)at + 1u, s_open[at].t = *t, s_open[at].users = 1;
+    return 1;
+}
+static int table_read(OskRecLookup *t, OskPak *pak, const OskPakEntry *e) {
     if (osk_pak_read_sync(pak, e, 0, &t->hdr, sizeof t->hdr) != (s64)sizeof t->hdr || !osk_rec_table_sound(&t->hdr, e->size))
         return 0;
     t->pak = pak;
@@ -116,8 +141,8 @@ int osk_rec_lookup_need(OskRecLookup *t, u32 fourcc) {
 }
 
 void osk_rec_lookup_close(OskRecLookup *t) {
-    if (!t->keys_shared) free(t->keys);
-    if (t->res) res_release(t->res);
+    if (!t->slot) table_free(t);
+    else if (!--s_open[t->slot - 1u].users) table_free(&s_open[t->slot - 1u].t);
     memset(t, 0, sizeof *t);
 }
 

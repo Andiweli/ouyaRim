@@ -690,6 +690,38 @@ static void eval_interior(const OskEnv *env, OskEnvState *s)
     s->image = r.image;
 }
 
+/* Made from Skyrim.esm (CELL XWEM) and the textures named: what indoor water mirrors, as one colour (the mean of the four sides). */
+static const struct { u32 cell; u8 rgb[3]; } k_room_mirror[] = {
+    {0x0151f5u, {35, 39, 30}}, {0x01521bu, {29, 28, 29}}, {0x015226u, {35, 39, 30}}, {0x01522cu, {47, 57, 43}},
+    {0x01523du, {130, 117, 82}}, {0x015254u, {35, 39, 30}}, {0x015258u, {35, 39, 30}}, {0x015273u, {35, 39, 30}},
+    {0x01527fu, {35, 39, 30}}, {0x015281u, {86, 128, 138}}, {0x015282u, {35, 39, 30}}, {0x015290u, {32, 43, 41}},
+    {0x01529du, {37, 38, 37}}, {0x0152a0u, {35, 39, 30}}, {0x0152a2u, {35, 39, 30}}, {0x0152a5u, {32, 43, 41}},
+    {0x0152a8u, {32, 43, 41}}, {0x0152b7u, {35, 39, 30}}, {0x0152c3u, {86, 128, 138}}, {0x0161e7u, {32, 43, 41}},
+    {0x0165a7u, {130, 117, 82}}, {0x016bcfu, {130, 117, 82}}, {0x016bd0u, {130, 117, 82}}, {0x01d09au, {47, 57, 43}},
+    {0x021594u, {47, 57, 43}}, {0x022f53u, {47, 57, 43}}, {0x033779u, {121, 148, 165}}, {0x034864u, {130, 117, 82}},
+    {0x0371ddu, {46, 53, 42}}, {0x037cc6u, {35, 39, 30}}, {0x03cbcbu, {35, 39, 30}}, {0x03dd34u, {17, 20, 20}},
+    {0x03e908u, {86, 128, 138}}, {0x03fc8fu, {46, 53, 42}}, {0x0466cbu, {47, 57, 43}}, {0x0471dcu, {86, 128, 138}},
+    {0x047817u, {130, 117, 82}}, {0x04b8fbu, {35, 39, 30}}, {0x054b70u, {47, 57, 43}}, {0x054d0eu, {86, 128, 138}},
+    {0x059398u, {59, 64, 63}}, {0x068b99u, {130, 117, 82}}, {0x06ccbbu, {89, 108, 124}}, {0x075270u, {47, 57, 43}},
+    {0x075669u, {46, 53, 42}}, {0x0778f1u, {35, 39, 30}}, {0x089d51u, {41, 42, 33}}, {0x0a1a61u, {17, 20, 20}},
+    {0x0ad5a1u, {47, 57, 43}}, {0x0ae783u, {86, 128, 138}}, {0x0b6be6u, {41, 42, 33}}, {0x0ba599u, {35, 39, 30}},
+    {0x0be46au, {35, 39, 30}}, {0x0d9dc7u, {89, 108, 124}}, {0x0ddf7cu, {47, 57, 43}}, {0x0ef324u, {41, 42, 33}},
+};
+
+/* What the water of a room mirrors in place of the sky: without it the pools of the ice caves were black. */
+static void room_mirror(u32 cell, f32 out[3])
+{
+    for (u32 lo = 0, hi = (u32)(sizeof k_room_mirror / sizeof k_room_mirror[0]); lo < hi;) {
+        const u32 mid = lo + (hi - lo) / 2;
+        if (k_room_mirror[mid].cell == cell) {
+            for (int c = 0; c < 3; c++) out[c] = (f32)k_room_mirror[mid].rgb[c] / 255.0f;
+            return;
+        }
+        if (k_room_mirror[mid].cell < cell) lo = mid + 1;
+        else hi = mid;
+    }
+}
+
 void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
 {
     memset(s, 0, sizeof *s);
@@ -704,6 +736,7 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
         if (in->flags & OSK_ENV_INTERIORF_SHOW_SKY) eval_exterior(env, s); /* sky behind the interior */
         const f32 rain = s->rain, snow = s->snow;
         eval_interior(env, s);
+        room_mirror(in->form_id, s->room_mirror);
         if (!(in->flags & OSK_ENV_INTERIORF_SHOW_SKY)) {
             s->sky_visible = 0;
             s->transition = 1.0f;
@@ -711,14 +744,14 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
              * MEASURED in Skyrim LE (C6, Skuldafn temple mist, Skyrim 81,74,63): with 1 the mist was 129,120,105,
              * with the directional colour (BleakFallsBarrowMedium 68,79,81) 80,74,62, with its ambient (66,58,40)
              * 79,68,50, too yellow. */
-            for (int c = 0; c < 3; c++) {
-                s->colors[OSK_WC_WATER_MULT][c] = 1.0f;
-                s->colors[OSK_WC_EFFECT_LIGHTING][c] = s->sunlight[c];
-            }
+            for (int c = 0; c < 3; c++) s->colors[OSK_WC_WATER_MULT][c] = 1.0f;
         } else {
             s->rain = rain;
             s->snow = snow;
         }
+        /* the same where the sky shows (230 of the 590 interiors): the weather lights them only with "use sky lighting" */
+        if (!(in->flags & OSK_ENV_INTERIORF_SKY_LIGHTING))
+            for (int c = 0; c < 3; c++) s->colors[OSK_WC_EFFECT_LIGHTING][c] = s->sunlight[c];
     }
     if (env->water.active) {
         const OskEnvWater *w = &env->water;
@@ -788,6 +821,7 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
         v->fog_near_color[i] = s->fog_near_color[i];
         v->water_mult[i] = s->colors[OSK_WC_WATER_MULT][i];
         v->effect_light[i] = s->colors[OSK_WC_EFFECT_LIGHTING][i];
+        v->room_mirror[i] = s->room_mirror[i];
         v->sky_color[0][i] = s->colors[OSK_WC_SKY_UPPER][i];
         v->sky_color[1][i] = s->colors[OSK_WC_HORIZON][i];
         v->sky_color[2][i] = s->colors[OSK_WC_SKY_LOWER][i];

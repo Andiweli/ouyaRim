@@ -28,7 +28,14 @@ if(NOT _cgc_exe)
 endif()
 set(_wine "$ENV{WINE64}")
 if(NOT _wine)
-  set(_wine "$ENV{HOME}/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64")
+  if(CMAKE_HOST_APPLE)
+    set(_wine "$ENV{HOME}/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64")
+  else()
+    find_program(OSK_WINE64 NAMES wine64 wine)  # recent Wine ships one binary that runs both
+    if(OSK_WINE64)
+      set(_wine "${OSK_WINE64}")
+    endif()
+  endif()
 endif()
 if(NOT EXISTS "${_cgc_exe}")
   message(FATAL_ERROR
@@ -38,7 +45,9 @@ if(NOT EXISTS "${_cgc_exe}")
     "or configure with -DOSK_BUILD_SHADERS=OFF to build without shaders.")
 endif()
 if(NOT EXISTS "${_wine}")
-  message(FATAL_ERROR "Wine not found at '${_wine}' (needed to run psp2cgc.exe). Set WINE64=/path/to/wine64.")
+  message(FATAL_ERROR
+    "Wine not found at '${_wine}' (needed to run psp2cgc.exe).\n"
+    "Install wine, or set WINE64=/path/to/wine64.")
 endif()
 
 file(GLOB _vs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*_v.cg)

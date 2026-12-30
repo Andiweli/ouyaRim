@@ -27,7 +27,7 @@ static const char kTab[T_COUNT][5] = {"WEAP", "ARMO", "AMMO", "MISC", "KEYM", "B
 
 typedef struct CacheEnt {
     u32 form;    /* 0 = empty */
-    u8 known, used, pad[2];
+    u8 known, used, tagged, pad;
     OskItemInfo info;
 } CacheEnt;
 
@@ -310,6 +310,12 @@ static int load_info(u32 form, OskItemInfo *o) {
 }
 
 void inv_items_forget(void) { memset(D.cache, 0, sizeof D.cache); }
+/* "Letter from <Alias=Enemy>": whoever knows the quests fills the name in */
+static void (*s_name_fn)(u32 form, char *name, u32 cap);
+void osk_items_set_name_fn(void (*fn)(u32 form, char *name, u32 cap)) { s_name_fn = fn; }
+static void named(OskItemInfo *out, int tagged) {
+    if (tagged && s_name_fn) s_name_fn(out->form, out->name, sizeof out->name);
+}
 int osk_items_get(u32 form, OskItemInfo *out) {
     const OskMadeItem *made = osk_item_made(form);
     if (made) {
@@ -325,6 +331,7 @@ int osk_items_get(u32 form, OskItemInfo *out) {
             c->used = 1;
             D.st.cache_hits++;
             *out = c->info;
+            named(out, c->tagged);
             return c->known;
         }
     }
@@ -352,6 +359,8 @@ int osk_items_get(u32 form, OskItemInfo *out) {
     victim->known = (u8)known;
     victim->used = 1;
     victim->info = *out;
+    victim->tagged = strchr(out->name, '<') != NULL;
+    named(out, victim->tagged);
     return known;
 }
 

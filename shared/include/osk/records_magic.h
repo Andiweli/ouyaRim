@@ -25,6 +25,7 @@ enum {
     OSK_MGEF_F_RECOVER = 0x2,          /* the change is undone when the effect ends (fortify / light) */
     OSK_MGEF_F_DETRIMENTAL = 0x4,      /* value modifiers subtract */
     OSK_MGEF_F_NO_HIT_EVENT = 0x10,
+    OSK_MGEF_F_ONE_OF_KIND = 0x100,    /* other spells' effects with a keyword of it end when it comes (one cloak, one shrine's blessing) */
     OSK_MGEF_F_NO_DURATION = 0x200,
     OSK_MGEF_F_NO_MAGNITUDE = 0x400,
     OSK_MGEF_F_NO_AREA = 0x800,

@@ -72,6 +72,7 @@ typedef struct OskQuality {
     f32 mesh_lod_px;          /* per-mesh LOD projected-error threshold (2.0) */
     f32 lodblk_px;            /* how far off a distant land block may be on the screen (gfx_meshlod.h); 0 = OSK_LODBLK_PX */
     u32 shadows_far;          /* 1 = the wide shadow map (OSK_SHADOW_RADIUS_HIGH) wherever the player is */
+    u32 shadows_live;         /* 1 = the shadows of what moves are drawn anew in every frame (osk_gfx_set_shadows) */
     f32 nm_lod_px;            /* normal-mapped statics below this projected radius use the per-vertex lit twin (0 = off) */
     u32 at_solid;             /* T-ALPHA never-discarding alpha test drawn opaque: 0 off, 1 same image, 2 material program (2) */
     u32 at_order;             /* T-ALPHA alpha-test pass in front-to-back bands (1) */

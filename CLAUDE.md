@@ -8,6 +8,7 @@ log with the newest entries at the end, so search it instead of reading it throu
 - `cmake --preset host && cmake --build --preset host`, then `ctest --test-dir build/host -L fast -j6 --timeout 900`.
   A few long-session tests time out when the machine is loaded, so rerun a failure alone before believing it.
 - `scripts/ci.sh` is the full check: the no-OpenGL guard, host build and tests, and the Vita build.
+- Before a release, the tour of 26 places on the real Vita against 1.2.0's numbers: `scripts/tour.py` (its help says how).
 - To see a change in the running game, follow `.claude/skills/verify/SKILL.md`.
 
 ## What counts as proof

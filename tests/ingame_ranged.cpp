@@ -114,11 +114,11 @@ static void paces(IgV3 at, f32 hd) {
     ig_idle(30);
     v = pace(at, hd, 0);
     goes("with the hands free", v, 370.f * burden(false));
-    const u32 SAP = 0x000AED90u, SPIKE = 0x0002B96Cu; // Sleeping Tree Sap: SpeedMult -25 for 45 s; Ice Spike: -50 for 3 s
+    const u32 SAP = 0x000AED90u, SPIKE = 0x0002B96Cu; // Sleeping Tree Sap: SpeedMult -25 for 45 s, less his resistance to frost and magic; Ice Spike: -50 for 3 s
     osk_inv_add(osk_inv_player(), SAP, 1, 0);
     IG_CHECK(osk_inv_use(SAP) == OSK_OK, "Sleeping Tree Sap is drunk");
     ig_idle(30);
-    goes("after Sleeping Tree Sap", pace(at, hd, 0), 370.f * 0.75f * burden(false));
+    goes("after Sleeping Tree Sap", pace(at, hd, 0), 370.f * (1.f - 0.25f * app_magic_player_resists(43)) * burden(false));
 
     ig_stand(at, hd);
     app_magic_learn(SPIKE);
@@ -137,8 +137,10 @@ static void paces(IgV3 at, f32 hd) {
     }
     const f32 by = app_magic_av_bonus(b, 30);
     for (int k = 0; k < 6; k++) now = std::fmax(now, comes_on(b)); // (it staggers first)
-    IG_CHECK(by == -50.f, "an Ice Spike takes 50 off the bandit's SpeedMult (%.0f)", (double)by);
-    IG_CHECK(was > 200.f && std::fabs(now - 0.5f * was) < 0.08f * was, "it comes on half as fast: %.0f -> %.0f units a second", (double)was, (double)now);
+    // (a Nord's is 25: what resists the frost and the spell resists the slowing, TESV.exe 0x6e93d0)
+    const f32 slow = 50.f * (1.f - app_magic_npc_resists(b, 43) / 100.f) * (1.f - app_magic_npc_resists(b, 44) / 100.f);
+    IG_CHECK(slow > 0.f && std::fabs(by + slow) < 0.5f, "an Ice Spike takes %.0f off the bandit's SpeedMult (%.0f)", (double)slow, (double)by);
+    IG_CHECK(was > 200.f && std::fabs(now - (1.f - slow / 100.f) * was) < 0.08f * was, "it comes on that much slower: %.0f -> %.0f units a second", (double)was, (double)now);
     out_of_the_way(b);
 }
 

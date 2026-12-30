@@ -77,6 +77,16 @@ void osk_hud_list_cost(const OskHudList *l, u32 *draws, u32 *quads, f32 *fill_px
     if (fill_px) *fill_px = px;
 }
 
+void osk_hud_marker_far(OskHudMarker *m, f32 d2) {
+    const int quest = m->kind == OSK_HUD_MARK_QUEST || m->kind == OSK_HUD_MARK_DOOR;
+    const f32 whole = 10000.f * 10000.f; /* iMapMarkerFadeStartDistance */
+    const f32 near = 1.f - (d2 < whole ? d2 / whole : 1.f);
+    const f32 a0 = quest ? 90.f : 40.f;                      /* f{MapQuestMarker,MapMarker}MinFadeAlpha */
+    const f32 s0 = quest ? 100.f : 90.f, s1 = quest ? 150.f : 130.f; /* ...Min/MaxPercentSize */
+    m->alpha = (u8)((a0 + (100.f - a0) * near) * 2.55f + 0.5f);
+    m->size = (u8)(s0 + (s1 - s0) * near + 0.5f);
+}
+
 int osk_hud_compass_x(f32 view_yaw, f32 bearing) {
     f32 d = wrap_pi(bearing - view_yaw);
     if (fabsf(d) > COMPASS_FOV * 0.5f) return -1;
@@ -148,6 +158,7 @@ void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *o) {
         if (x < 0) continue;
         switch (in->markers[m].kind) {
         case OSK_HUD_MARK_ENEMY: rect(o, x - 3, COMPASS_Y + COMPASS_H - 9, 7, 7, 0xFF2020E0u); break;
+        case OSK_HUD_MARK_LOCATION: break; /* its picture says which: only with the art */
         case OSK_HUD_MARK_DOOR: rect(o, x - 2, COMPASS_Y + 2, 5, 5, 0xFFC0C0C0u); break;
         default: /* quest: gold chevron (two rects) */
             rect(o, x - 5, COMPASS_Y - 6, 11, 4, 0xFF40C0FFu);

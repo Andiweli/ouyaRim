@@ -1,5 +1,7 @@
 /* inc_effect2_frag.cg - T-EFFECT2 effect fragment (inc_effect2_vert.cg). Not a program. Alpha blended and additive alike.
  *   OSK_FIT     rgb = texture green * mul + add (palette colour fitted and graded per vertex)
+ *   OSK_LAMPS   1, 2: OSK_FIT lit per pixel by that many lamps, all but the share of each worked out by effect2_v.cg. The same picture as
+ *               with OSK_LIGHT_PX alone, which works out four: mist over a camp, 1.5 ms.
  *   OSK_PALETTE alpha = palette(texture alpha, vertex alpha).a (dependent read), else texture alpha * vertex alpha */
 #include "inc_common.cg"
 
@@ -7,7 +9,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1,
 #ifndef OSK_ADDITIVE
            half3 vAdd : TEXCOORD2,
 #endif
-#ifdef OSK_LIGHT_PX
+#ifdef OSK_LAMPS
+           half3 vMul1 : TEXCOORD3, half3 vAdd1 : TEXCOORD4, half3 vWay1 : TEXCOORD5,
+#if OSK_LAMPS > 1
+           half3 vMul2 : TEXCOORD6, half3 vAdd2 : TEXCOORD7, half3 vWay2 : TEXCOORD8,
+#endif
+#elif defined(OSK_LIGHT_PX)
            half4 vX : TEXCOORD3, half4 vY : TEXCOORD4, half4 vZ : TEXCOORD5,
 #ifdef OSK_FIT
            half3 vFogAdd : TEXCOORD6,
@@ -27,7 +34,16 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1,
     if (b.r + b.g + b.b <= (half)0.002) discard;
 #endif
     half4 c;
-#ifdef OSK_LIGHT_PX /* (inc_effect2_vert.cg) */
+#ifdef OSK_LAMPS
+    const half n1 = saturate((half)1.0 - dot(vWay1, vWay1));
+    half3 mul = vMul.rgb + vMul1 * n1, add = vAdd + vAdd1 * n1;
+#if OSK_LAMPS > 1
+    const half n2 = saturate((half)1.0 - dot(vWay2, vWay2));
+    mul += vMul2 * n2;
+    add += vAdd2 * n2;
+#endif
+    c.rgb = b.g * mul + add;
+#elif defined(OSK_LIGHT_PX) /* (inc_effect2_vert.cg) */
     const half3 lit = osk_effect_light_px(vX, vY, vZ);
 #ifdef OSK_FIT
     c.rgb = osk_grade((b.g * vMul.rgb + vAdd) * lit + vFogAdd);

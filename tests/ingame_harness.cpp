@@ -143,17 +143,12 @@ static bool actor_menu(int menu, u32 ref, u32 npc, const char *name) {
         return true;
     }
     if (menu != OSK_QMENU_BARTER) return false;
-    const OskRecLookup *t = ui_tab("VEND");
-    for (u32 i = 0; t && i < t->hdr.count; i++) {
-        OskRecVend v;
-        if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
-        OskMerchantInfo mi;
-        if (osk_merchant_info(t->keys[i], &mi)) (void)osk_merchant_open(&mi, osk_app_game_days());
-        OskUiBarter b{};
-        b.chest = v.chest, b.base = v.base, b.list = v.list, b.not_list = v.not_list, b.only_stolen = v.only_stolen, b.name = name, b.merchant_ref = ref;
-        return osk_ui_open_barter(&b) != 0;
-    }
-    return false;
+    OskMerchantInfo mi;
+    if (!osk_app_merchant(ref, &mi)) return false;
+    (void)osk_merchant_open(&mi, osk_app_game_days());
+    OskUiBarter b{};
+    b.chest = mi.chest, b.base = mi.base, b.list = mi.list, b.not_list = mi.not_list, b.only_stolen = mi.buys_stolen, b.name = name, b.merchant_ref = ref, b.own = mi.own;
+    return osk_ui_open_barter(&b) != 0;
 }
 static void open_rest(int sleep) {
     const char *no = osk_app_no_rest(sleep);
@@ -331,7 +326,7 @@ bool ig_boot(const std::string &data, u32 world, IgV3 at, f32 heading, f32 hour)
     osk_hud_on_message(on_said);
     osk_ui_swf_init(root.c_str(), &host);
     osk_ui_map_load(root.c_str());
-    static const OskUiItemListener il = {item_acquired, nullptr};
+    static const OskUiItemListener il = {item_acquired, nullptr, [](void *, u32 form, s32 n, u32 to) { osk_app_item_stored(form, n, to); }};
     osk_ui_set_item_listener(&il);
     osk_console_init();
     osk_app_install_console_callbacks();
@@ -390,14 +385,7 @@ bool ig_ref(u32 ref, IgV3 *pos, const OskWorldCell **cell, u32 *index) {
 u32 ig_offered() {
     if (F->door_target) return F->door_target;
     if (osk_app_item_info()->target_ref) return osk_app_item_info()->target_ref;
-    if (osk_app_item_info()->prompt[0] != '~') return 0;
-    OskQuestUseRay r{}; // a lever, a pillar: the app tells its name only; asked again as it asks
-    OskWorldPickHit h;
-    OskQuestUse u;
-    for (int i = 0; i < 3; i++) r.eye[i] = F->view.cam_pos[i], r.fwd[i] = -F->view.view[8 + i];
-    r.reach = 170.f;
-    if (osk_world_pick_ref(r.eye, r.fwd, r.reach + 64.f, OSK_PICK_ANY, &h)) r.hit_ref = h.ref_id, r.hit_dist = h.dist;
-    return osk_quest_use_pick(ig_qs(), &r, &u);
+    return osk_app_item_info()->use_ref;
 }
 std::string ig_prompt() { return osk_app_item_info()->prompt; }
 static f32 wrap(f32 a) { while (a > (f32)M_PI) a -= 2.f * (f32)M_PI; while (a < -(f32)M_PI) a += 2.f * (f32)M_PI; return a; }
@@ -657,7 +645,7 @@ void ig_arm(IgArm with, u32 form) {
     OskInventory *inv = osk_inv_player();
     if (osk_dialogue_active() || osk_ui_active()) ig_menus_close(); // (somebody has come up to talk: no hands then)
     ig_lower();
-    const u32 w = with == IG_BOW ? BOW : with == IG_SWORD ? SWORD : 0;
+    const u32 w = with == IG_BOW ? BOW : with == IG_SWORD ? form ? form : SWORD : 0;
     if (w) {
         if (!osk_inv_count(inv, w)) osk_inv_add(inv, w, 1, 0);
         if (w == BOW && osk_inv_count(inv, ARROW) < 60) osk_inv_add(inv, ARROW, 100, 0);

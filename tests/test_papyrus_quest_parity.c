@@ -1634,7 +1634,7 @@ static void make_town(void) {
     s_alch.flags = 0x20000, s_alch.effects = s_spel[1].effects, s_alch.item.value = 12;
     memset(&s_sfx, 0, sizeof s_sfx), memset(&s_fkw, 0, sizeof s_fkw);
     s_sfx.h.count = 3, s_sfx.h.fx_count = 3;
-    const OskQuestSpellRow rows[3] = {{SPELL, 0, 1, 0, 0, 0, 0}, {SPELL_B, 1, 1, 0, 3, OSK_QSPELL_HITS, 0}, {PLAGUE, 2, 1, OSK_SPEL_DISEASE, 0, 0, 0}};
+    const OskQuestSpellRow rows[3] = {{SPELL, 0, 1, 0, 0, 0, 0, 0}, {SPELL_B, 1, 1, 0, 3, OSK_QSPELL_HITS, 0, 0}, {PLAGUE, 2, 1, OSK_SPEL_DISEASE, 0, 0, 0, 0}};
     memcpy(s_sfx.r, rows, sizeof rows), s_sfx.fx[0] = EFFECT, s_sfx.fx[1] = MGEF_H, s_sfx.fx[2] = EFFECT;
     s_fkw.h.count = 2, s_fkw.h.kw_count = 2, s_fkw.r[0] = SPELL_B, s_fkw.r[1] = 0, s_fkw.r[2] = 1, s_fkw.r[3] = MGEF_H, s_fkw.r[4] = 1, s_fkw.r[5] = 1, s_fkw.kw[0] = s_fkw.kw[1] = KW_FIRE;
     s_t.sfx = &s_sfx, s_t.fkw = &s_fkw;
@@ -2046,13 +2046,14 @@ static void town_things(void) {
     N("objectreference", "ignorefriendlyhits", ANNA, B(0));
     EXPECT(!N0b("objectreference", "isignoringfriendlyhits", ANNA));
     EXPECT(N0f("objectreference", "getitemhealthpercent", SWORD_R) == 1.2f && is(723, 0, 0, SWORD_R, 1.2f) && is(723, 0, 0, CRATE, 1.f));
-    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 0);
+    /* how many of its stages it has passed (TESV.exe 0x448260), -1 untouched; the first of these is at 100 % */
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == -1);
     N("objectreference", "damageobject", CRATE, F(60.f));
-    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 1 && is(470 /* GetDestructionStage */, 0, 0, CRATE, 1.f) && is(203 /* GetDestroyed */, 0, 0, CRATE, 0.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 2 && is(470 /* GetDestructionStage */, 0, 0, CRATE, 2.f) && is(203 /* GetDestroyed */, 0, 0, CRATE, 0.f));
     N("objectreference", "damageobject", CRATE, F(60.f));
-    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 2 && is(203, 0, 0, CRATE, 1.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 3 && is(203, 0, 0, CRATE, 1.f));
     CALL0("objectreference", "cleardestruction", CRATE);
-    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 0 && is(203, 0, 0, CRATE, 0.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == -1 && is(203, 0, 0, CRATE, 0.f));
     /* the map, a place to sit, a trap */
     N("objectreference", "addtomap", EXT, B(0));
     EXPECT(H.marker == 1 && H.a == EXT);
@@ -2530,8 +2531,9 @@ static void town_conditions(void) {
     EXPECT(is(63, 0, 0, ANNA, 1.f) && is(508, 0, 0, ANNA, 1.f) && is(288, 0, 0, ANNA, 0.f) && is(63, 0, 0, BORIS, 0.f));
     osk_quest_actor_hit_ex(W.qs, ANNA, WOLF, SWORD, 0, 0);
     EXPECT(is(508, 0, 0, ANNA, 0.f));
-    osk_quest_actor_hit_ex(W.qs, ANNA, GUARD, SWORD, 0, 0), osk_quest_actor_hit_ex(W.qs, ANNA, GUARD, SWORD, 0, 0); /* allies, by their factions */
+    s_tell.what = OSK_QASK_FRIEND_HITS, s_tell.ref = ANNA, s_tell.a = 0, s_tell.v = 2.f; /* the fight's own count (osk_combat_slips) */
     EXPECT(is(288, 0, 0, ANNA, 2.f) && is(288, 0, 0, GUARD, 0.f));
+    s_tell.what = 0;
     /* the group: those who fight the same one; what killed them */
     N("actor", "startcombat", WOLF, O(BORIS));
     EXPECT(is(709 /* GetCombatGroupMemberCount */, 0, 0, WOLF, 1.f) && is(709, 0, 0, HORSE_R, 0.f));

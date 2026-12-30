@@ -86,4 +86,4 @@ static void title_tick(f32 dt) {
         swf_delegate(W.p, "FadeInMenu", 0, NULL);
     }
 }
-const SwfMenu swf_menu_title = {title_open, title_request, NULL, title_tick, NULL, NULL};
+const SwfMenu swf_menu_title = {title_open, title_request, NULL, title_tick, ui_swf_save_picture_away, NULL};

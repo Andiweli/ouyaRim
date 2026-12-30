@@ -11,7 +11,6 @@
 
 #define MAX_PICKS 256u
 #define MAX_OCCLUDERS 80u
-#define MAX_TRIS 3584u
 
 enum { ST_IDLE = 0, ST_RUNNING, ST_DONE };
 
@@ -84,9 +83,9 @@ static void run_job(void) {
     if (b->count) memset(S.occluder, 0, b->count);
     osk_occ_neon_begin(b->vp, b->cam, b->near_w);
     picks = pick_top(b, S.pick);
-    for (u32 p = 0; p < picks && b->meshes < MAX_OCCLUDERS && tris < MAX_TRIS; p++) {
+    for (u32 p = 0; p < picks && b->meshes < MAX_OCCLUDERS && tris < b->most_tris; p++) {
         const OskOccAsyncObj *o = &b->obj[S.pick[p]];
-        if (tris + o->tri_count > MAX_TRIS && b->meshes >= 8u) continue;
+        if (tris + o->tri_count > b->most_tris && b->meshes >= 8u) continue;
         if (!osk_occ_neon_add_mesh(o->world, o->verts, o->vert_count, o->tris, o->tri_count)) continue;
         S.occluder[S.pick[p]] = 1; /* it is the surface that hides things: never tested against itself */
         tris += o->tri_count;
@@ -141,11 +140,12 @@ OskOccAsync *osk_occ_async_start(u32 core_mask) {
     if (!S.b) S.b = (OskOccAsync *)oskshim_alloc(sizeof *S.b);
     if (!S.b) return NULL;
     memset(S.b, 0, sizeof *S.b);
+    S.b->most_tris = OSK_OCC_ASYNC_TRIS_MOST;
     atomic_store(&S.state, ST_IDLE);
     atomic_store(&S.quit, 0);
     osk_sem_init(&S.wake, 0);
-    /* the lowest user priority: whatever the system runs on that core comes first */
-    S.thread = osk_thread_create("osk_occ", thread_main, NULL, 31, core_mask, 32u * 1024u);
+    /* below everything else of the game but the thread that makes the shapes (osk_res_set_occluders) */
+    S.thread = osk_thread_create("osk_occ", thread_main, NULL, 30, core_mask, 32u * 1024u);
     if (!S.thread) {
         osk_sem_destroy(&S.wake);
         oskshim_free(S.b);
@@ -195,7 +195,9 @@ void osk_occ_async_reset(OskOccAsync *b, const f32 view_proj[16], const f32 cam[
     b->near_w = near_w;
     b->pad = pad;
     b->count = b->terr_count = b->plane_count = 0;
-    b->dyn_vc = b->dyn_tc = b->dyn_cn = 0;
+    /* The shapes stay from build to build (their handles are never given twice) until they take most of the room. */
+    if (b->dyn_full || b->dyn_vc > OSK_OCC_ASYNC_DYN_VERTS / 2u || b->dyn_tc > OSK_OCC_ASYNC_DYN_TRIS / 2u || b->dyn_cn > OSK_OCC_ASYNC_DYN_CACHE / 2u)
+        b->dyn_vc = b->dyn_tc = b->dyn_cn = b->dyn_full = 0;
 }
 
 void osk_occ_async_submit(void) {

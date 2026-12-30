@@ -12,7 +12,7 @@
 #define CELL_H 8
 #define GLYPH_W 5
 #define GLYPH_H 7
-#define MAX_Q 1536
+#define MAX_Q 3072 /* (the journal with a long entry and a full list takes some 2100) */
 #define MAX_IMG 96
 
 typedef struct TV { f32 x, y, u, v; u32 color, add; } TV;

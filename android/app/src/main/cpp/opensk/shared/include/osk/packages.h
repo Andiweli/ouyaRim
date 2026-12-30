@@ -103,7 +103,8 @@ typedef struct OskRecPackage {
 enum {
     OSK_SCHED_F_STAY = 1u << 0,       /* no location to go to (near self / current location / object type): stay */
     OSK_SCHED_F_EXTERIOR = 1u << 1,   /* world != 0 */
-    OSK_SCHED_F_FROM_DOOR = 1u << 2   /* position = a door teleport marker of the cell (IN_CELL without a ref) */
+    OSK_SCHED_F_FROM_DOOR = 1u << 2,  /* position = a door teleport marker of the cell (IN_CELL without a ref) */
+    OSK_SCHED_F_TREE = 1u << 3        /* its procedure tree may send him to a linked reference elsewhere: asked first, then the location */
 };
 
 typedef struct OskRecSchedEntry {

@@ -181,7 +181,7 @@ class InstallerCopyTest(unittest.TestCase):
         with open(os.path.join(ROOT, "engine", "app", "data_check.c"), encoding="utf-8") as f:
             table = f.read().split("osk_data_formats[] = {")[1].split("{NULL, 0}")[0]
         c = inst.convert_all
-        self.assertEqual({n: int(v) for n, v in re.findall(r'\{"(\w+)", (\d+)\}', table)},
+        self.assertEqual({n: int(v) for n, v in re.findall(r'\{"(\w+)", (\d+)(?:, \d+)?\}', table)},
                          {s: c.STAGE_FORMAT.get(s, 1) for s in c.STAGES if s not in c.OPTIONAL_STAGES})
         # the installer brings the list of files to the card, and leaves it there when it tidies up
         files, _ = inst.manifest_state(self.out)

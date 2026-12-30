@@ -130,7 +130,9 @@ stays off unless the user agrees. `scripts/vita_usb.py` does the same over the U
   Mac asks for "no sleep" for the length of a run only. `on.txt` is renamed to `tried.txt` while loading, so a load that
   brings the Vita down is not tried again.
 - While the link is on, content manager mode does not start. VitaShell's USB drive mode and the link want the same port:
-  switch the link off first (`vita_usb.py off`).
+  switch the link off first (`vita_usb.py off`). If VitaShell takes it while the link holds it, the firmware keeps it:
+  every start after that fails with `port not started 0x80243002` in `link.log`, through game restarts, and only a
+  restart of the Vita gives it back (measured 2026-12-29).
 
 Unattended stretches: `vita_usb.py awake HOURS` keeps the Vita out of automatic standby for that long (the link power-ticks
 every 5 s). The end time is kept in `~/.opensk/vita_awake_until` (shared by all checkouts and worktrees), and `vita_usb.py run` keeps to it instead of handing the
@@ -140,6 +142,18 @@ Set-up: Vita in USB drive mode, `vita_usb.py install`, eject, open the game once
 `vita_usb.py status`, and for example `vita_usb.py run --eboot --routes bench/routes_full --tag NAME`. After a restart of the
 Vita, opening the game once brings the link back. Not possible from the Mac: waking a sleeping Vita, closing an error
 message of the system (unknown whether an open one stops the next launch).
+
+On Linux the system's own driver does not take the port: `cdc_acm` refuses the Vita's descriptor, so no `/dev/ttyACM*`
+appears (adding the id with `new_id` does not bind it either). `vita_usb.py` then goes through libusb, which wants
+`python3-usb` and read-write access to the device; one udev rule gives it:
+
+```
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="054c", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-psvita.rules
+sudo udevadm control --reload
+```
+
+`uaccess` gives the device to whoever is logged in, which keeps the tool running as the user: under `sudo` its lock and
+`vita_awake_until` would go to root's home, and the one-Vita-at-a-time lock would stop holding.
 
 The link's own log on the Vita: `ux0:data/opensk/link/link.log`; the game's log has a `usb link:` line with the load results.
 Only `ux0:data/opensk...` (not the saves), `ux0:app/OSKV00001/` and crash dumps can be written. Nothing touches the memory

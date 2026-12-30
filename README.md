@@ -56,19 +56,19 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 ## Preparing the game data
 
 The OUYA can't read Skyrim as it is installed: a computer converts it once. Use the
-**[converter of OpenSK-Vita 1.3.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.3.0)** for ouyaRim 1.3.0. Data made with 1.1.0 or later still works, but
-without what the new converter adds: armour that was invisible when worn, Ulfric's gag, and the cliffs and snow of distant
+**[converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0)** for ouyaRim 1.4.0. Data made with 1.1.0 or later still works, but
+without what newer converters add: the pictures in books, armour that was invisible when worn, Ulfric's gag, and the cliffs and snow of distant
 mountains. Data of the 1.0.0 converter does not work.
 
 > [!IMPORTANT]
-> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.3.0: convert again. Your saves do. They are in the folder
+> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.4.0: convert again. Your saves do. They are in the folder
 > `saves` inside `ouyaRim` on the USB drive: copy it to a safe place first, then put it into the new `ouyaRim` folder.
 
 You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
 free space while it works, and a USB drive with 7 GB free.
 
-1. **Download the converter:** `OpenSK-Vita-1.3.0-windows.zip` or `OpenSK-Vita-1.3.0-macos.zip` from
-   [OpenSK-Vita 1.3.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.3.0). The `.vpk` there is for the Vita: you
+1. **Download the converter:** `OpenSK-Vita-1.4.0-windows.zip` or `OpenSK-Vita-1.4.0-macos.zip` from
+   [OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0). The `.vpk` there is for the Vita: you
    don't need it.
 2. **Unzip it completely** and start `Install OpenSK-Vita.bat` (Mac: `Install OpenSK-Vita.command`).
 3. **Choose Convert.** It finds Skyrim in Steam's folders, and only reads it. The last stage, the visibility of the walled
@@ -143,8 +143,8 @@ This is a fork of OpenSK-Vita.
 - **`android`** is the whole OUYA port. Its own part (the OpenGL ES 2.0 renderer, sound, controller) is in
   `android/app/src/main/cpp/android`; `android/app/src/main/cpp/opensk` is a changed copy of OpenSK-Vita's engine, without what
   only the Vita needs.
-- **Everything else** is OpenSK-Vita 1.3.0 as it was, with the converter. Its own
-  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.3.0/README.md) tells how it works and how to build it for the Vita.
+- **Everything else** is OpenSK-Vita 1.4.0 as it was, with the converter. Its own
+  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.4.0/README.md) tells how it works and how to build it for the Vita.
 
 What changed: [CHANGELOG.md](CHANGELOG.md).
 
@@ -178,6 +178,20 @@ Part of OpenSK-Vita since 1.3.0:
 | No gaps between wall, floor and ceiling pieces at a distance | [OpenSK-Vita #186](https://github.com/j-w-i/OpenSK-Vita/pull/186) |
 | The dead lie there when a room comes into view | [OpenSK-Vita #187](https://github.com/j-w-i/OpenSK-Vita/pull/187) |
 | The claw goes into the keyhole, turns and is gone | [OpenSK-Vita #188](https://github.com/j-w-i/OpenSK-Vita/pull/188) |
+
+Part of OpenSK-Vita since 1.4.0:
+
+| Fix | Pull request |
+|---|---|
+| People stay on the floor and inside their room | [OpenSK-Vita #203](https://github.com/j-w-i/OpenSK-Vita/pull/203) |
+| An open claw door is offered no more | [OpenSK-Vita #204](https://github.com/j-w-i/OpenSK-Vita/pull/204) |
+| Distant houses have no black plates | [OpenSK-Vita #205](https://github.com/j-w-i/OpenSK-Vita/pull/205) |
+| The shadow of a windmill's sails turns with them | [OpenSK-Vita #206](https://github.com/j-w-i/OpenSK-Vita/pull/206) |
+| A discovered place is told of | [OpenSK-Vita #207](https://github.com/j-w-i/OpenSK-Vita/pull/207) |
+| Shields, weapons, heads and hair of distant people stay as long as the body does | [OpenSK-Vita #211](https://github.com/j-w-i/OpenSK-Vita/pull/211) |
+| Two reads of one entry no longer share their bytes | [OpenSK-Vita #212](https://github.com/j-w-i/OpenSK-Vita/pull/212) |
+| A picture of the world for each save | [OpenSK-Vita #216](https://github.com/j-w-i/OpenSK-Vita/pull/216) |
+| The pick stays in the keyhole when the lock turns | [OpenSK-Vita #217](https://github.com/j-w-i/OpenSK-Vita/pull/217) |
 
 ![The open country on the OUYA](docs/ouya/wilds.jpg)
 

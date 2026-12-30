@@ -1,5 +1,6 @@
 /* Inventories, the player's equipment, consumables, poisons, runtime enchantments and the INVT save blob. */
 #include "game/play_perks.h"
+#include "game/stats.h"
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
 #include "core/say.h"
@@ -387,7 +388,7 @@ typedef struct ActivePoison {
     u32 form;
     u32 charges;
     u32 nfx;
-    OskItemEffect fx[OSK_ITEM_EFFECTS];
+    OskItemEffect fx[OSK_MADE_EFFECTS]; /* (as in saves of before 1.0) */
 } ActivePoison;
 
 typedef struct WeaponPoisonSlot {
@@ -404,6 +405,11 @@ static int (*s_perk_fn)(u32 perk);
 void osk_inv_set_perk_fn(int (*fn)(u32 perk)) { s_perk_fn = fn; }
 static int (*s_quest_item_fn)(u32 base);
 void osk_inv_set_quest_item_fn(int (*fn)(u32 base)) { s_quest_item_fn = fn; }
+static int (*s_quest_place_fn)(u32 base, u32 container);
+void osk_inv_set_quest_place_fn(int (*fn)(u32 base, u32 container)) { s_quest_place_fn = fn; }
+int osk_inv_stays(const OskInvStack *s, u32 container) {
+    return osk_inv_quest_item(s) && !(container && s_quest_place_fn && s_quest_place_fn(osk_item_base(s->form), container));
+}
 int osk_inv_quest_item(const OskInvStack *s) {
     return s && (s->flags & OSK_INVF_QUEST || (s_quest_item_fn && s_quest_item_fn(osk_item_base(s->form))));
 }
@@ -813,6 +819,21 @@ void osk_inv_ench_bonuses(OskInvEnchBonuses *out) {
     }
 }
 
+/* Peak Value Modifier (TESV.exe 0x667300): of the potions that share a keyword and an actor value only the strongest counts;
+ * the others run on and take over when it ends. */
+static int outdone(const ActiveEffect *e) {
+    OskRecMgef a, b;
+    if (!e->mgef || !inv_read_mgef(e->mgef, &a) || a.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD || !a.assoc_item) return 0;
+    const f32 mine = fabsf(e->per_s);
+    for (const ActiveEffect *o = P.fx; o < P.fx + P.nfx; o++) {
+        if (o == e || o->left <= 0.f || o->kind != FX_MOD || o->av != e->av || !o->mgef) continue;
+        if (o->mgef != e->mgef && (!inv_read_mgef(o->mgef, &b) || b.archetype != a.archetype || b.assoc_item != a.assoc_item)) continue;
+        const f32 its = fabsf(o->per_s);
+        if (its > mine || (its == mine && o < e)) return 1;
+    }
+    return 0;
+}
+
 void osk_inv_consumable_bonuses(OskInvEnchBonuses *out) {
     player_init_once();
     memset(out, 0, sizeof *out);
@@ -822,6 +843,7 @@ void osk_inv_consumable_bonuses(OskInvEnchBonuses *out) {
         if (e->kind == FX_INVIS) { out->invisibility = 1; continue; }
         if (e->kind == FX_WATERBREATHE) { out->waterbreathing = 1; continue; }
         if (e->kind == FX_MOD) {
+            if (outdone(e)) continue;
             if (e->mgef && inv_read_mgef(e->mgef, &(OskRecMgef){0})) {
                 accumulate_effect_bonus(out, e->mgef, fabsf(e->per_s), e->detrimental);
             } else if (e->av >= 0 && e->av < OSK_AV_NAMED_COUNT) {
@@ -874,86 +896,80 @@ u32 osk_inv_end_effects(void) {
 }
 
 /* ------------------------------------------------------------------ consumables & poisons */
-static void add_vital_effect(u32 mgef, u32 av, f32 mag, u32 dur, int detrimental) {
+/* TESV.exe 0x664060: the same thing taken again ends what it did before; another one with the same effect runs beside it.
+ * (An old save does not say where an effect came from: 0.) */
+static ActiveEffect *effect_slot(u32 from, u32 mgef, u8 kind, s16 av, int detrimental) {
+    ActiveEffect *e = NULL;
+    for (u32 i = 0; i < P.nfx && !e; i++)
+        if (P.fx[i].left > 0.f && P.fx[i].mgef == mgef && P.fx[i].kind == kind && P.fx[i].av == av && (P.fx[i].from == from || !P.fx[i].from)) e = &P.fx[i];
+    if (!e && P.nfx < MAX_EFFECTS) e = &P.fx[P.nfx++];
+    if (!e) { /* full: the one nearest its end makes room */
+        e = &P.fx[0];
+        for (u32 i = 1; i < P.nfx; i++) if (P.fx[i].instant == 0.f && (e->instant != 0.f || P.fx[i].left < e->left)) e = &P.fx[i];
+    }
+    memset(e, 0, sizeof *e);
+    e->mgef = mgef, e->kind = kind, e->av = av, e->detrimental = (u8)(detrimental != 0), e->from = from;
+    return e;
+}
+static void add_vital_effect(u32 from, u32 mgef, u32 av, f32 mag, u32 dur, int detrimental) {
     if (mag <= 0.f) return;
-    const f32 signed_mag = detrimental ? -mag : mag;
-    for (u32 i = 0; i < P.nfx; i++) {
-        if (dur && P.fx[i].kind == FX_VITAL && P.fx[i].av == (s16)av && P.fx[i].detrimental == (u8)detrimental && P.fx[i].left > 0.f) {
-            P.fx[i].per_s = signed_mag;
-            P.fx[i].left = (f32)dur;
-            return;
-        }
-    }
-    if (P.nfx >= MAX_EFFECTS) return;
-    ActiveEffect *e = &P.fx[P.nfx++];
-    memset(e, 0, sizeof *e);
-    e->mgef = mgef;
-    e->av = (s16)av;
-    e->kind = FX_VITAL;
-    e->detrimental = (u8)detrimental;
-    if (dur) e->per_s = signed_mag, e->left = (f32)dur;
-    else e->instant = signed_mag;
+    ActiveEffect *e = effect_slot(from, mgef, FX_VITAL, (s16)av, detrimental);
+    if (detrimental) mag = -mag;
+    if (dur) e->per_s = mag, e->left = (f32)dur;
+    else e->instant = mag;
 }
 
-static void add_mod_effect(u32 mgef, u8 kind, s16 av, f32 mag, u32 dur, int detrimental) {
-    const f32 duration = dur > 0 ? (f32)dur : 60.f;
-    const f32 signed_mag = detrimental ? -mag : mag;
-    for (u32 i = 0; i < P.nfx; i++) {
-        if (P.fx[i].kind == kind && P.fx[i].mgef == mgef && P.fx[i].av == av && P.fx[i].left > 0.f) {
-            P.fx[i].per_s = signed_mag;
-            P.fx[i].left = duration;
-            return;
-        }
-    }
-    if (P.nfx >= MAX_EFFECTS) return;
-    ActiveEffect *e = &P.fx[P.nfx++];
-    memset(e, 0, sizeof *e);
-    e->mgef = mgef;
-    e->av = av;
-    e->kind = kind;
-    e->detrimental = (u8)detrimental;
-    e->per_s = signed_mag;
-    e->left = duration;
+static void add_mod_effect(u32 from, u32 mgef, u8 kind, s16 av, f32 mag, u32 dur, int detrimental) {
+    ActiveEffect *e = effect_slot(from, mgef, kind, av, detrimental);
+    e->per_s = detrimental ? -mag : mag;
+    e->left = dur > 0 ? (f32)dur : 60.f;
 }
 
-static void consumable_effect(const OskItemEffect *ef) {
+static f32 (*s_resist_fn)(s32 av);
+void osk_inv_set_resist_fn(f32 (*fn)(s32 av)) { s_resist_fn = fn; }
+/* `resisted`: 0 nothing, 1 what is hostile, 2 everything (TESV.exe 0x6e93d0: a potion effect by effect, an ingredient as a whole
+ * once one of its effects is hostile, unless it is food) */
+static void consumable_effect(u32 from, const OskItemEffect *of, int resisted) {
     OskRecMgef gm;
+    OskItemEffect it = *of;
+    const OskItemEffect *ef = &it;
     if (inv_read_mgef(ef->mgef, &gm)) {
         if (gm.archetype == OSK_MGEF_ARCH_CURE_DISEASE) { P.cured_disease++; return; }
         if (gm.archetype == OSK_MGEF_ARCH_CURE_POISON) { P.cured_poison++; return; }
         if (gm.archetype == OSK_MGEF_ARCH_INVISIBILITY || gm.actor_value == 54) {
-            add_mod_effect(ef->mgef, FX_INVIS, 54, 1.f, ef->duration ? ef->duration : 30u, 0);
+            add_mod_effect(from, ef->mgef, FX_INVIS, 54, 1.f, ef->duration ? ef->duration : 30u, 0);
             return;
         }
         if (gm.actor_value == 57) { /* WaterBreathing */
-            add_mod_effect(ef->mgef, FX_WATERBREATHE, 57, 1.f, ef->duration ? ef->duration : 60u, 0);
+            add_mod_effect(from, ef->mgef, FX_WATERBREATHE, 57, 1.f, ef->duration ? ef->duration : 60u, 0);
             return;
         }
         const int det = (gm.flags & OSK_MGEF_F_DETRIMENTAL) != 0;
+        if (s_resist_fn && (resisted > 1 || (resisted && gm.flags & OSK_MGEF_F_HOSTILE))) {
+            const f32 k = s_resist_fn(gm.resist_av);
+            if (!(k > 0.f)) return;
+            it.magnitude *= k;
+        }
         const int rec = (gm.flags & OSK_MGEF_F_RECOVER) != 0;
         const int is_vital = gm.actor_value == OSK_AV_IDX_HEALTH || gm.actor_value == OSK_AV_IDX_MAGICKA || gm.actor_value == OSK_AV_IDX_STAMINA;
         if (is_vital && !rec) {
-            add_vital_effect(ef->mgef, (u32)(gm.actor_value - OSK_AV_IDX_HEALTH), ef->magnitude, ef->duration, det);
+            add_vital_effect(from, ef->mgef, (u32)(gm.actor_value - OSK_AV_IDX_HEALTH), ef->magnitude, ef->duration, det);
             return;
         }
         if (gm.actor_value >= 0) {
-            add_mod_effect(ef->mgef, FX_MOD, (s16)gm.actor_value, ef->magnitude, ef->duration, det);
+            add_mod_effect(from, ef->mgef, FX_MOD, (s16)gm.actor_value, ef->magnitude, ef->duration, det);
             return;
         }
     }
     int av = osk_item_effect_av(ef->mgef);
-    if (av >= 0) add_vital_effect(ef->mgef, (u32)av, ef->magnitude, ef->duration, 0);
+    if (av >= 0) add_vital_effect(from, ef->mgef, (u32)av, ef->magnitude, ef->duration, 0);
 }
 
-static void apply_consumable_effect(u32 from, const OskItemEffect *ef) {
-    consumable_effect(ef);
-    for (u32 i = 0; i < P.nfx; i++) if (P.fx[i].mgef == ef->mgef) P.fx[i].from = from;
-}
 u32 osk_inv_effect_list(OskInvEffect *out, u32 cap) {
     player_init_once();
     u32 n = 0;
     for (u32 i = 0; i < P.nfx && n < cap; i++)
-        if (P.fx[i].left > 0.f && P.fx[i].mgef) out[n++] = (OskInvEffect){P.fx[i].from, P.fx[i].mgef, fabsf(P.fx[i].per_s), P.fx[i].left};
+        if (P.fx[i].left > 0.f && P.fx[i].mgef && !(P.fx[i].kind == FX_MOD && outdone(&P.fx[i]))) out[n++] = (OskInvEffect){P.fx[i].from, P.fx[i].mgef, fabsf(P.fx[i].per_s), P.fx[i].left};
     for (u32 i = 0; i < P.inv.n; i++) {
         const OskInvStack *s = &P.inv.s[i];
         if (!(s->flags & OSK_INVF_EQUIPPED) || s->kind != OSK_ITEM_ARMOR) continue;
@@ -1042,7 +1058,14 @@ OskResult osk_inv_use(u32 form) {
         if (reveal > OSK_ITEM_EFFECTS) reveal = OSK_ITEM_EFFECTS;
         n = reveal;
     }
-    for (u32 i = 0; i < n; i++) apply_consumable_effect(form, &it.effects[i]);
+    int resisted = 1;
+    if (it.kind == OSK_ITEM_INGREDIENT) {
+        OskRecMgef gm;
+        resisted = 0;
+        for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS && !(it.flags & 2u); i++)
+            if (inv_read_mgef(it.effects[i].mgef, &gm) && gm.flags & OSK_MGEF_F_HOSTILE) resisted = 2;
+    }
+    for (u32 i = 0; i < n; i++) consumable_effect(form, &it.effects[i], resisted);
     if (it.kind == OSK_ITEM_INGREDIENT && n > 0) osk_ingr_learn(form, (1u << n) - 1u);
     if (it.kind == OSK_ITEM_INGREDIENT && s_learnt_fn) { /* TESV.exe 0x406070: a twentieth of what all its effects cost */
         static OskRecGmstCache c;
@@ -1512,6 +1535,7 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
         s_learnt_fn(OSK_AV_ENCHANTING, got * osk_rec_gmst_f32_cached(&c, "fSkillUsageRechargeMult", 0.0002f));
     }
     osk_inv_soulgem_consume(soulgem_form);
+    osk_stat_add("Soul Gems Used", 1);
     P.inv.revision++;
     return OSK_OK;
 }

@@ -105,6 +105,7 @@ typedef struct OskDialogueStats {
     u32 timed_by_clip, timed_by_text; /* responses whose length came from the clip / the text estimate */
     u32 voices_started;               /* voices that reached OSK_VOICE_PLAYING */
     u32 barks, barks_none;            /* osk_dialogue_bark: lines heard, asked for with none to say */
+    u32 hellos;                       /* ... of them greetings of the player who comes close */
     u32 checks, checks_passed;        /* speech checks the player took */
     u32 scene_heard, scene_unheard;   /* Q3: scene lines shown/voiced vs. run silently (speaker not loaded / far) */
 } OskDialogueStats;

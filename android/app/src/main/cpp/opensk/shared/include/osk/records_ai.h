@@ -113,7 +113,9 @@ typedef struct OskRecPkai {
     s8 month, day_of_week; /* PSDT (see osk/packages.h OskRecPackage) */
     u8 date;
     s8 hour, minute;
-    u8 pad[3];
+    u8 keeps_quiet;    /* PKDT @8, the interrupt flags' low byte, turned round (0 in older files: nothing kept from him): bit 0 no
+                          hello to the player, bit 7 no idle chatter (TESV.exe 0x6ac730 asks them before 0x716100 speaks) */
+    u8 pad[2];
     s32 duration;      /* PSDT minutes */
     u32 pkdt_flags;    /* PKDT @0 general flags (0x4 must complete, 0x100000 ignore combat, 0x200000 weapons unequipped,
                           0x800000 weapon drawn, ...) */
@@ -217,7 +219,7 @@ typedef struct OskRecAiRef {
     f32 pos[3];
     f32 rot_z;         /* heading (radians) */
     u32 flags;         /* OSK_AREF_F_* */
-    f32 param;         /* idle marker: IDLT idle timer seconds; otherwise 0 */
+    f32 param;         /* idle marker: IDLT idle timer seconds; else XPRD, how long a patrol stands here */
     OskRecList linked; /* 2 u32: keyword (0 = none), ref (XLKR) */
 } OskRecAiRef;         /* 44 B */
 

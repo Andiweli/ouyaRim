@@ -114,6 +114,15 @@ int main(void) {
     OskHudMarker m[2] = {{0.2f, OSK_HUD_MARK_ENEMY, 0, 0, 0}, {PI, OSK_HUD_MARK_QUEST, 0, 0, 0}};
     in.markers = m;
     in.marker_count = 2;
+    { /* far away a marker is small and faint, quest targets less so (0x861ae0) */
+        OskHudMarker p = {.kind = OSK_HUD_MARK_LOCATION}, q = {.kind = OSK_HUD_MARK_QUEST};
+        osk_hud_marker_far(&p, 0.f), osk_hud_marker_far(&q, 0.f);
+        CHECK(p.alpha == 255 && p.size == 130 && q.alpha == 255 && q.size == 150);
+        osk_hud_marker_far(&p, 9e8f), osk_hud_marker_far(&q, 9e8f);
+        CHECK(p.alpha == 102 && p.size == 90 && q.alpha == 230 && q.size == 100);
+        osk_hud_marker_far(&p, 5e7f);
+        CHECK(p.alpha > 102 && p.alpha < 255 && p.size == 110);
+    }
     u32 before = l.rect_count;
     osk_hud_build(&h, &in, &l);
     CHECK(has_text(&l, "Open door") && has_text(&l, "Alvor") && has_text(&l, "Wolf"));
