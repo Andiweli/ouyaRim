@@ -13250,8 +13250,10 @@ static void quest_step(f32 dt, const OskInput *in) {
         }
         osk_actors_set_talking(dv ? dv->speaker : 0, A.player.pos);
         if (dv && A.camera.mode == OSK_CAMERA_FIRST && !QG.riding && osk_actors_get(dv->speaker, &as) && as.loaded) { /* the view turns to the speaker's face and stays there */
-            const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1],
-                      dz = as.pos[2] + as.cap_height * 0.92f - A.player.pos[2] - osk_player_eye_height(&A.player), l = sqrtf(dx * dx + dy * dy);
+            /* his head as he holds it now: on a chair or a throne it is far below where it is when he stands (it was at the bottom edge) */
+            f32 m[12], at[3] = {as.pos[0], as.pos[1], as.pos[2] + as.cap_height * 0.92f};
+            if (osk_actors_node_xform(dv->speaker, osk_anim_name_hash("NPC Head [Head]"), m)) at[0] = m[3], at[1] = m[7], at[2] = m[11];
+            const f32 dx = at[0] - A.player.pos[0], dy = at[1] - A.player.pos[1], dz = at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), l = sqrtf(dx * dx + dy * dy);
             const f32 k = dt * 6.f < 1.f ? dt * 6.f : 1.f;
             if (l > 16.f) {
                 A.camera.yaw += wrapf_pi(atan2f(dx, dy) - A.camera.yaw) * k;
