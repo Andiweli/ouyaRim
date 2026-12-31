@@ -171,7 +171,7 @@ int osk_loot_dress(const OskDressWho *w, OskDress *o) {
     u32 form[ROLLED], outfit = 0, taken = 0, own = 0;
     u8 prio[OSK_DRESS_WORN];
     memset(o, 0, sizeof *o);
-    u32 n = inv_roll_person(w->inventory, w->ref, w->level, form, ROLLED, &outfit);
+    u32 n = inv_roll_person(w->inventory, w->outfit, w->ref, w->level, form, ROLLED, &outfit);
     for (u32 i = outfit; i < n; i++) { /* two pieces for one place: the first */
         OskRecArmo p;
         if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), form[i], &p, sizeof p) || p.biped_flags & taken) continue;
@@ -190,7 +190,7 @@ int osk_loot_dress(const OskDressWho *w, OskDress *o) {
     for (u32 g = 0; g < w->given_n && n < ROLLED; g++)
         if (w->follows || osk_items_kind(w->given[g]) != OSK_ITEM_ARMOR) form[n++] = w->given[g];
     if (!arm(w, form, n, o) && w->own_level > w->level) {
-        n = inv_roll_person(w->inventory, w->ref, w->own_level, form, ROLLED, &outfit);
+        n = inv_roll_person(w->inventory, w->outfit, w->ref, w->own_level, form, ROLLED, &outfit);
         for (u32 i = 0; w->left && i < n; i++) if (osk_items_kind(form[i]) == OSK_ITEM_WEAPON && (!osk_loot_has(w->ref, form[i]) || osk_loot_laid(w->ref, form[i]))) form[i] = 0;
         arm(w, form, n, o);
     }

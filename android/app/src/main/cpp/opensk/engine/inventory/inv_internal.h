@@ -73,7 +73,7 @@ int inv_perk(u32 perk);
 
 void inv_made_info(const OskMadeItem *m, OskItemInfo *o); /* o: the base's */
 /* Every item the lists give somebody (loot.c), into form[]; from *outfit_at on they are its outfit's. Returns how many. */
-u32 inv_roll_person(u32 inventory, u32 ref, u32 level, u32 *form, u32 cap, u32 *outfit_at);
+u32 inv_roll_person(u32 inventory, u32 outfit, u32 ref, u32 level, u32 *form, u32 cap, u32 *outfit_at);
 u64 inv_arma_key(const OskRecArma *a, int female, f32 weight); /* item_db.c: the model as one of that build wears it */
 void inv_loot_reset(void);
 int inv_loot_grow(OskInventory *inv); /* 1 = a full container got more stacks (its s moved) */

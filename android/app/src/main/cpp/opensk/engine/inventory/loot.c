@@ -163,27 +163,28 @@ static u32 add_held(u32 form, const u32 *own, u32 n, OskInventory *out) {
 }
 
 /* The items and the outfit of an NPC_, in this order always: what one wears and what its body has are the same rolls.
- * own = its items (what is not from a list). */
-static u32 roll_things(const OskRecNpc *n, u32 *seed, u32 level, OskInventory *out, u32 own[64 * 2], u32 *nown, u32 *outfit_at) {
+ * own = its items (what is not from a list); outfit: the one a script gave it instead of its own, 0 = none. */
+static u32 roll_things(const OskRecNpc *n, u32 outfit, u32 *seed, u32 level, OskInventory *out, u32 own[64 * 2], u32 *nown, u32 *outfit_at) {
     u32 added = 0;
     *nown = osk_rec_lookup_list(inv_tab(INV_TAB_NPC), n->inventory, 2, own, 64);
     for (u32 i = 0; i < *nown; i++) added += osk_loot_add_entry(own[i * 2], (s32)own[i * 2 + 1], seed, level, out);
     if (outfit_at) *outfit_at = s_rolled.from = s_rolled.n;
     const OskRecLookup *ot = inv_tab(INV_TAB_OTFT);
     OskRecOtft o;
-    if (n->outfit && ot && osk_rec_lookup_row(ot, n->outfit, &o, sizeof o)) {
+    if (!outfit) outfit = n->outfit;
+    if (outfit && ot && osk_rec_lookup_row(ot, outfit, &o, sizeof o)) {
         u32 items[32];
         const u32 m = osk_rec_lookup_list(ot, o.items, 1, items, 32);
         for (u32 i = 0; i < m; i++) added += osk_loot_add_entry(items[i], 1, seed, level, out);
     }
     return added;
 }
-u32 inv_roll_person(u32 inventory, u32 ref, u32 level, u32 *form, u32 cap, u32 *outfit_at) {
+u32 inv_roll_person(u32 inventory, u32 outfit, u32 ref, u32 level, u32 *form, u32 cap, u32 *outfit_at) {
     OskRecNpc n;
     u32 own[64 * 2], k, seed = osk_loot_seed(ref);
     if (!osk_rec_lookup_row(inv_tab(INV_TAB_NPC), inventory, &n, sizeof n)) return 0;
     s_rolled.form = form, s_rolled.cap = cap, s_rolled.n = s_rolled.from = 0;
-    roll_things(&n, &seed, level ? level : 1u, NULL, own, &k, outfit_at);
+    roll_things(&n, outfit, &seed, level ? level : 1u, NULL, own, &k, outfit_at);
     s_rolled.form = NULL;
     return s_rolled.n;
 }
@@ -202,7 +203,7 @@ static u32 resolve_person(const OskLootPerson *p, u32 seed, OskInventory *out) {
     OskRecNpc n;
     u32 own[64 * 2], k;
     if (!osk_rec_lookup_row(inv_tab(INV_TAB_NPC), p->inventory, &n, sizeof n)) return 0;
-    u32 added = roll_things(&n, &seed, p->level, out, own, &k, NULL);
+    u32 added = roll_things(&n, p->outfit, &seed, p->level, out, own, &k, NULL);
     if (p->weapon) added += add_held(p->weapon, own, k, out);
     if (p->shield) added += add_held(p->shield, own, k, out);
     const u32 last = death_item(p->base), dead = last ? last : death_item(p->entry);
@@ -231,7 +232,7 @@ u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
             if (!death_item) death_item = n.death_item;
         }
     }
-    u32 e[64 * 2], k, added = roll_things(&n, &seed, level, out, e, &k, NULL);
+    u32 e[64 * 2], k, added = roll_things(&n, 0, &seed, level, out, e, &k, NULL);
     if (held) added += add_held(held, e, k, out);
     if (shield) added += add_held(shield, e, k, out);
     if (death_item) added += osk_loot_add_entry(death_item, 1, &seed, level, out);

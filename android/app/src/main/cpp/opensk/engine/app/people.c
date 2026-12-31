@@ -29,10 +29,13 @@ static int likes_bows(u32 ai, const OskRecNpc *stats) {
     return osk_rec_lookup_row(&P.clas, stats->klass, &c, sizeof c) && c.skill_weights[2] >= c.skill_weights[0] && c.skill_weights[2] > c.skill_weights[1];
 }
 
-/* Who somebody is, and whether the lists leave anything open about it. */
+/* What a script made it wear (Actor.SetOutfit): Delphine's armour for the road, the Nightingales'. 0 = what its record says. */
+static u32 outfit_of(u32 ref) { return osk_quest_actor_outfit(osk_quest_app_sys(), ref, 0); }
+
+/* Who somebody is, and whether the lists, or a script, leave anything open about it. */
 static int who(u32 ref, u32 npc, int met, OskQuestPerson *p) {
     OskQuestSys *qs = osk_quest_app_sys();
-    return P.on && qs && osk_quest_person(qs, ref, npc, met, p) && (p->entry || osk_items_levelled_gear(p->inventory));
+    return P.on && qs && osk_quest_person(qs, ref, npc, met, p) && (p->entry || osk_items_levelled_gear(p->inventory) || outfit_of(ref));
 }
 
 /* Whom a race that scripts gave him looks like (Actor.SetRace): Farkas in Dustman's Cairn, Aela and Skjor in the Underforge, Sinding.
@@ -63,8 +66,11 @@ static void dress(u32 ref, const OskQuestPerson *p, const OskRecNpcLook *b, int 
     const u32 things = npc_row(p->inventory, &inv) && !(inv.acbs_flags & 0x80u) && inv.level > (s16)own ? (u32)inv.level : own;
     u32 gift[GIVEN];
     const u32 gifts = given(ref, gift);
+    /* Behind the bar Delphine has no bow on her back: her class has archery first, but she takes a blade as long as she has one
+     * (UESP), and the bow for the road is one of the things she puts on there. */
+    if (bow < 0 && p->inventory == 0x00013478u) bow = 0;
     const OskDressWho w = {ref, p->inventory, (u32)p->level, things, b ? b->race : 0u, b ? b->pad0 : 0u, b ? b->weight : 100.f,
-                           b && (b->flags & OSK_LOOK_F_FEMALE), (u8)(bow < 0 ? likes_bows(p->ai, &st) : bow), (u8)left, gift, gifts, (u8)follows(ref)};
+                           b && (b->flags & OSK_LOOK_F_FEMALE), (u8)(bow < 0 ? likes_bows(p->ai, &st) : bow), (u8)left, gift, gifts, (u8)follows(ref), outfit_of(ref)};
     osk_loot_dress(&w, d);
 }
 int app_person_arm(u32 ref, u32 npc, int bow, u32 (*held)[4], u32 *n, u32 *weapon, u32 *ammo) {
@@ -138,7 +144,7 @@ static int loot_fn(u32 ref, u32 base, OskLootPerson *out) {
     if (!P.on || !p.base) return 0;
     out->level = (u32)p.level; /* its zone's, not the player's of the moment */
     if (!open) return 1;
-    out->base = p.base, out->entry = p.entry, out->inventory = p.inventory;
+    out->base = p.base, out->entry = p.entry, out->inventory = p.inventory, out->outfit = outfit_of(ref);
     if (!osk_actors_person(ref, &a)) return 1;
     for (u32 i = 0; i < a->held_n; i++) {
         const u8 k = osk_items_kind(a->held[i][3]);

@@ -474,6 +474,7 @@ typedef struct OskDressWho {
     const u32 *given;    /* what the player and scripts gave it besides: worn and taken up where it is better (osk_loot_given) */
     u32 given_n;
     u8 follows;          /* goes with the player: only then armour and clothes that were given are put on (anybody takes up a weapon) */
+    u32 outfit;          /* the OTFT a script gave it (Actor.SetOutfit) instead of its record's, 0 = none */
 } OskDressWho;
 #define OSK_DRESS_WORN 24
 #define OSK_DRESS_HELD 3
@@ -493,7 +494,7 @@ int osk_loot_dress(const OskDressWho *who, OskDress *out);
 u32 osk_items_worn_by(u32 armo, u32 race, int female, u32 (*out)[4], u32 cap, u32 *covered);
 /* Who the body is: inventory = whose things are on it (0: as osk_loot_resolve_npc has it, at `level`), base and entry where
  * its death item is looked for, and the weapon and shield it was seen with. Returns 0 when not known. */
-typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield; } OskLootPerson;
+typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield, outfit; /* (as OskDressWho.outfit) */ } OskLootPerson;
 typedef int (*OskLootPersonFn)(u32 ref, u32 base, OskLootPerson *out);
 void osk_loot_set_person_fn(OskLootPersonFn fn);
 
