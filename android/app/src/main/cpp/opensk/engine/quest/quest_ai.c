@@ -5828,7 +5828,9 @@ static void carriage_onload_step(OskQuestSys *qs) {
             if (rx < gx - 3 || rx > gx + 3 || ry < gy - 3 || ry > gy + 3) g_carriage.loaded[i] = 0;
             continue;
         }
-        if (!cx_in(rx, ry, g_carriage.world[i], qs->player_world, gx, gy) || osk_quest_ref_disabled(qs, ref)) continue;
+        /* (what is switched off hears that its cell is there, too, only not OnLoad: a war camp's trigger is off with its camp and
+         * then sends the camp's officer away) */
+        if (!cx_in(rx, ry, g_carriage.world[i], qs->player_world, gx, gy)) continue;
         if (sent >= CARRIAGE_ONLOAD_BUDGET) { more = 1; continue; }
         g_carriage.loaded[i] = 1;
         if (osk_q_ref_load(qs, ref)) {
