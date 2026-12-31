@@ -252,7 +252,6 @@ typedef struct WorldState {
     u32 room_form[OSK_WORLD_MAX_ROOMS];
     f32 room_obb[OSK_WORLD_MAX_ROOMS][16]; /* centre[3], axis/len^2 x3 (9), half[3], pad */
     f32 room_aabb[OSK_WORLD_MAX_ROOMS][6];
-    f32 room_v[OSK_WORLD_MAX_ROOMS][8][3]; /* padded OBB corners for screen-space scissor bounds */
     u8 portal_rooms[OSK_WORLD_MAX_PORTALS][2]; /* room index or 0xFF (outside / unknown) */
     f32 portal_obb[OSK_WORLD_MAX_PORTALS][16];
     f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
@@ -2232,7 +2231,6 @@ static void build_rooms(u32 idx) {
         if (p->kind != OSK_PRIM_ROOM) continue;
         W.room_form[W.room_count] = p->ref_form_id;
         obb_from(p->world, p->extents, W.room_obb[W.room_count], W.room_aabb[W.room_count]);
-        obb_corners(p->world, p->extents, 32.0f, W.room_v[W.room_count]);
         W.room_volume[W.room_count] = fabsf(p->extents[0] * p->extents[1] * p->extents[2]);
         W.room_count++;
     }
@@ -2272,6 +2270,13 @@ static void build_rooms(u32 idx) {
             linked++;
         }
     }
+    /* Linked rooms are one space for the eye. Often a big cave links two corners that lie side by side and that nothing else joins
+     * (Ustengrav: from the one, looking away from the cave, the other and the hall behind it were missing), so the way on must not
+     * depend on whether the room between is in view: each is linked with all it can reach. */
+    for (u32 k = 0; k < W.room_count; k++)
+        for (u32 r = 0; r < W.room_count; r++)
+            if (W.room_links[r] >> k & 1u) W.room_links[r] |= W.room_links[k];
+    for (u32 r = 0; r < W.room_count; r++) W.room_links[r] &= ~((u64)1 << r);
     if (!W.room_count || !(W.portal_count || linked)) {
         /* T-P3: say why there is no room culling (ROOMS 0/0 on the HUD): marker kinds present in the cell */
         u32 nk[6] = {0};
@@ -2465,12 +2470,13 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
         u32 r = queue[qh++ & (OSK_WORLD_MAX_ROOMS - 1u)];
         queued &= ~((u64)1 << r);
         const f32 cur[4] = {rect[r][0], rect[r][1], rect[r][2], rect[r][3]};
-        /* XLRM room links (open doorway/seam without explicit portal): narrow by target room OBB. */
+        /* XLRM room links: several boxes make one room, so what is seen of the one is seen of the other, and a portal of the one is
+         * the other's too, wherever it lies (narrowed by the linked box, the hall behind the west door of Dragonsreach's map room was
+         * missing: its portal is that of the eastern box). */
         u64 links = W.room_links[r];
         for (u32 o = 0; links && o < W.room_count; o++) {
             if (!(links >> o & 1u)) continue;
-            f32 nr[4];
-            if (!project_obb_rect(W.room_v[o], W.room_obb[o], cam, 64.f, vp, cur, nr)) continue;
+            const f32 *nr = cur;
             if (!(vis >> o & 1u)) {
                 vis |= (u64)1 << o;
                 rect[o][0] = nr[0]; rect[o][1] = nr[1]; rect[o][2] = nr[2]; rect[o][3] = nr[3];
