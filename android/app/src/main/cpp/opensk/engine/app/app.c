@@ -3021,7 +3021,8 @@ static void audio_frame(const OskFrameView *v, f32 hour, int fighting) {
                              .landed = A.player.landed, .land_vz = A.player.last_land_vz,
                              .in_menu = osk_ui_active() || app_magic_menu_open(),
                              .in_dialogue = osk_dialogue_active(),
-                             .underwater = A.player.underwater != 0};
+                             .underwater = A.player.underwater != 0,
+                             .no_world = (osk_ui_screen() != OSK_UI_NONE && !osk_ui_over_world()) || DR.phase == OSK_APP_TRANSITION_LOADING || s_ng_load};
     if (fighting) {
         si.combat_music_kind = cb_fighting_dragon() ? OSK_COMBAT_MUS_DRAGON : OSK_COMBAT_MUS_NORMAL;
     }
