@@ -26,6 +26,7 @@ typedef struct Prop {
     const OskPropAnimHeader *clip; /* of its mesh; only while bound */
     const OskPropSeq *seq;         /* what it plays or stands at the end of; NULL = none */
     u8 source, playing, looping, waited;
+    u8 comes;                     /* only while bound: it is to be seen by its clips alone, see comes_and_goes */
     f32 t, dur, speed;
     OskPropMotion motion;
     u8 fitted;
@@ -234,11 +235,31 @@ static void swap_out(Prop *p) {
     mesh_drop(p->swap_res);
     p->swap_res = 0;
 }
+/* A word the Greybeards lay on the floor (fxgreybeardshout*.nif), Valthume's pool of blood: Skyrim's graph for these begins with
+ * "Wait", where nothing is to be seen, "Play" brings the thing up, "Away" takes it back. All that is done to its material, of
+ * which the converted clips hold nothing: it stood there at once and for ever. */
+static int comes_and_goes(const Prop *p) {
+    static const char *const kClips[4] = {"Wait", "Play", "Idle", "Away"};
+    if (!p->clip) return 0;
+    for (int i = 0; i < 4; i++) {
+        const OskPropSeq *q = osk_prop_anim_find(p->clip, kClips[i]);
+        if (!q || !name_same(osk_prop_anim_name(p->clip, q->name), kClips[i])) return 0;
+    }
+    return 1;
+}
+/* How much of it is seen now, 0..1. The letters come from a tenth to the half of "Play", and are gone where "Away" ends. */
+static f32 comes_seen(const Prop *p) {
+    if (!p->comes || !p->seq) return 1.f;
+    const f32 at = p->dur > 0.f ? p->t / p->dur : 1.f;
+    const f32 k = name_same(p->anim, "Wait") ? 0.f : name_same(p->anim, "Play") ? (at - .1f) * (1.f / .45f) : name_same(p->anim, "Away") ? 1.f - at : 1.f;
+    return k < 0.f ? 0.f : k > 1.f ? 1.f : k;
+}
 static void prop_unbind(Prop *p) {
     parts_out(p);
     swap_out(p);
     p->cell = 0;
     p->clip = NULL;
+    p->comes = 0;
     p->seq = NULL;
     p->hidden = p->posed = 0;
 }
@@ -266,6 +287,7 @@ static void prop_bind(Prop *p, u32 cell, u32 ref) {
     const void *payload = H.clip && p->mesh ? H.clip(H.clip_user, p->mesh, r->base_form_id, &size) : NULL;
     p->clip = payload ? osk_prop_anim_bind(payload, size) : NULL;
     if (payload && !p->clip) OSK_LOGW("world: bad animation payload for mesh %016llx", (unsigned long long)p->mesh);
+    p->comes = (u8)comes_and_goes(p);
     p->seq = p->clip && p->source == OSK_PROP_PLAY_TRACK ? osk_prop_anim_find(p->clip, p->anim) : NULL;
     if (p->source == OSK_PROP_PLAY_TRACK && !p->seq && p->playing) anim_end(p); /* other data than it was left with */
     if (p->seq) parts_in(p);
@@ -524,7 +546,7 @@ static void prop_pose(Prop *p) {
     if (whole) osk_m34_mul(base, m, p->world);
     else memcpy(p->world, base, sizeof base);
     p->off = (u8)off;
-    p->posed = (u8)(pose ? 2 : away || p->swap); /* 2: by an animation, 1: elsewhere only (or drawn with another model) */
+    p->posed = (u8)(pose ? 2 : away || p->swap || (p->comes && p->seq)); /* 2: by an animation, 1: elsewhere only (or drawn with another model, or not all of it) */
     if (p->posed && !p->hidden) p->hidden = (u8)w_ref_set_prop(p->cell, p->ref, 1);
     if (!p->posed && p->hidden) w_ref_set_prop(p->cell, p->ref, 0), p->hidden = 0;
     if (!p->posed && !p->playing) parts_out(p);
@@ -625,6 +647,7 @@ static void draw_add(u32 flip, const Prop *p, OskResMesh mesh, const f32 world[1
     d->ref_flags = p->ref_flags;
     d->part = (u8)part;
     d->clock = clock;
+    d->fade = 0;
 }
 static void whole_sphere(const Prop *p, const OskCellRef *r, f32 o[4]) { /* the placement's, carried along */
     const f32 d[3] = {r->sphere[0] - r->world[3], r->sphere[1] - r->world[7], r->sphere[2] - r->world[11]}, k = 1.f / (p->scale * p->scale);
@@ -648,6 +671,9 @@ u32 wp_build(u32 flip, const WpDraw **out) {
         const Prop *p = &P.e[i];
         const OskCellRef *r = p->form && p->posed && p->hidden && !p->off ? prop_ref(p) : NULL;
         if (!r || w_door_shown(p->form)) continue;
+        const f32 seen = comes_seen(p);
+        if (seen <= 0.f) continue;
+        const u32 first = P.ndraw;
         f32 s[4];
         int parts = p->posed == 2 && p->parts;
         if (parts) { /* all of them at once; until then as it was: the parts of the last sequence, or the mesh */
@@ -666,6 +692,7 @@ u32 wp_build(u32 flip, const WpDraw **out) {
                 draw_add(flip, p, P.pt[set - 1u].mesh[k], m, s, 1, t[k].flags & OSK_PROP_TRACK_LIT ? at : -1.f);
             }
         }
+        if (seen < 1.f) for (u32 k = first; k < P.ndraw; k++) P.draw[k].fade = (u8)(1.f + seen * 253.f);
         if (parts || parts_wait(p)) continue;
         whole_sphere(p, r, s);
         if (p->swap) { /* another model: its own bounds once it has come in */
@@ -681,6 +708,7 @@ u32 wp_build(u32 flip, const WpDraw **out) {
             continue;
         }
         draw_add(flip, p, w_ref_mesh(p->cell, p->ref), p->world, s, 0, -1.f);
+        if (seen < 1.f && P.ndraw > first) P.draw[P.ndraw - 1u].fade = (u8)(1.f + seen * 253.f);
     }
     *out = P.draw;
     return P.ndraw;

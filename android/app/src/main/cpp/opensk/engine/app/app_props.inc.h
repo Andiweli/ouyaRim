@@ -123,6 +123,15 @@ static int prop_graph_src(u32 base, PropGraph *g) {
     memset(g, 0, sizeof *g);
     return !(prop_clip_src(base, &s) && osk_prop_havok_find(prop_clip_str(&s, s.model->behavior))) && prop_graph_of(base, g);
 }
+/* The clip a graph starts in, of a thing nobody sees yet: a word the Greybeards lay on the floor, Valthume's pool (engine/world
+ * fades these, world_prop_anim.c comes_and_goes). NULL = it is there from the start, as nearly everything is. */
+static const char *prop_graph_unseen(const PropGraph *g) {
+    const int at = prop_graph_at(g, NULL, NULL);
+    int play = 0, away = 0;
+    if (at < 0 || strcasecmp(g->pool + g->state[at].clip, "Wait")) return NULL;
+    for (u32 i = 0; i < g->states; i++) play |= !strcasecmp(g->pool + g->state[i].clip, "Play"), away |= !strcasecmp(g->pool + g->state[i].clip, "Away");
+    return play && away ? g->pool + g->state[at].clip : NULL;
+}
 /* What a graph moves only a piece of, or a clip bends: 'PHVC' has each part's way. */
 static void *prop_havok_split(void *own, u32 *n, u32 base, const char *project) {
     u32 count = 0;
@@ -304,14 +313,22 @@ static void prop_rests(const OskWorldCell *c) {
     const OskQuestSys *qs = osk_quest_app_sys();
     u32 size, last_base = 0;
     int last_has = 0;
+    const char *unseen = NULL;
     for (u32 i = 0; i < c->ref_count; i++) {
         const u32 base = c->refs[i].base_form_id;
         if (!base) continue;
         if (base != last_base) {
             PropClipSrc s;
+            PropGraph g;
             last_base = base;
             last_has = prop_clip_src(base, &s) &&
                        osk_prop_havok_seq(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior)), OSK_PROP_HAVOK_REST);
+            unseen = prop_graph_src(base, &g) ? prop_graph_unseen(&g) : NULL;
+        }
+        if (unseen) {
+            OskWorldPropState st;
+            if (!osk_world_prop_state(c->refs[i].form_id, &st)) osk_world_prop_play(c->refs[i].form_id, unseen, NULL, 1.f, OSK_PROP_PLAYF_INSTANT);
+            continue;
         }
         if (!last_has || (qs && osk_quest_door_open(qs, c->refs[i].form_id))) continue; /* (it stands open: swing_frame has it) */
         OskWorldPropState st;
@@ -894,6 +911,7 @@ static int prop_graph_enter(u32 ref, const PropGraph *g, int s, int now) {
         if (g->state[s].flags & OSK_PROPS_START && !(p && p->flags & WPROP_HELD)) {
             osk_world_prop_clear(ref);
             if (p) p->flags &= ~(u32)(WPROP_ANIM | WPROP_QUIET | WPROP_PENDING), p->anim[0] = 0;
+            if ((clip = prop_graph_unseen(g))) osk_world_prop_play(ref, clip, NULL, 1.f, OSK_PROP_PLAYF_INSTANT);
             return 0;
         }
         if (snd && !now) prop_sound(ref, snd);
