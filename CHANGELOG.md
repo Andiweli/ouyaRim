@@ -6,6 +6,8 @@
 - Rooms behind some archways are there before you stand in them: in Ustengrav, Korvanjund, Tolvald's Cave, Angarvunde, Ragnvald, Harmugstahl, Forsaken Cave, Forelhost, Haemar's Shame and Dragonsreach.
 - The four statues at the end of Ustengrav wait in the water until they rise.
 - Delphine puts on her armour for the road, and has no bow on her back in the inn. Clothes that a quest gives somebody are worn.
+- War camps: an officer stands there only while the camp is there.
+- Sounds that belong to one moment are heard once, not every few seconds: the blow as a word of the Greybeards leaves the floor, the rumble of Ustengrav's statues and about fifty others.
 - You cry out when you are hurt: by falls, blows, arrows, traps and explosions.
 - The map shows an arrow at its edge for a goal outside the view.
 - No bright square around scorch marks and other lights in mist.
