@@ -547,6 +547,8 @@ typedef struct OskQuestWorldFns {
     int (*stroll)(void *user, const f32 from[3], f32 to[3], u32 world, u32 cell);
     /* The nth place beside `pos` where one more can stand, into `pos`; 0 = none known, -1 = it is still loading. */
     int (*beside)(void *user, f32 pos[3], u32 nth, u32 world, u32 cell);
+    /* `ref` at `pos` gets nowhere: 1 and where he can go on from, if he is shut in beside the navmesh (in a hollow pillar). Optional. */
+    int (*walled_in)(void *user, u32 ref, const f32 pos[3], f32 out[3]);
     /* T-QUEST2: LCTN of the cell at a position (XLCN; 0 = wilderness / none). GetInCurrentLoc, GetCurrentLocation and
      * IsInLocation then follow an NPC that walked (live or logical) instead of its editor location. Optional (NULL:
      * editor locations for every NPC, as before). */
@@ -1205,6 +1207,9 @@ u32 osk_quest_player_race(OskQuestSys *qs);
 u32 osk_quest_ref_race_set(OskQuestSys *qs, u32 ref); /* the race a script gave `ref` (Actor.SetRace), 0: its own */
 int osk_quest_beast_form(const OskQuestSys *qs); /* Game.SetBeastForm: from the start of the change until it is all over */
 int osk_quest_werewolf_feeds(OskQuestSys *qs, u32 body);
+/* The game is at a loading screen: who is on the way in one space waits. Nobody's feet carry him then, and the straight line that
+ * stands in for them led through the walls: the slower the card, the farther. */
+void osk_quest_ai_hold(OskQuestSys *qs, int on);
 void osk_quest_hour_passes(OskQuestSys *qs, f32 seconds); /* the player waits, sleeps or travels: people on their way arrive */
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to

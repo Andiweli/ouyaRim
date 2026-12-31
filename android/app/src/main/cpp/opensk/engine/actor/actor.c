@@ -2717,6 +2717,13 @@ static int bears(void *col, const f32 c[3]) {
  * roof or in a wall (Lami, in the air in her own hut; Dinya Balu over Riften's market): he goes to the nearest place of the
  * navmesh with a floor. */
 #define FALL_FAR 170.f /* (the ledge a walk goes down by itself) */
+/* Put elsewhere on his way: from there, not on to the next point of the old one, which led him back into the wall (Einarth). */
+static void move_to(Actor *a, f32 x, f32 y, f32 z);
+static void put_on(Actor *a, const f32 at[3]) {
+    memcpy(a->pos, at, sizeof a->pos);
+    a->on_terrain = 1;
+    if ((a->mode == MODE_WALK || a->mode == MODE_TRAVEL) && (a->path_n || a->nav_ticket)) move_to(a, a->goal[0], a->goal[1], a->goal[2]);
+}
 static void settle(Actor *a, const OskCollisionWorld *col) {
     if (a->fall_v > 0.f || a->hover > 0.f || a->swimming || a->km_on || a->kb_t > 0.f || !solid_here(a->pos[0], a->pos[1]) ||
         G.sets[a->set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM | OSK_ASET_DRAGON)) return;
@@ -2732,8 +2739,7 @@ static void settle(Actor *a, const OskCollisionWorld *col) {
         at[2] = ground_z(col, at[0], at[1], at[2], &ok);
         OSK_LOGI("actor: %08x stood on nothing at %.0f %.0f %.0f, put down at %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1],
                  (double)a->pos[2], (double)at[0], (double)at[1], (double)at[2]);
-        memcpy(a->pos, at, sizeof at);
-        a->on_terrain = 1;
+        put_on(a, at);
     } else if (below) {
         OSK_LOGI("actor: %08x stood on nothing at %.0f %.0f %.0f, falls %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)gap);
         if (a->visible) a->fall_v = 1.f;
@@ -2752,8 +2758,7 @@ static void out_of_wall(Actor *a, const OskCollisionWorld *col) {
     at[2] = ground_z(col, at[0], at[1], at[2], &ok);
     OSK_LOGI("actor: %08x stood beside the map at %.0f %.0f %.0f, goes on from %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1],
              (double)a->pos[2], (double)at[0], (double)at[1], (double)at[2]);
-    memcpy(a->pos, at, sizeof at);
-    a->on_terrain = 1;
+    put_on(a, at);
 }
 /* Who fell off a bridge onto a beam above the floor gets down from it. The navmesh knows no way from there, and he stood out
  * of everybody's reach for good (Kolskeggr Mine's Briarheart, 217 above the floor). Asked four times a second in a fight. */
@@ -2770,8 +2775,7 @@ static void off_perch(Actor *a, const OskCollisionWorld *col) {
     at[2] = ground_z(col, at[0], at[1], at[2], &ok);
     OSK_LOGI("actor: %08x gets down from %.0f %.0f %.0f to %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2],
              (double)at[0], (double)at[1], (double)at[2]);
-    memcpy(a->pos, at, sizeof at);
-    a->on_terrain = 1;
+    put_on(a, at);
 }
 /* Who was put on the bare land before the city built over it had streamed in stood in it, his head and shoulders over Whiterun's
  * streets, for as long as the player was there (#153): the floor above is out of reach of a step's probe. He comes up to it when the

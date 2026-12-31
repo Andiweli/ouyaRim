@@ -9220,9 +9220,10 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
 }
 /* Quest actors on a long way outside: from cell to cell. */
 static u32 q3_path(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max) {
-    (void)user, (void)ref, (void)cell;
+    (void)user, (void)ref;
     const f32 dx = to[0] - from[0], dy = to[1] - from[1];
-    if (!world || dx * dx + dy * dy < 5000.f * 5000.f) return 0;
+    if (!world) return DR.interior && cell == DR.interior_cell ? osk_nav_find_path(from, to, pts, max) : 0; /* (his body is not there yet, or it stuck) */
+    if (dx * dx + dy * dy < 5000.f * 5000.f) return 0;
     if (DR.interior || world != DR.cur_world || DR.phase != OSK_APP_TRANSITION_NONE) return OSK_QUEST_PATH_LATER;
     if (osk_nav_cut_count() && osk_nav_locate(from, NULL) && osk_nav_locate(to, NULL)) return 0; /* (that one knows nothing of rubble in the street) */
     return osk_nav_route(from, to, pts, max);
@@ -9237,6 +9238,27 @@ static int q3_stroll(void *user, const f32 from[3], f32 to[3], u32 world, u32 ce
     if (!osk_nav_locate(to, &z) || fabsf(z - to[2]) > 160.f) return 0;
     to[2] = z;
     return !DR.interior || osk_nav_find_path(from, to, pts, OSK_NAV_MAX_PATH) != 0;
+}
+/* Shut in beside the navmesh, walls between him and it: Einarth in the hollow pillar by High Hrothgar's fire, where saves have him. */
+static int level_floor(void *at, const f32 c[3]) {
+    static const f32 down[3] = {0.f, 0.f, -1.f};
+    const f32 o[3] = {c[0], c[1], c[2] + 60.f};
+    OskRayHit hit;
+    return fabsf(c[2] - ((const f32 *)at)[2]) < 80.f && osk_collision_raycast(A.col, o, down, 100.f, &hit) && hit.normal[2] > 0.7f;
+}
+static int q3_walled_in(void *user, u32 ref, const f32 pos[3], f32 out[3]) {
+    (void)user;
+    OskActorState as;
+    f32 at[3] = {pos[0], pos[1], pos[2]};
+    if (!DR.interior || !A.col || osk_nav_over(pos, NULL) || !osk_actors_get_loaded(ref, &as) || as.dead || as.talking || as.combat ||
+        !solid_about(pos) || !osk_nav_footing(pos, 320.f, level_floor, at, out)) return 0;
+    const f32 dx = out[0] - pos[0], dy = out[1] - pos[1], d = sqrtf(dx * dx + dy * dy);
+    for (int up = 0; up < 2; up++) {
+        const f32 h = up ? 100.f : 50.f, o[3] = {pos[0], pos[1], pos[2] + h}, dz = out[2] - pos[2], l = sqrtf(d * d + dz * dz), dir[3] = {dx / l, dy / l, dz / l};
+        OskRayHit hit;
+        if (l < 1.f || !osk_collision_raycast(A.col, o, dir, l, &hit)) return 0;
+    }
+    return 1;
 }
 /* The `nth` place beside `pos` where one more can stand: at the player's side first (behind him is the door), on the same floor, a few steps to walk from there,
  * nothing solid between or in it, nobody on it. 0 = none, or the game does not know that place, -1 = not yet. */
@@ -13169,6 +13191,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         wf.path = q3_path;
         wf.stroll = q3_stroll;
         wf.beside = q3_beside;
+        wf.walled_in = q3_walled_in;
         wf.set_motion_type = q3_set_motion_type;
         wf.sound_play = q3_sound_play;
         wf.sound_stop = q3_sound_stop;
@@ -13238,6 +13261,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE || s_save_hurry ? 4000u : 200u);
     /* in the original nothing goes on behind a loading screen; here people talked to one another, and to the player, before he saw them */
     osk_dialogue_hold(DR.phase == OSK_APP_TRANSITION_LOADING ? 2 : DR.phase != OSK_APP_TRANSITION_NONE || s_ng_load ? 1 : 0);
+    osk_quest_ai_hold(osk_quest_app_sys(), DR.phase == OSK_APP_TRANSITION_FADE_OUT || DR.phase == OSK_APP_TRANSITION_LOADING);
     osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
     dress_step();
     if (s_door_held_t > 0.f) s_door_held_t -= dt;

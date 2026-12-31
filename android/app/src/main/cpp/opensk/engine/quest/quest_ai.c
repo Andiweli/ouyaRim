@@ -1056,6 +1056,7 @@ static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, const f32 
 /* The game walks `a` to `to` itself: its logical position is where the actor stands. Returns 1 there (within radius),
  * 0 on the way, -1: not walked by the game (or it has been stuck: the logical walk goes on). */
 #define WALK_STUCK_S 5.f
+#define WALK_SHUT_S 1.5f
 #define WALK_FIGHT_S 30.f
 #define WALK_PACE 300.f /* up and down in a place this wide is stuck as well (Arngeir at High Hrothgar's front door) */
 #define WALK_PACE_S 15.f
@@ -1066,9 +1067,13 @@ static int same_floor(OskQuestSys *qs, const Spot *at, const f32 to[3]) {
     if (fabsf(at->pos[2] - to[2]) <= 160.f) return 1;
     return !qs->wf.ground || !qs->wf.ground(qs->wf.user, to[0], to[1], to[2] + 32.f, at->world, at->cell, &gz) || fabsf(at->pos[2] - gz) <= 160.f;
 }
+static int pulls(const OskQuestSys *qs, u32 ref) { /* a cart */
+    for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == ref) return 1;
+    return 0;
+}
 static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], f32 radius, f32 dt) {
     f32 at[3];
-    for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return -1; /* pulls a cart */
+    if (pulls(qs, a->ref)) return -1;
     int w = qs->wf.walker && !a->mount ? qs->wf.walker(qs->wf.user, a->ref, at) : 0;
     if (!w) return -1;
     { /* a script put it somewhere: until it stands there */
@@ -1112,6 +1117,16 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
         if (dist2d(at, to) <= tol && same_floor(qs, cur, to)) return 1; /* (others stand there) */
     }
     a->walking = 1;
+    if (qs->wf.walled_in && a->stall_t > WALK_SHUT_S && a->stall_t - dt <= WALK_SHUT_S) {
+        f32 out[3];
+        if (qs->wf.walled_in(qs->wf.user, a->ref, at, out)) {
+            OSK_LOGI("quest ai: %08x shut in at (%.0f %.0f %.0f), goes on from (%.0f %.0f %.0f)", (unsigned)a->ref, (double)at[0], (double)at[1],
+                     (double)at[2], (double)out[0], (double)out[1], (double)out[2]);
+            osk_quest_put_ref(qs, a->ref, out, atan2f(to[0] - out[0], to[1] - out[1]), cur->world, cur->cell);
+            a->stall_t = 0.f;
+            return 0;
+        }
+    }
     if (a->stall_t > (w == 2 ? WALK_FIGHT_S : WALK_STUCK_S) || (ax && ax->pace_t > (w == 2 ? WALK_FIGHT_S : WALK_PACE_S))) {
         if (ax && ax->sub_mode == 1 && w != 2 && (a->proc == OSK_AIPROC_SANDBOX || a->proc == OSK_AIPROC_WANDER)) {
             /* only strolling: elsewhere then (the logical walk took him there through the walls, seen by the player) */
@@ -1502,6 +1517,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     if (!here && a->goal_cell && ai_flies(qs, a)) { a->moving = 0; return 0; }
     if (!here && !cur.cell && !a->live && ai_airborne(qs, a)) return fly_away_step(qs, a, &cur, walk_r, dt);
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
+    if (qs->ai_hold && here && !a->mount && !pulls(qs, a->ref)) return 0; /* (Einarth, sent off as the player came into High Hrothgar, stood in a pillar) */
     if (air) return fly_step(qs, a, &cur, walk_r, dt);
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
     f32 tgt[3];
@@ -1581,6 +1597,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
  * original: Falion, 7450 units from his circle before four hours' wait, stood 282 from it after; on foot he stops at 610 of his
  * 700, where VC01's line, within 500, is not said and the quest hangs.) */
 #define SKIP_SETTLES_S 3.f /* the new hour's packages are found and begin */
+void osk_quest_ai_hold(OskQuestSys *qs, int on) { if (qs) qs->ai_hold = on; }
 void osk_quest_hour_passes(OskQuestSys *qs, f32 seconds) {
     if (!qs) return;
     if (seconds > 0.f) qs->fx_clock += seconds; /* what lasts so many seconds */
