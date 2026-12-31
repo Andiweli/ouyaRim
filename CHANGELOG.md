@@ -1,5 +1,11 @@
 # ouyaRim changelog
 
+## 1.4.0c
+
+- You can talk to people through the bars of a locked cell: point at them, and the crosshair offers to talk instead of the lock. Point beside them for the lock. The Alik'r prisoner in the dungeon of Dragonsreach could not be asked before, and it was the same in the other jails.
+- The Alik'r prisoner stays in his cell. He fell through the grate in its floor, or walked out through the wall, and then stood in the passages below. In saves where he has fallen already, he is back in his cell after loading.
+- The same goes for others who stroll about indoors: they no longer walk into walls, fall between the bars of a grate or drop from an edge to the storey below.
+
 ## 1.4.0b
 
 - High Hrothgar: Master Einarth no longer stands in the wall, not in older saves either. The stream of light from a Greybeard to you is seen while a word is taught, the words on the floor appear and fade, and the phantoms you practise on leave again.
