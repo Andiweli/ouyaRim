@@ -1709,6 +1709,22 @@ static int door_behind(const OskRayHit *h, u32 door) {
     const OskCellRef *r = c && (h->owner & 0xFFFFu) < c->ref_count ? &c->refs[h->owner & 0xFFFFu] : NULL;
     return r && r->form_id != door && ((r->flags & OSK_REFF_ACTIVATOR) || ui_row("DRAN", r->base_form_id, &leaf, sizeof leaf));
 }
+/* Doors of bars one sees and talks between. The collision of most is one block, without the gaps. */
+static int gate_of_bars(u32 base) {
+    static const u32 kGate[] = {
+        0x000a7613u, 0x000aa789u,                                        /* WRJailDoor01 */
+        0x00040bb2u, 0x0006ae73u, 0x000aa785u, 0x000c0088u, 0x000fe52eu, /* ImpJailDoor01 */
+        0x000163f0u, 0x000fe52fu,                                        /* ImpJailDoor02 */
+        0x00074dafu, 0x000aa78au,                                        /* RiftenRWDoorJail01 */
+        0x0005e91du, 0x000ec563u,                                        /* SDoorJail01, FarmhouseJailDoor01 */
+        0x000aa043u, 0x0010aa96u, 0x000ce0abu, 0x000f5bdeu,              /* MetalCageDoor01, MetalCageLongGate01 */
+        0x00094101u, 0x00099367u,                                        /* RTIronGate01, 02 */
+    };
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kGate); i++)
+        if (kGate[i] == base) return 1;
+    return 0;
+}
+static u32 talk_aimed(void);
 static void door_find_target(const OskFrameView *v) {
     DR.target = NULL;
     DR.target_ref = DR.target_dest = DR.swing = 0;
@@ -1723,7 +1739,8 @@ static void door_find_target(const OskFrameView *v) {
         const OskDoorLink *l = osk_world_door_for_ref(hit.owner >> 16, hit.owner & 0xFFFFu);
         const u32 sw = l ? 0 : swing_pick(&hit, eye, fwd, reach, reach);
         if (sw) {
-            if (swing_for_hand(&SW.d[sw - 1u])) swing_target(sw);
+            /* (who stands behind the bars, under the crosshair, comes before the gate: Dragonsreach's prisoner) */
+            if (swing_for_hand(&SW.d[sw - 1u]) && !(gate_of_bars(SW.d[sw - 1u].base) && talk_aimed())) swing_target(sw);
             return;
         }
         if (l && parent_only(l->ref_form_id)) return;
@@ -11499,6 +11516,26 @@ static int talk_fights(u32 ref, const OskActorState *as) {
     const OskCombatant *c = osk_combatant_get(ref);
     return as->combat || osk_actors_is_getting_up(ref) || (c && c->flags & OSK_CBT_F_IN_COMBAT);
 }
+/* No wall and no door between them. A door of bars is none, and past one bar elsewhere one sees beside it. */
+static int talk_clear(const f32 eye[3], const f32 d[3], f32 l) {
+    static const f32 kSide[3] = {0.f, 8.f, -8.f};
+    const f32 h = hypotf(d[0], d[1]);
+    for (int k = 0; k < (h > 0.1f ? 3 : 1); k++) {
+        const f32 s = h > 0.1f ? kSide[k] / h : 0.f;
+        f32 o[3] = {eye[0] + s * d[1], eye[1] - s * d[0], eye[2]}, left = l;
+        OskRayHit hit;
+        u32 base = 0;
+        int met = 0;
+        for (int n = 0; n < 6 && (met = left > 0.f && osk_collision_raycast(A.col, o, d, left, &hit)) != 0; n++) {
+            (void)hit_ref(&hit, &base);
+            if (!gate_of_bars(base)) break;
+            left -= hit.distance + 1.f;
+            for (int i = 0; i < 3; i++) o[i] = hit.point[i] + d[i];
+        }
+        if (!met) return 1;
+    }
+    return 0;
+}
 /* Whom the player could talk to: somebody near the middle of the view, not behind a wall or a shut door. */
 static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
     OskActorPick pk;
@@ -11515,8 +11552,20 @@ static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
     const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (l < 60.f) return ref;
     for (int i = 0; i < 3; i++) d[i] /= l;
-    OskRayHit hit;
-    return osk_collision_raycast(A.col, eye, d, l - 30.f, &hit) ? 0 : ref;
+    return talk_clear(eye, d, l - 30.f) ? ref : 0;
+}
+/* The one alive the crosshair is right on, whom the player could talk to, or talks to. */
+static u32 talk_aimed(void) {
+    f32 fwd[3], eye[3];
+    OskActorPick pk;
+    OskActorState as;
+    if (s_mount.active || orders_on()) return 0;
+    if (osk_dialogue_active()) return osk_dialogue_view()->speaker; /* (not the gate's turn) */
+    osk_camera_basis(&A.camera, fwd, NULL, NULL);
+    memcpy(eye, A.player.pos, sizeof eye);
+    eye[2] += osk_player_eye_height(&A.player);
+    const u32 ref = osk_actors_pick(eye, fwd, 200.f, 0, &pk);
+    return ref && talk_pick(eye, fwd, NULL) == ref && osk_actors_get(ref, &as) && !as.dead && !talk_fights(ref, &as) ? ref : 0;
 }
 
 /* Real line-of-sight check (FOV cone + static collision raycast) for Actor.HasLOS / RegisterForLOS. */
