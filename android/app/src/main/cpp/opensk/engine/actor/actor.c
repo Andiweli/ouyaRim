@@ -4362,9 +4362,13 @@ static int pick_wander(Actor *a, const OskCollisionWorld *col) {
     int ok = 0;
     if (G.nav_ok) { /* F5: any navmesh spot within the radius (the path goes around obstacles) */
         f32 p[3] = {tx, ty, a->home[2]}, nz;
-        if (len >= 32.f && osk_nav_locate(p, &nz) && fabsf(nz - a->home[2]) < 160.f) {
-            /* (beside a stair the navmesh reaches into the wall: Nirya stood in one in the Arcanaeum) */
-            if (col && solid_here(tx, ty) && (ground_z(col, tx, ty, nz, &ok), !ok)) return 0;
+        /* (on it, not beside it: the wall there is hollow. From in there the nearest navmesh was the next room's, and Dragonsreach's
+         * prisoner was out of his cell) */
+        if (len >= 32.f && osk_nav_over(p, &nz) && fabsf(nz - a->home[2]) < 160.f) {
+            /* (beside a stair the navmesh reaches into the wall: Nirya stood in one in the Arcanaeum; nor over a hole, whose floor is
+             * the room's below) */
+            p[2] = nz;
+            if (col && solid_here(tx, ty) && !bears((void *)(uintptr_t)col, p)) return 0;
             move_to_free(a, tx, ty, nz);
             return 1;
         }
