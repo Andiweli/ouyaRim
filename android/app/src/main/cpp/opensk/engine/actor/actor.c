@@ -3352,6 +3352,10 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         }
         a->q_place = qst.place;
     }
+    /* Who had fallen to the storey under his place (before he stood on the plates of a grate) never came up again: no way leads there. */
+    if (!sm && G.loc.cell && !a->q_moved && !ref_dead(ref_id) && a->home[2] - a->pos[2] > FALL_FAR &&
+        hypotf(a->pos[0] - a->home[0], a->pos[1] - a->home[1]) < a->home_radius + 64.f)
+        memcpy(a->pos, a->home, sizeof a->pos), a->heading = r->rot[2];
     a->scale = r->scale * (L->height > 0.f ? L->height : 1.f);
     look_tints(a, L);
     a->radius = 100.f * a->scale;
