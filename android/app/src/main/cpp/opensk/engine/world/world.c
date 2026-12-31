@@ -5296,10 +5296,13 @@ static struct {
         f32 world[2][12];             /* this and the last build's matrix (the draw items point here) */
     } e[WM_MAX];
     u32 gen; /* bumped by a new entry: every ready cell is scanned (again) */
+    u64 may; /* a bit for the last six of every form in the list */
 } WM;
 
+/* A script moves things that are not persistent, too: what its own script is about, as it loads (three of the four statues that
+ * rise from the water at the end of Ustengrav stood there before). Which forms may be meant is told by six bits of theirs. */
 static int wm_hidden(const OskCellRef *r) {
-    if (!WM.n || !(r->flags & OSK_REFF_PERSISTENT)) return 0;
+    if (!(WM.may >> (r->form_id & 63u) & 1u)) return 0;
     for (u32 i = 0; i < WM.n; i++)
         if (WM.e[i].found && !WM.e[i].dead && WM.e[i].form == r->form_id) return 1;
     return 0;
@@ -5344,7 +5347,7 @@ static void wm_resolve(void) {
         const u64 *keys = (const u64 *)(s->payload + h->mesh_offset);
         for (u32 j = 0; j < s->ref_total; j++) {
             const OskCellRef *r = &s->refs[j];
-            if (!(r->flags & OSK_REFF_PERSISTENT) || r->mesh_index >= h->mesh_count || !keys[r->mesh_index]) continue;
+            if (!(WM.may >> (r->form_id & 63u) & 1u) || r->mesh_index >= h->mesh_count || !keys[r->mesh_index]) continue;
             for (u32 i = 0; i < WM.n; i++) {
                 if (WM.e[i].found || WM.e[i].dead || WM.e[i].form != r->form_id) continue;
                 f32 sc = r->scale > 0.f ? r->scale : 1.f, d[3] = {r->sphere[0] - r->pos[0], r->sphere[1] - r->pos[1], r->sphere[2] - r->pos[2]};
@@ -5403,6 +5406,8 @@ void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count) {
         memcpy(WM.e[i].pos, refs[k].pos, sizeof WM.e[i].pos);
         memcpy(WM.e[i].rot, refs[k].rot, sizeof WM.e[i].rot);
     }
+    WM.may = 0;
+    for (u32 i = 0; i < WM.n; i++) if (!WM.e[i].dead) WM.may |= (u64)1 << (WM.e[i].form & 63u);
 }
 
 static void wm_emit(const OskFrameView *v, OskDrawList *out) {
