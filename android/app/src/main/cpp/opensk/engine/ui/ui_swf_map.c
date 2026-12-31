@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "gfx/gfx_screen.h"
 #include "quest/quest.h"
 #include "ui/ui_data.h"
 #include "ui/ui_internal.h"
@@ -34,6 +35,7 @@ static const f32 k_bounds[4] = {-30.f * 4096.f, -40.f * 4096.f, 40.f * 4096.f, 1
 #define LOCAL_MAX 12288.f
 #define LOCAL_ZOOM 0.9f
 #define LOCAL_PAN 0.75f /* widths a second */
+#define BAR_SEEN 0.865f /* the upper line of the bottom bar, of the screen */
 /* the movie's marker types past the places' own */
 enum { ICON_DOOR = 61, ICON_QUEST = 62, ICON_QUEST_DOOR = 63, ICON_MARK = 65, ICON_YOU = 66 };
 
@@ -44,6 +46,7 @@ typedef struct Pin {
     s8 door;   /* index into the local map's doors, -1 */
     u8 known;  /* can be travelled to */
     u8 mark;   /* the player's own marker */
+    u8 away;   /* off the map one sees: it stands at the edge */
     SwfVal clip;
 } Pin;
 
@@ -102,6 +105,9 @@ static void look_at(const f32 p[3]) {
     C.eye[1] = clampf(p[1] - cosf(C.yaw) * back, k_bounds[1], k_bounds[3]);
 }
 
+static f32 view_y(void) { return tanf(32.5f * RAD) * 0.75f * OSK_PART_Y; } /* as osk_camera_frame_view; to the edge of the interface */
+static f32 view_x(void) { return view_y() * (f32)UI_SCREEN_W / (f32)UI_SCREEN_H; }
+
 /* world -> 0..1 across and down the map; 0 = behind the camera */
 static int project(const f32 p[3], f32 *x, f32 *y) {
     if (C.local) {
@@ -109,7 +115,7 @@ static int project(const f32 p[3], f32 *x, f32 *y) {
         *y = 0.5f - (p[1] - C.centre[1]) / C.width * 16.f / 9.f;
         return 1;
     }
-    const f32 ty = tanf(32.5f * RAD) * 0.75f, tx = ty * (f32)UI_SCREEN_W / (f32)UI_SCREEN_H; /* as osk_camera_frame_view */
+    const f32 ty = view_y(), tx = view_x();
     const f32 dx = p[0] - C.eye[0], dy = p[1] - C.eye[1], dz = p[2] - C.eye[2];
     const f32 sy = sinf(C.yaw), cy = cosf(C.yaw), sd = sinf(C.down), cd = cosf(C.down);
     const f32 along = dx * sy + dy * cy, z = along * cd - dz * sd;
@@ -117,6 +123,23 @@ static int project(const f32 p[3], f32 *x, f32 *y) {
     *x = 0.5f + 0.5f * (dx * cy - dy * sy) / (z * tx);
     *y = 0.5f - 0.5f * (along * sd + dz * cd) / (z * ty);
     return 1;
+}
+
+/* A goal that is not on the part of the map one sees: its marker stands at the edge on the way to it and points there (the icon
+ * is an arrow whose tip is its origin, and points down). lim: left, top, right, bottom, 0..1. */
+static f32 at_edge(const f32 p[3], const f32 lim[4], f32 *x, f32 *y) {
+    f32 dx, dy; /* from the middle of the screen, whole screens; how far says nothing, so what is behind the camera is right, too */
+    if (C.local) {
+        dx = (p[0] - C.centre[0]) / C.width, dy = -(p[1] - C.centre[1]) / C.width * 16.f / 9.f;
+    } else {
+        const f32 ex = p[0] - C.eye[0], ey = p[1] - C.eye[1], ez = p[2] - C.eye[2], sy = sinf(C.yaw), cy = cosf(C.yaw);
+        dx = (ex * cy - ey * sy) / view_x(), dy = -((ex * sy + ey * cy) * sinf(C.down) + ez * cosf(C.down)) / view_y();
+    }
+    const f32 kx = dx > 0.f ? (lim[2] - 0.5f) / dx : dx < 0.f ? (lim[0] - 0.5f) / dx : 1e9f;
+    const f32 ky = dy > 0.f ? (lim[3] - 0.5f) / dy : dy < 0.f ? (lim[1] - 0.5f) / dy : 1e9f, k = kx < ky ? kx : ky;
+    *x = 0.5f + dx * k;
+    *y = 0.5f + dy * k;
+    return atan2f(-dx * C.w, dy * C.h) / RAD;
 }
 
 static Pin *add_pin(SwfVal data, const f32 pos[3], int icon, int known) {
@@ -246,6 +269,8 @@ static void select_pin(int i) {
 static void show_map(int local) {
     SwfVal on = swf_bool(local);
     select_pin(-1);
+    for (u32 i = 0; local && C.created && i < C.n; i++) /* the world's stay beside the local map; not those at the edge, they are no places */
+        if (C.pin[i].away) swf_set(W.p, C.pin[i].clip, "_visible", swf_bool(0));
     C.local = local;
     C.map = local ? "WorldMap.LocalMapMenu.IconDisplay" : "WorldMap";
     if (local) {
@@ -318,10 +343,20 @@ static void show_pins(void) {
     for (u32 i = 0; i < C.n; i++) {
         Pin *p = &C.pin[i];
         f32 x, y;
-        const f32 out = C.local ? 0.f : 0.03f;
-        const int on = W.ctx->map_shown && project(p->pos, &x, &y) && x > -out && x < 1.f + out && y > -out && y < 1.f + out;
-        swf_set(W.p, p->clip, "_visible", swf_bool(on));
+        const f32 out = C.local ? 0.f : 0.03f, over = C.local ? 0.f : OSK_SCREEN_X0 / 960.f - out, up = C.local ? 0.f : OSK_SCREEN_Y0 / 544.f - out; /* to the edges of the screen */
+        const int on = W.ctx->map_shown && project(p->pos, &x, &y) && x > over && x < 1.f - over && y > up && y < 1.f - up;
+        const int goal = p->quest >= 0 || p->mark;
+        p->away = !on && goal && W.ctx->map_shown;
+        swf_set(W.p, p->clip, "_visible", swf_bool(on || p->away));
+        if (p->away) {
+            const f32 in = C.local ? 0.01f : 0.02f, lim[4] = {over + out + in, up + out + in * 2.f, 1.f - over - out - in, C.local ? 1.f - in * 2.f : BAR_SEEN - 0.01f};
+            swf_set(W.p, p->clip, "_rotation", swf_num(at_edge(p->pos, lim, &x, &y)));
+            swf_set(W.p, p->clip, "_x", swf_num(x * C.w));
+            swf_set(W.p, p->clip, "_y", swf_num(y * C.h));
+            continue;
+        }
         if (!on) continue;
+        if (goal) swf_set(W.p, p->clip, "_rotation", swf_num(0));
         swf_set(W.p, p->clip, "_x", swf_num(x * C.w));
         swf_set(W.p, p->clip, "_y", swf_num(y * C.h));
         if (p->place < 0 && p->quest < 0 && p->door < 0 && !p->mark)
