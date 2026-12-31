@@ -134,6 +134,7 @@ void osk_particles_fx_veil(OskFxId id);
 /* Which sequence of its model it is in, by name (OskPsysClip.name), and for how many seconds. */
 void osk_particles_fx_clip(OskFxId id, u32 clip, f32 seconds);
 int osk_particles_fx_has_clip(u64 mesh_key, u32 clip); /* one of its emitters does something in that sequence */
+f32 osk_particles_fx_clip_takes(u64 mesh_key, u32 clip); /* ... and for how many seconds, < 0: none does */
 /* The loose balls of a model that carry some of its emitters (OSK_PSYS_BALL): their number (at most max are written). */
 typedef struct OskFxBall {
     u32 number;
