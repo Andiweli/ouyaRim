@@ -497,6 +497,7 @@ struct OskQuestSys {
     struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
     u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
+    struct { u32 ref, form; } summon_by[OSK_Q_SUMMONS]; /* the spell or shout that did it (not saved) */
 #define OSK_Q_LOOKS 16u
     u32 looks[OSK_Q_LOOKS], nlooks; /* who got or lost an ability by a script (osk_quest_looks_changed) */
     struct { u32 ref, base; } conjured[OSK_Q_SUMMONS]; /* those the game itself conjured, while they are there (osk_quest_conjured) */

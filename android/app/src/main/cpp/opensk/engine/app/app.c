@@ -4152,6 +4152,52 @@ static void summon_fade(AppSummon *m) {
     m->fade_out_t = SUMMON_FADE_OUT_S;
     osk_actors_set_presence(m->ref, 0.f, SUMMON_FADE_OUT_S);
 }
+/* Whom a package has somebody conjure (the Greybeards' targets, MQ105) are the quests' own actors, but they go the same way:
+ * their time is up, they are dead, or whoever conjured them is. */
+static struct { u32 ref; f32 left, out; u8 going, gone; } s_conjured[16];
+static void conjured_tick(f32 dt) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    u32 form;
+    for (u32 i = 0; i < 8u; i++) {
+        const u32 ref = osk_quest_summoned(qs, i, &form);
+        u32 k = 0, at = OSK_ARRAY_COUNT(s_conjured);
+        for (; ref && k < OSK_ARRAY_COUNT(s_conjured) && s_conjured[k].ref != ref; k++)
+            if (!s_conjured[k].ref && at == OSK_ARRAY_COUNT(s_conjured)) at = k;
+        if (!ref || k < OSK_ARRAY_COUNT(s_conjured) || at == OSK_ARRAY_COUNT(s_conjured)) continue;
+        memset(&s_conjured[at], 0, sizeof s_conjured[at]);
+        const f32 stays = app_magic_summon_time(form);
+        s_conjured[at].ref = ref, s_conjured[at].left = stays > 0.f ? stays : 60.f;
+    }
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(s_conjured); k++) {
+        const u32 ref = s_conjured[k].ref;
+        OskActorState as;
+        if (!ref) continue;
+        for (u32 i = 0; i < 8u && !s_conjured[k].gone && osk_quest_summoned(qs, i, &form) != ref; i++)
+            if (i == 7u) s_conjured[k].gone = 1; /* a newer one took its place */
+        if (s_conjured[k].gone) {
+            if (osk_actors_get_loaded(ref, &as)) continue;
+            osk_actors_forget_dead(ref);
+            looks_forget(ref);
+            osk_actors_set_presence(ref, 1.f, 0.f);
+            s_conjured[k].ref = 0;
+            continue;
+        }
+        const int dead = osk_quest_ref_dead(qs, ref);
+        const u32 by = osk_quest_commander(qs, ref);
+        s_conjured[k].left -= dt;
+        if (!s_conjured[k].going && (dead || s_conjured[k].left <= 0.f || (by && by != 0x14u && osk_quest_ref_dead(qs, by)))) {
+            s_conjured[k].going = 1, s_conjured[k].out = SUMMON_FADE_OUT_S;
+            osk_actors_set_presence(ref, 0.f, SUMMON_FADE_OUT_S);
+            if (!dead) { /* it does not fall */
+                OskCombatant *c = osk_combatant_get(ref);
+                if (c) c->flags |= OSK_CBT_F_DEAD;
+                osk_actors_command(ref, 0);
+                osk_actors_leaves(ref);
+                quest_on_kill(ref, 0);
+            }
+        } else if (s_conjured[k].going && (s_conjured[k].out -= dt) <= 0.f) osk_quest_summon_over(qs, ref);
+    }
+}
 /* The dead somebody's spell has up again (Raise Zombie .. Dead Thrall, the Ritual Stone): they obey like what is conjured and
  * count with it, and die when the time is up, one of them more is raised, or whoever raised them is dead. What is left of them then
  * is the affair of the spell's scripts (a pile of ash). */
@@ -4193,6 +4239,9 @@ static void summon_reset(void) { /* a new game, a loaded save */
     OskQuestSys *qs = osk_quest_app_sys();
     for (u32 i = 0; i < SUMMON_MAX; i++)
         if (s_summon.e[i].ref) summon_drop(&s_summon.e[i]), summon_free(&s_summon.e[i]);
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(s_conjured); k++)
+        if (s_conjured[k].ref) osk_actors_set_presence(s_conjured[k].ref, 1.f, 0.f);
+    memset(s_conjured, 0, sizeof s_conjured);
     memset(s_raised, 0, sizeof s_raised);
     if (qs) osk_quest_release_commanded(qs, 0x14u);
     u32 up[SUMMON_MAX];
@@ -4206,6 +4255,7 @@ static void summon_reset(void) { /* a new game, a loaded save */
 static void summon_tick(f32 dt) {
     if (dt <= 0.f) return;
     raised_tick(dt);
+    conjured_tick(dt);
     for (u32 i = 0; i < SUMMON_MAX; i++) {
         AppSummon *m = &s_summon.e[i];
         if (!m->ref) continue;

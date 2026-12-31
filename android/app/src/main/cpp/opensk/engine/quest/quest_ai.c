@@ -1976,6 +1976,23 @@ void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target) {
     for (u32 i = 0; i < r->n; i++) osk_quest_magic_effect_applied(qs, target, caster, fx[i]);
     if (hit) osk_quest_actor_hit(qs, target, caster, spell);
 }
+static void summon_gone(OskQuestSys *qs, u32 slot) { /* out of the world */
+    const u32 ref = qs->summons[slot].ref;
+    RefState *rs = ref ? osk_q_ref(qs, ref, 0) : NULL;
+    qs->summons[slot].ref = 0;
+    if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs);
+    if (ref) osk_q_kv_remove(qs, KV_COMMANDER, ref, 0);
+}
+u32 osk_quest_summoned(const OskQuestSys *qs, u32 i, u32 *form) {
+    if (!qs || i >= OSK_Q_SUMMONS) return 0;
+    const u32 ref = qs->summons[i].ref;
+    *form = ref && qs->summon_by[i].ref == ref ? qs->summon_by[i].form : 0;
+    return ref;
+}
+void osk_quest_summon_over(OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; qs && ref && i < OSK_Q_SUMMONS; i++)
+        if (qs->summons[i].ref == ref) summon_gone(qs, i);
+}
 u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target) {
     osk_quest_spell_cast(qs, caster, form);
     osk_q_spell_lands(qs, caster, form, target);
@@ -1985,16 +2002,17 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target) {
     for (u32 i = 0; i < OSK_Q_SUMMONS; i++)
         if (qs->summons[i].caster == caster) { slot = i; break; }
     if (slot < OSK_Q_SUMMONS) {
-        u32 old = qs->summons[slot].ref;
+        const u32 old = qs->summons[slot].ref;
         if (old && !osk_q_ref_dead(qs, old) && !osk_quest_ref_disabled(qs, old)) return 0; /* still there */
-        if (old) { RefState *rs = osk_q_ref(qs, old, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); osk_q_kv_remove(qs, KV_COMMANDER, old, 0); }
+        summon_gone(qs, slot);
     } else {
         slot = qs->summon_rr++ % OSK_Q_SUMMONS;
-        if (qs->summons[slot].ref) { RefState *rs = osk_q_ref(qs, qs->summons[slot].ref, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); osk_q_kv_remove(qs, KV_COMMANDER, qs->summons[slot].ref, 0); }
+        summon_gone(qs, slot);
     }
     u32 f = osk_q_place(qs, npc, target ? target : caster);
     qs->summons[slot].caster = caster;
     qs->summons[slot].ref = f;
+    qs->summon_by[slot].ref = f, qs->summon_by[slot].form = form;
     osk_quest_set_commander(qs, f, caster);
     qs->ai_st.summons++;
     if (f) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0); /* the base's scripts (phantom form) */

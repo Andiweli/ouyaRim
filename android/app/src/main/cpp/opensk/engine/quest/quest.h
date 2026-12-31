@@ -1331,6 +1331,9 @@ int osk_quest_magic_effects_over(OskQuestSys *qs, u32 target, u32 spell); /* the
  * unless its effects have the No Hit Event flag (OnWardHit instead when the target has a ward up).
  * The quest AI calls it for Shout / UseMagic package procedures (MQ105's phantoms). */
 u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
+/* Those such casts conjured: the i-th of up to 8 (0: nobody, *form: by which spell or shout, 0 after a load); it leaves the world. */
+u32 osk_quest_summoned(const OskQuestSys *qs, u32 i, u32 *form);
+void osk_quest_summon_over(OskQuestSys *qs, u32 ref);
 /* T-QUEST6: dynamic (PlaceAtMe / conjured) actors that are alive and enabled, in the given space within `range` of
  * pos (the app's shouts reach these quest-only actors, which have no actor-pool body). Returns the count written. */
 /* Where `ref` (the player too) plays a clip a script started on it (Helgen's execution): place, REFR rotation, the clip's

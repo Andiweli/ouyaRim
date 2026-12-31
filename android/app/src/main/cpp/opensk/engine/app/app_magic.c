@@ -3011,6 +3011,16 @@ f32 app_magic_spell_damage(u32 spell) {
     }
     return most;
 }
+f32 app_magic_summon_time(u32 form) {
+    const OskMagicSpell *s = M.ok && form ? npc_spell(form, 0) : NULL;
+    if (!s) {
+        const OskMagicShout *sh = npc_shout(form);
+        s = sh ? npc_spell(sh->spells[0].form_id, 0) : NULL;
+    }
+    for (u32 k = 0; s && k < s->effect_count; k++)
+        if (s->effects[k].archetype == OSK_MGEF_ARCH_SUMMON) return s->effects[k].duration;
+    return 0.f;
+}
 /* What an NPC casts, seen: the casting art in its hand (at a staff's tip) from the first of the clip to the end, a held
  * stream's model along it, a ward or a heal round the body, the impact where the stream lands. As the player's, art_frame. */
 #define NPC_ART_DIST 6000.f

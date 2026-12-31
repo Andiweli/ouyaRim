@@ -269,6 +269,7 @@ u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its wea
 u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over it, 0 = none */
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
 f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
+f32 app_magic_summon_time(u32 form); /* how many seconds whom a spell or shout conjures stays, 0 it does not say */
 int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */
 u32 app_magic_streams(void); /* the spell that streams from the player's hand (flames, sparks), 0 none */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
