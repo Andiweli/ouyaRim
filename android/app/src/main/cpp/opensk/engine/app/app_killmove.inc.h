@@ -742,6 +742,7 @@ static void dc_watch(void) { /* once his health is known */
     DC.h = A.player.heading;
     room[0] = km_room(A.player.pos, DC.h), room[1] = km_room(A.player.pos, DC.h + 3.1415927f);
     DC.cam = app_prng_next() % 100u <= 15u ? 3u : room[0] > 250.f ? 1u : room[1] > 250.f ? 2u : 3u;
+    if (!beast_on() && !A.player.underwater) osk_dialogue_bark(0x14u, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
     DC.on = 1, DC.t = 0.f, DC.own_eyes = KM.plays ? KM.own_eyes : A.camera.mode == OSK_CAMERA_FIRST;
     OSK_LOGI("combat: the player dies: camera %u, room %.0f %.0f", DC.cam, (double)room[0], (double)room[1]);
 }

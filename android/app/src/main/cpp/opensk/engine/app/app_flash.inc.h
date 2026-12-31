@@ -18,6 +18,8 @@ static struct {
     OskResTexture tex[2];
     struct { f32 x, y, half, u, v, a, t; } drop[OSK_SCREEN_DROPS]; /* blood on the screen; t: seconds it has been there */
     u32 drops;
+    f32 cry_t;      /* until he cries out again */
+    u32 cry_tries, cry_none;
 } FL;
 
 static u32 flash_next(void) { /* (its own: where the drops fall changes no fight) */
@@ -77,6 +79,14 @@ static void flash_blood_frame(f32 dt, const OskFrameView *v, OskScreenBlood *out
     out->n = FL.drops = n;
 }
 
+/* He is hurt and is heard, as anybody who is struck: the topic HitVoice has lines for every voice a player can have, each with
+ * a chance of its own, so one look in eight finds none, and flash_frame asks again. */
+static void flash_cry(void) {
+    if (CB.pc.dead || beast_on() || A.player.underwater || FL.cry_t > 0.f || !osk_dialogue_bark(0x14u, OSK_FOURCC('H', 'I', 'T', '_'), 1)) return;
+    OskDialogueStats st;
+    osk_dialogue_stats(&st);
+    FL.cry_t = 1.f + 2.f * flash_rnd(), FL.cry_tries = 3, FL.cry_none = st.barks_none;
+}
 /* A blow lands on the player, from `from` (0x6e4770: whoever strikes himself sees nothing). */
 static void flash_blow(const f32 from[3]) {
     const f32 at[3] = {from[0], from[1], from[2] + 64.f};
@@ -86,6 +96,7 @@ static void flash_blow(const f32 from[3]) {
 static void flash_pain(void) {
     if (CB.pc.dead || FL.pain_t > 0.f) return;
     FL.pain_t = FLASH_PAIN_DELAY_S;
+    flash_cry();
     osk_imod_trigger(FLASH_GET_HIT, FLASH_HIT_STRENGTH, NULL, 0);
 }
 /* The player casts (0x659b00): the costliest effect's, unless it plays already. */
@@ -108,6 +119,13 @@ static void flash_reset(void) {
 }
 static void flash_frame(f32 dt) {
     if (FL.pain_t > 0.f) FL.pain_t -= dt;
+    if (FL.cry_t > 0.f) FL.cry_t -= dt;
+    if (FL.cry_tries) {
+        OskDialogueStats st;
+        osk_dialogue_stats(&st);
+        if (CB.pc.dead || osk_dialogue_speaking(0x14u)) FL.cry_tries = 0;
+        else if (st.barks_none != FL.cry_none) FL.cry_none = st.barks_none, FL.cry_tries--, osk_dialogue_bark(0x14u, OSK_FOURCC('H', 'I', 'T', '_'), 1);
+    }
     if (!CB.ok || CB.pc.av.base[OSK_AV_HEALTH] <= 0.f) return;
     if (A.player.landed && CB.pc.last_fall_damage > 0.f) flash_pain();
     if (A.player.drown_damage > 0.f) flash_pain();
