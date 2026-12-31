@@ -924,7 +924,7 @@ typedef struct RayQuery {
     f32 best;
     f32 normal[3];
     u32 owner;
-    int terrain, found;
+    int terrain, found, feet; /* feet: the tops of unseen boxes count */
     const OskColShape *shape;
     u32 tri;
 } RayQuery;
@@ -965,7 +965,7 @@ static int ray_box(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx
 
 static void ray_instance(void *user, const Instance *in) {
     RayQuery *r = (RayQuery *)user;
-    if (in->unseen || !ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
+    if ((in->unseen && !r->feet) || !ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
     const OskColShape *s = in->shape;
     const OskColNode *nodes = (const OskColNode *)((const u8 *)s + s->node_offset);
     const f32 *verts = (const f32 *)(const void *)((const u8 *)s + s->vert_offset);
@@ -1001,7 +1001,10 @@ static void ray_instance(void *user, const Instance *in) {
             gm_sub(e2, c, a);
             gm_cross(nrm, e1, e2);
             gm_normalize(nrm, nrm);
-            if (gm_dot(nrm, r->dir) > 0) gm_scale(nrm, nrm, -1);
+            if (gm_dot(nrm, r->dir) > 0) {
+                if (in->unseen) continue; /* out of the box: who is in an invisible wall does not stand on its bottom */
+                gm_scale(nrm, nrm, -1);
+            }
             r->best = dist;
             gm_copy(r->normal, nrm);
             r->owner = in->owner;
@@ -1049,8 +1052,7 @@ static void ray_terrain(const OskCollisionWorld *w, RayQuery *r) {
     }
 }
 
-int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
-                          OskRayHit *hit) {
+static int raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist, OskRayHit *hit, int feet) {
     f32 d[3];
     if (gm_normalize(d, dir) < 1e-6f || !(max_dist > 0)) return 0;
     RayQuery r;
@@ -1059,6 +1061,7 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
     r.dir = d;
     r.best = max_dist;
     r.owner = OSK_COL_OWNER_NONE;
+    r.feet = feet;
     ray_terrain(w, &r);
     f32 mn[3], mx[3];
     for (int a = 0; a < 3; a++) {
@@ -1079,6 +1082,10 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
     }
     return 1;
 }
+int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
+                          OskRayHit *hit) { return raycast(w, origin, dir, max_dist, hit, 0); }
+int osk_collision_raycast_feet(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
+                               OskRayHit *hit) { return raycast(w, origin, dir, max_dist, hit, 1); }
 
 /* ======================== capsule sweep ======================== */
 

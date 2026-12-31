@@ -102,7 +102,7 @@ int osk_collision_water_height_in(const OskCollisionWorld *w, const f32 pos[3], 
  * Returns an id > 0, or 0 when out of capacity. */
 u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, const f32 *world,
                                u32 group, u32 owner);
-/* An invisible wall: it stops a capsule; rays (sight, picking, the camera) pass. */
+/* An invisible wall: it stops a capsule; rays (sight, picking, the camera) pass, but osk_collision_raycast_feet. */
 void osk_collision_set_unseen(OskCollisionWorld *w, u32 id);
 void osk_collision_remove_instance(OskCollisionWorld *w, u32 id);
 u32 osk_collision_remove_group(OskCollisionWorld *w, u32 group);
@@ -125,6 +125,10 @@ typedef struct OskRayHit {
 /* dir need not be normalised; distance is in world units. Returns 1 on hit. */
 int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
                           OskRayHit *hit);
+/* What bears a body: an invisible wall counts too, from outside. The original lays such plates over the grates in a floor
+ * (Dragonsreach's cells), whose bars a thin ray falls between. */
+int osk_collision_raycast_feet(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
+                               OskRayHit *hit);
 
 /* Physics: every solid triangle (terrain and static instances, two-sided, world space) touching the box [mn, mx].
  * Writes up to `max`; returns how many it wrote (== max: there may be more). */

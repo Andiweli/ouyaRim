@@ -2590,15 +2590,25 @@ static int solid_here(f32 x, f32 y) {
     if (off < 0) off = getenv("OSK_NO_SETTLE") != NULL;
     return s_solid_ready && !off && (G.loc.cell || (fabsf(x - s_solid_at[0]) < 3500.f && fabsf(y - s_solid_at[1]) < 3500.f));
 }
-static int ground_ray(const OskCollisionWorld *col, f32 x, f32 y, f32 top, f32 len, OskRayHit *out) {
+static int ray_down(const OskCollisionWorld *col, f32 x, f32 y, f32 top, f32 len, OskRayHit *out, int plates) {
     f32 o[3] = {x, y, top}, d[3] = {0, 0, -1};
-    for (int k = 0; k < 3 && osk_collision_raycast(col, o, d, len, out); k++) { /* skip steep hits (rails, walls) */
+    for (int k = 0; k < 3 && (plates ? osk_collision_raycast_feet : osk_collision_raycast)(col, o, d, len, out); k++) { /* skip steep hits (rails, walls) */
         if (out->normal[2] >= ACTOR_WALK_COS) return 1;
         len -= o[2] - (out->point[2] - 1.f);
         o[2] = out->point[2] - 1.f;
         if (len <= 0.f) break;
     }
     return 0;
+}
+static int ground_ray(const OskCollisionWorld *col, f32 x, f32 y, f32 top, f32 len, OskRayHit *out) {
+    const int got = ray_down(col, x, y, top, len, out, 0);
+    if (got && top - out->point[2] <= 2.f * GROUND_STEP) return 1;
+    /* No floor where he is: between the bars of a grate the ray falls into the room below, and the original has an invisible plate on
+     * the grate for that (Dragonsreach's cells, whose prisoner was down in the passages all of a sudden). */
+    OskRayHit plate;
+    if (!ray_down(col, x, y, top, got ? top - out->point[2] : len, &plate, 1)) return got;
+    *out = plate;
+    return 1;
 }
 /* The room an actor's body takes (its skeleton's bounds, unscaled). */
 static const OskBodyShape *body_of(const Actor *a) {
@@ -2724,6 +2734,11 @@ static void put_on(Actor *a, const f32 at[3]) {
     a->on_terrain = 1;
     if ((a->mode == MODE_WALK || a->mode == MODE_TRAVEL) && (a->path_n || a->nav_ticket)) move_to(a, a->goal[0], a->goal[1], a->goal[2]);
 }
+typedef struct Storey { const OskCollisionWorld *col; f32 z; } Storey;
+static int on_storey(void *user, const f32 c[3]) {
+    const Storey *s = (const Storey *)user;
+    return fabsf(c[2] - s->z) < GROUND_STEP && bears((void *)(uintptr_t)s->col, c);
+}
 static void settle(Actor *a, const OskCollisionWorld *col) {
     if (a->fall_v > 0.f || a->hover > 0.f || a->swimming || a->km_on || a->kb_t > 0.f || !solid_here(a->pos[0], a->pos[1]) ||
         G.sets[a->set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM | OSK_ASET_DRAGON)) return;
@@ -2732,9 +2747,12 @@ static void settle(Actor *a, const OskCollisionWorld *col) {
     const f32 gap = below ? a->pos[2] - hit.point[2] : 1e9f;
     if (gap <= GROUND_STEP || held(col, a->pos[0], a->pos[1], a->pos[2])) return;
     f32 at[3];
-    if (gap > FALL_FAR && !a->combat && (sim_of(a) || a->q_moved) &&
-        ((G.loc.cell && osk_nav_footing(a->home, 256.f, bears, (void *)(uintptr_t)col, at)) || /* (indoors he has arrived: not up in the loft) */
-         osk_nav_footing(a->pos, 512.f, bears, (void *)(uintptr_t)col, at) || osk_nav_footing(a->home, 1024.f, bears, (void *)(uintptr_t)col, at))) {
+    const int led = sim_of(a) || a->q_moved;
+    Storey here = {col, a->pos[2]};
+    if (gap > FALL_FAR && !a->combat &&
+        (led ? (G.loc.cell && osk_nav_footing(a->home, 256.f, bears, (void *)(uintptr_t)col, at)) || /* (indoors he has arrived: not up in the loft) */
+                   osk_nav_footing(a->pos, 512.f, bears, (void *)(uintptr_t)col, at) || osk_nav_footing(a->home, 1024.f, bears, (void *)(uintptr_t)col, at)
+             : G.loc.cell && osk_nav_footing(a->pos, 160.f, on_storey, &here, at))) { /* (who strolls stopped a foot over the edge: he keeps to his storey) */
         int ok = 0;
         at[2] = ground_z(col, at[0], at[1], at[2], &ok);
         OSK_LOGI("actor: %08x stood on nothing at %.0f %.0f %.0f, put down at %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1],
