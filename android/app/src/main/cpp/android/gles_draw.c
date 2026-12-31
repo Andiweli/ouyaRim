@@ -414,7 +414,7 @@ void gl_fx_shape(GLuint vb, GLuint ib, u32 indices, const f32 at[3], const f32 m
     f32 mb[8][4];
     memset(mb, 0, sizeof mb);
     memcpy(mb[2], mul, 16);
-    GlProg *p = gl_prog(K_PARTICLE);
+    GlProg *p = gl_prog(K_PARTICLE | ((blend & 15) == 0 ? PF_ADD : 0u)); /* what only adds light takes no mist: its black would become a pale square */
     gl_use(p);
     draw_uniforms(p, M, 0.f, 0);
     if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
@@ -436,7 +436,7 @@ void gl_fx_quads(const void *v, u32 quads, const f32 mul[4], OskGpuTexture t, in
     f32 mb[8][4];
     memset(mb, 0, sizeof mb);
     memcpy(mb[2], mul, 16);
-    GlProg *p = gl_prog(K_PARTICLE);
+    GlProg *p = gl_prog(K_PARTICLE | ((blend & 15) == 0 ? PF_ADD : 0u));
     gl_use(p);
     draw_uniforms(p, id, 0.f, 1);
     if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
