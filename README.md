@@ -56,7 +56,7 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 ## Preparing the game data
 
 The OUYA can't read Skyrim as it is installed: a computer converts it once. Use the
-**[converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0)** for ouyaRim 1.4.0 and 1.4.0a. Data made with 1.1.0 or later still works, but
+**[converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0)** for ouyaRim 1.4.0, 1.4.0a and 1.4.0b. Data made with 1.1.0 or later still works, but
 without what newer converters add: the pictures in books, armour that was invisible when worn, Ulfric's gag, and the cliffs and snow of distant
 mountains. Data of the 1.0.0 converter does not work.
 

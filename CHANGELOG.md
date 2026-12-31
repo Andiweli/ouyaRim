@@ -1,5 +1,15 @@
 # ouyaRim changelog
 
+## 1.4.0b
+
+- High Hrothgar: Master Einarth no longer stands in the wall, not in older saves either. The stream of light from a Greybeard to you is seen while a word is taught, the words on the floor appear and fade, and the phantoms you practise on leave again.
+- Rooms behind some archways are there before you stand in them: in Ustengrav, Korvanjund, Tolvald's Cave, Angarvunde, Ragnvald, Harmugstahl, Forsaken Cave, Forelhost, Haemar's Shame and Dragonsreach.
+- The four statues at the end of Ustengrav wait in the water until they rise.
+- Delphine puts on her armour for the road, and has no bow on her back in the inn. Clothes that a quest gives somebody are worn.
+- You cry out when you are hurt: by falls, blows, arrows, traps and explosions.
+- The map shows an arrow at its edge for a goal outside the view.
+- No bright square around scorch marks and other lights in mist.
+
 ## 1.4.0a
 
 - The film with the Bethesda logo runs before the title, while the game loads. Any button skips it. It is not part of the app: make `intro.mp4` from your own copy of Skyrim (see the README) and put it next to the game data. Without the file everything starts as before.
