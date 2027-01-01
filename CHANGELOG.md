@@ -6,7 +6,7 @@
   - **People walk where the original walks.** They ran nearly everywhere before. Who follows or leads somebody still runs to catch up.
   - Faster with a game played for long: a letter with a name in its title, a full bag and many things moved around took time in every frame.
   - Special Edition: the blue, red and green bars go down again, and the button beside "Talk" has its right size.
-- The game data of 1.5.0 stay as they are, in their folder `ouyaRim-1.5.0` too. Nothing has to be converted again.
+- The game data of 1.5.0 stay as they are. Nothing has to be converted again.
 - ouyaRim-Converter: the corrections of 1.5.1 for converting on Windows with the add-ons or the Special Edition.
 
 ## 1.5.0
@@ -26,7 +26,7 @@
 - A little faster in several places: about 29 instead of 19 to 23 frames a second on the market of Whiterun.
 - New: the **ouyaRim-Converter** for Windows makes the folder for the USB drive from your own Skyrim, without the detour over the Vita's installer.
 - Your saves carry on. Data made for 1.1.0 or later still work, without the add-ons and what else is new. A game saved with the add-ons needs them from then on.
-- New data can lie beside the old: a folder `ouyaRim-1.5.0` on the USB drive is used before `ouyaRim`, and your saves are copied into it at the first start. The old folder is not touched.
+- The folder on the USB drive is called `ouyaRim`, as before. Keep its folder `saves` when you put the new data there: your saved games are in it.
 - Not included, as they are made for the Vita: its graphics modes, its touchscreen buttons and its live shadows.
 
 ## 1.4.0c
