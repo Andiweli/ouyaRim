@@ -685,6 +685,16 @@ void osk_dialogue_settle(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech); i++)
         if (D.speech[i].talk) speech_cut(&D.speech[i]);
 }
+/* One person, one voice: what they can be heard saying by themselves (the greeting as the player came near, a goodbye, a line
+ * of a scene) breaks off where their part in a conversation begins. It went on under it, and Saadia, who opens with the line
+ * she also greets with, asked for news of the Alik'r twice, like an echo. */
+static void speech_give_way(u32 speaker) {
+    struct Speech *s = speech_of(speaker);
+    if (!s || !s->voice) return;
+    osk_audio_stop(s->voice, 0.05f); /* (as short as for a line that is skipped: the next one starts now) */
+    s->voice = 0;
+    speech_cut(s);
+}
 static void speech_say(struct Speech *s) {
     const OskRecInfoResponse *r = &s->r[s->i];
     line_emotion(s->speaker, r);
@@ -1071,6 +1081,7 @@ static void enter_choosing(const OskRecInfo *last) {
 static int say(u32 topic, u32 info) {
     const OskRecInfo *in = info_of(info);
     if (!in) return 0;
+    speech_give_way(D.speaker);
     for (u32 k = 0; k < D.nrumor; k++) /* T-QUEST4: the next ask starts after this rumour */
         if (dial_key(D.rumors[k]) == topic) { D.rumor_next = (k + 1) % D.nrumor; break; }
     const OskRecInfo *src = in;
