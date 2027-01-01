@@ -9,7 +9,7 @@ cp -r "$B"/{bin,lists,licenses,python} "$D/"
 cp "$B/LICENSE" "$D/licenses/OpenSK-Vita.txt"
 cp "$B"/scripts/{convert_all,opensk_install,pak_missing}.py "$D/scripts/"
 cp "$R/converter.py" "$D/ouya/"
-echo "$V (converters of OpenSK-Vita $(head -1 "$B/VERSION" | tr -d '\r'))" > "$D/VERSION"
+echo "$V, with the converters of OpenSK-Vita $(head -1 "$B/VERSION" | tr -d '\r')" > "$D/VERSION"
 printf '%s\r\n' '@echo off' 'chcp 65001 >nul' 'title ouyaRim-Converter' 'cd /d "%~dp0"' \
   '"%~dp0python\python.exe" -X utf8 "%~dp0ouya\converter.py" %*' 'echo.' 'pause' > "$D/ouyaRim-Converter.bat"
 sed 's/$/\r/' "$R/ReadMe-Converter.txt" > "$D/ReadMe.txt"
