@@ -9773,11 +9773,12 @@ static int way_about(const f32 at[3], const f32 c[3]) {
     static f32 pts[OSK_NAV_MAX_PATH][3];
     return osk_nav_find_path(at, c, pts, OSK_NAV_MAX_PATH) != 0;
 }
+/* As high as the place, where somebody is put: in a room itself, not on the stairs to it, whose upper half counts as its storey. */
+static int room_level(const f32 c[3], const f32 at[3], f32 radius) { return fabsf(c[2] - at[2]) <= (DR.interior && radius <= 512.f ? 48.f : 160.f); }
 static int about_foot(void *user, const f32 c[3]) {
     About *b = (About *)user;
     const f32 dx = c[0] - b->at[0], dy = c[1] - b->at[1];
-    const f32 level = DR.interior && b->radius <= 512.f ? 48.f : 160.f; /* (a room: in it, not on the stairs to it, which are its storey from the middle up) */
-    return dx * dx + dy * dy <= b->radius * b->radius && fabsf(c[2] - b->at[2]) <= level && floor_under(c) && b->asked++ < 6u && way_about(b->at, c);
+    return dx * dx + dy * dy <= b->radius * b->radius && room_level(c, b->at, b->radius) && floor_under(c) && b->asked++ < 6u && way_about(b->at, c);
 }
 /* A wall between two places, at the hips and at the head; asked from both sides, many have a face on one only. */
 static int wall_between(const f32 a[3], const f32 b[3]) {
@@ -9810,7 +9811,7 @@ static int q3_storey(void *user, const f32 at[3], const f32 of[3], u32 cell) {
     return !osk_collision_raycast(A.col, o, down, 1024.f, &hit) || fabsf(at[2] - hit.point[2]) <= 160.f;
 }
 /* Arrived by the map, but on another storey: saves have people there. (Not in a large place, a cave goes up and down.) */
-static int storey_wrong(const f32 p[3], const f32 about[3], f32 radius, int there) { return there && DR.interior && radius <= 512.f && fabsf(p[2] - about[2]) > 160.f; }
+static int storey_wrong(const f32 p[3], const f32 about[3], f32 radius, int there) { return there && DR.interior && radius <= 512.f && fabsf(p[2] - about[2]) > 120.f; }
 static int q3_settle(void *user, u32 ref, const f32 about[3], f32 radius, int there, u32 world, u32 cell, const f32 pos[3], f32 *out) {
     (void)user;
     OskActorState as;
@@ -9822,7 +9823,7 @@ static int q3_settle(void *user, u32 ref, const f32 about[3], f32 radius, int th
     const int ok = !storey_wrong(pos, about, radius, there) && can_be(pos, about);
     if (ok && (!here || (!storey_wrong(as.pos, about, radius, there) && can_be(as.pos, about)))) return 1;
     if (here && as.visible && DR.phase == OSK_APP_TRANSITION_NONE) return 0; /* (not before the player's eyes) */
-    if (ok) { memcpy(out, pos, 12); return 2; }
+    if (ok && (radius > 512.f || !DR.interior || room_level(pos, about, radius))) { memcpy(out, pos, 12); return 2; } /* (he stays where he is put: not on the stairs, if he was on his way up) */
     About b = {about, radius, 0};
     if (osk_nav_footing(pos, 700.f, about_foot, &b, out)) return 2;
     b.asked = 0;
