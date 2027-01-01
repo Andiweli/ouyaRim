@@ -9776,7 +9776,8 @@ static int way_about(const f32 at[3], const f32 c[3]) {
 static int about_foot(void *user, const f32 c[3]) {
     About *b = (About *)user;
     const f32 dx = c[0] - b->at[0], dy = c[1] - b->at[1];
-    return dx * dx + dy * dy <= b->radius * b->radius && fabsf(c[2] - b->at[2]) <= 160.f && floor_under(c) && b->asked++ < 6u && way_about(b->at, c);
+    const f32 level = DR.interior && b->radius <= 512.f ? 48.f : 160.f; /* (a room: in it, not on the stairs to it, which are its storey from the middle up) */
+    return dx * dx + dy * dy <= b->radius * b->radius && fabsf(c[2] - b->at[2]) <= level && floor_under(c) && b->asked++ < 6u && way_about(b->at, c);
 }
 /* A wall between two places, at the hips and at the head; asked from both sides, many have a face on one only. */
 static int wall_between(const f32 a[3], const f32 b[3]) {
