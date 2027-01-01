@@ -159,8 +159,8 @@ This is a fork of OpenSK-Vita.
   only the Vita needs.
 - **`android/pc`** is the ouyaRim-Converter: its questions, and `package.sh`, which packs it from OpenSK-Vita's Windows release. The
   programs that convert are OpenSK-Vita's own, unchanged.
-- **Everything else** is OpenSK-Vita 1.5.0 as it was, with the converter. Its own
-  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.5.0/README.md) tells how it works and how to build it for the Vita.
+- **Everything else** is OpenSK-Vita 1.5.1 as it was, with the converter. Its own
+  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.5.1/README.md) tells how it works and how to build it for the Vita.
 
 What changed: [CHANGELOG.md](CHANGELOG.md).
 

@@ -78,6 +78,11 @@ enum {
     OSK_PACKF_IS_TEMPLATE = 1u << 5   /* the record is itself a package template */
 };
 
+/* How somebody goes on a package, by its PKDT (TESV.exe 0x6fdc30): at the speed it names only with the flag "Preferred Speed"
+ * (0x2000), else at a walk; whoever follows or leads runs to catch up besides. Four packages in five name "run" without the
+ * flag, the editor's default. */
+static inline u8 osk_package_speed(u32 pkdt_flags, u8 speed) { return pkdt_flags & 0x2000u ? speed & 3u : 0u; }
+
 typedef struct OskRecPackage {
     u8 proc;            /* OSK_PROC_* */
     u8 loc_type;        /* OSK_PLOC_* */

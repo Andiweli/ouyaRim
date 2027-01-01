@@ -116,7 +116,11 @@ int osk_items_is_npc(u32 base_form);       /* NPC_ */
 /* Row data (cached; the first lookup of a form reads one row + its name). Returns 1 when the form is a known item;
  * unknown forms still fill a MISC placeholder and return 0. */
 int osk_items_get(u32 form, OskItemInfo *out);
-void osk_items_set_name_fn(void (*fn)(u32 form, char *name, u32 cap)); /* a name with a quest's in it ("Letter from <Alias=Enemy>") */
+int osk_items_get_plain(u32 form, OskItemInfo *out); /* the same, a name of a quest's not filled in: cheap */
+f32 osk_items_weight(u32 form, u32 *kind, s32 *armor_type); /* of one; remembered for all that a bag can hold (kind, armor_type: as OskItemInfo, may be NULL) */
+/* a name with a quest's in it ("Letter from <Alias=Enemy>"); `gen` changes whenever the names may (NULL: asked every time) */
+void osk_items_set_name_fn(void (*fn)(u32 form, char *name, u32 cap), u32 (*gen)(void));
+u32 osk_items_names_made(void); /* how often `fn` was asked (tests) */
 int osk_item_shown(u32 form); /* 0 = not playable: in no list, nobody can take it. Scripts may still give it to the player (cuffs) */
 const char *osk_item_kind_name(u8 kind);
 const char *osk_item_category_name(u32 cat);

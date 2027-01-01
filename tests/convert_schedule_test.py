@@ -145,5 +145,33 @@ class Schedule(unittest.TestCase):
         self.assertEqual(set(times), {"relayout"})
 
 
+class LineEnds(unittest.TestCase):
+    """The tools read their lists byte for byte: with Windows' line ends they look for "skeleton.hkx\\r"."""
+
+    def test_dlc_lists(self):
+        lists = os.path.join(os.path.dirname(os.path.abspath(c.__file__)), "..", "tools", "oskc", "lists")
+        old = os.environ.get("OSKC_PLUGINS")
+        os.environ["OSKC_PLUGINS"] = "Skyrim.esm,Update.esm,Dawnguard.esm,HearthFires.esm,Dragonborn.esm"
+        try:
+            with tempfile.TemporaryDirectory() as out:
+                conv = Fake(out)
+                conv.lists = lists
+                for name in sorted(os.listdir(os.path.join(lists, "dlc"))):
+                    made = conv.list_of(name, out)
+                    self.assertNotEqual(made, os.path.join(lists, name))
+                    with open(made, "rb") as f:
+                        text = f.read()
+                    self.assertNotIn(b"\r", text, name)
+                    self.assertTrue(text.endswith(b"\n"), name)
+        finally:
+            os.environ.pop("OSKC_PLUGINS") if old is None else os.environ.__setitem__("OSKC_PLUGINS", old)
+
+    def test_every_text_file(self):
+        with open(c.__file__, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                if re.search(r"""open\(.*["'](w|a|x)t?["']""", line):
+                    self.assertIn("newline=", line, f"convert_all.py:{n}")
+
+
 if __name__ == "__main__":
     unittest.main()

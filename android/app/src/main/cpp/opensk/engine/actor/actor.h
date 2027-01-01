@@ -191,6 +191,7 @@ u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 void osk_actors_set_shadow_want(int want); /* 0 = skip offscreen shadow-only palettes on non-shadow frames (default 1) */
 u32 osk_actors_build_shadow_casters(const OskFrameView *view, f32 radius, OskDrawList *out);
 const OskActorStats *osk_actors_stats(void);
+void osk_actors_gaits(u32 *walk, u32 *run); /* people on foot outside a fight: how many of them walk, and run */
 /* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;
  * 0 = every actor fully sunlit (the pre-T-CHARS3 look, A/B). */
 void osk_actors_set_sun_probe(int on);

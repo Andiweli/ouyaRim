@@ -384,8 +384,10 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                     printf("script: LOADER %4.1f s: put off %u, shapes %u, handles %u, shares %u, trims %u, reads %u, handles %u us; %u trims so far\n", (double)SC.waited, (unsigned)(rp[0] / frames), (unsigned)(rp[1] / frames),
                            (unsigned)(rp[2] / frames), (unsigned)(rp[3] / frames), (unsigned)(rp[4] / frames), (unsigned)(rp[5] / frames), (unsigned)(rp[6] / frames), (unsigned)osk_res_stats()->tex_trims);
                     for (int i = 0; i < 10; i++) ppl[i] /= frames;
-                    printf("script: PEOPLE %4.1f s: %u, %u in sight, %u posed, %u limp; update %u us: poses %u in %u, ways %u, those far off %u; drawn %u us\n", (double)SC.waited,
-                           (unsigned)ppl[0], (unsigned)ppl[1], (unsigned)ppl[2], (unsigned)ppl[3], (unsigned)ppl[4], (unsigned)ppl[5], (unsigned)ppl[6], (unsigned)ppl[7], (unsigned)ppl[8], (unsigned)ppl[9]);
+                    unsigned gait[2];
+                    osk_actors_gaits(&gait[0], &gait[1]);
+                    printf("script: PEOPLE %4.1f s: %u, %u in sight, %u posed, %u limp; update %u us: poses %u in %u, ways %u, those far off %u; drawn %u us; %u walk, %u run\n", (double)SC.waited,
+                           (unsigned)ppl[0], (unsigned)ppl[1], (unsigned)ppl[2], (unsigned)ppl[3], (unsigned)ppl[4], (unsigned)ppl[5], (unsigned)ppl[6], (unsigned)ppl[7], (unsigned)ppl[8], (unsigned)ppl[9], gait[0], gait[1]);
                     from = SC.waited, dsum = gsum = 0., dmax = gmax = 0.f, frames = slow = samples = draws = 0;
                 }
             }
@@ -556,6 +558,14 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             printf("script: GPU %.2f ms, without mirrors %.2f ms, their vertices alone %.2f ms (%u, %u, %u frames), %u mirrors, %u draws\n", sum[1] / (cnt[1] ? cnt[1] : 1u), sum[0] / (cnt[0] ? cnt[0] : 1u),
                    sum[2] / (cnt[2] ? cnt[2] : 1u), (unsigned)cnt[1], (unsigned)cnt[0], (unsigned)cnt[2], (unsigned)seen, (unsigned)osk_gfx_stats()->draw_calls);
 #endif
+        } else if (!strcmp(cmd, "gaits")) { /* T: for T seconds, how many people outside a fight walk, and run, on average */
+            static u32 sum[2], n;
+            u32 w, r;
+            if (SC.waited == 0.f) sum[0] = sum[1] = n = 0;
+            osk_actors_gaits(&w, &r);
+            sum[0] += w, sum[1] += r, n++;
+            if (SC.waited < (f32)atof(a)) return 0;
+            printf("script: GAITS %.2f walk, %.2f run of %u\n", (double)sum[0] / n, (double)sum[1] / n, (unsigned)osk_actors_stats()->active);
         } else if (!strcmp(cmd, "walk")) {
             SC.walks = SC.waited < (f32)atof(a);
             if (SC.walks) return 0;

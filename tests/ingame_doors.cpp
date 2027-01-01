@@ -99,8 +99,8 @@ void follow(const Case &k, const std::vector<u8> &first) {
         }
         if (!ig_travel(k.world, k.cell, k.at, 0.f)) { IG_CHECK(false, "%s: the place", k.what); return; }
         if (day) hour(k.hour); // (who should go had been put at the end of his way: this time before the player's eyes)
-        g = somebody_leaves(1800);
-        for (int n = 0; n < 6 && g.ref && !(k.to_cell ? g.cell == k.to_cell : k.to_world ? g.world == k.to_world : true); n++) g = somebody_leaves(1800);
+        g = somebody_leaves(5400);
+        for (int n = 0; n < 6 && g.ref && !(k.to_cell ? g.cell == k.to_cell : k.to_world ? g.world == k.to_world : true); n++) g = somebody_leaves(5400);
     }
     if (!g.ref) { IG_CHECK(false, "%s: somebody goes through a door", k.what); return; }
     if (k.saved) IG_CHECK(back(ig_save()), "%s: saved and loaded", k.what);

@@ -134,7 +134,7 @@ static void paces(IgV3 at, f32 hd) {
     IG_CHECK(b != 0, "a bandit to slow");
     if (!b) return;
     heal();
-    ig_until(200, [&] { OskActorState s; const IgV3 p = ig_player(); aim_at(b, 1); return osk_actors_get_loaded(b, &s) && std::hypot(s.pos[0] - p.x, s.pos[1] - p.y) < 1150.f; });
+    ig_until(600, [&] { OskActorState s; const IgV3 p = ig_player(); aim_at(b, 1); return osk_actors_get_loaded(b, &s) && s.combat == 4 && std::hypot(s.pos[0] - p.x, s.pos[1] - p.y) < 1150.f; }), ig_idle(20); // (it walks up until it has seen him)
     const f32 was = comes_on(b);
     // (a Nord's is 25: what resists the frost and the spell resists the slowing, TESV.exe 0x6e93d0)
     const f32 slow = 50.f * (1.f - app_magic_npc_resists(b, 43) / 100.f) * (1.f - app_magic_npc_resists(b, 44) / 100.f), want = (1.f - slow / 100.f) * was;

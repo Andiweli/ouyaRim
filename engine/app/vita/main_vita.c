@@ -1515,7 +1515,9 @@ static void hud_art_load(const char *pak_root) {
     }
     u32 n = (u32)osk_file_size(&f);
     u8 *buf = n ? (u8 *)malloc(n) : NULL;
-    if (!buf || osk_file_read_at(&f, 0, buf, n) != (s64)n || osk_hud_set_art(buf, n) != 0) {
+    const int read = buf && osk_file_read_at(&f, 0, buf, n) == (s64)n;
+    if (read) osk_hud_mend_art(buf, n);
+    if (!read || osk_hud_set_art(buf, n) != 0) {
         OSK_LOGW("hud: hud.osk invalid (%u bytes), rect HUD", (unsigned)n);
         osk_file_close(&f);
         free(buf);

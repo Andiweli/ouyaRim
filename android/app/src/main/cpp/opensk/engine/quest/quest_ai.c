@@ -54,6 +54,7 @@ static int tab_ok(const void *t, u32 fourcc, u32 row) {
 static const OskRecPkai *pkai_of(const OskQuestSys *qs, u32 pkg) {
     return qs->t.pkai && pkg ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, pkg) : NULL;
 }
+static u8 goes_at(const OskRecPkai *p) { return p ? osk_package_speed(p->pkdt_flags, p->speed) : 0; }
 static const OskRecPkaiLeaf *leaves_of(const OskQuestSys *qs, const OskRecPkai *p) {
     return (const OskRecPkaiLeaf *)osk_rec_list(qs->t.pkai, p->leaves, 5);
 }
@@ -828,7 +829,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     a->walking = a->ghost = a->here = 0;
     { AiProcAux *ax = ai_aux(qs, a); if (ax) ax->esc_t = 0.f, ax->esc_waits = ax->fol_on = 0; }
     a->radius = 128.f;
-    a->speed = p ? p->speed : 0;
+    a->speed = goes_at(p);
     Spot cur;
     if (ref_spot(qs, a->ref, &cur)) { memcpy(a->goal, cur.pos, 12); a->goal_world = cur.world; a->goal_cell = cur.cell; }
     const u32 prev_perch = a->fly == OSK_QAI_FLY_SITS ? a->fly_perch : 0;
@@ -2428,7 +2429,7 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         a->goal_world = to.world;
         a->goal_cell = to.cell;
         const OskRecPkai *p = pkai_of(qs, a->pkg);
-        a->speed = d > 640.f ? 2 : p ? p->speed : 0; /* runs to catch up */
+        a->speed = d > (a->speed == 2 ? 320.f : 640.f) ? 2 : goes_at(p); /* runs to catch up, and until he is close again (0x6fdc30) */
         /* TESV.exe 0x005C62A0, 0x005C7930: off once they are farther than Max Radius, and on until within Min Radius (128 and
          * 256 where the package names none). With one distance for both he set off and stopped at every step of theirs. */
         f32 lo = 128.f, hi = 256.f;
@@ -2637,14 +2638,14 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                 }
                 if (ahead) {
                     near = 1;
-                    a->speed = d > behind ? 2 : p ? p->speed : 0;
+                    a->speed = d > behind ? 2 : goes_at(p);
                 } else {
                     near = d < wait;
-                    a->speed = p ? p->speed : 0;
+                    a->speed = goes_at(p);
                 }
             } else {
                 near = same && d < wait;
-                a->speed = p ? p->speed : 0;
+                a->speed = goes_at(p);
             }
         }
         if (ax && dt > 0.f) { /* it is decided once a second and holds until then: he set off and stopped again several times a second */

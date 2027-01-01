@@ -101,6 +101,7 @@ OskResult osk_items_init(void) {
 void osk_items_shutdown(void) {
     if (!D.init) return;
     for (int i = 0; i < T_COUNT; i++) osk_rec_lookup_close(&D.t[i]);
+    inv_items_forget();
     memset(&D, 0, sizeof D);
 }
 
@@ -309,12 +310,63 @@ static int load_info(u32 form, OskItemInfo *o) {
     return 0;
 }
 
-void inv_items_forget(void) { memset(D.cache, 0, sizeof D.cache); }
-/* "Letter from <Alias=Enemy>": whoever knows the quests fills the name in */
+/* What each thing weighs. The whole bag is weighed several times a frame, and a full one holds twice as many sorts as D.cache
+ * has room for: each of them was read from its record again and again (1.8 times a whole new game's frame for 1000 sorts). */
+#define WEIGHT_N 2048u
+static struct { u32 form; f32 weight; u8 kind; s8 armor_type; } s_weight[WEIGHT_N];
+void inv_items_forget(void) {
+    memset(D.cache, 0, sizeof D.cache);
+    memset(s_weight, 0, sizeof s_weight);
+}
+f32 osk_items_weight(u32 form, u32 *kind, s32 *armor_type) {
+    const u32 base = osk_item_base(form), first = (base * 2654435761u) >> 21; /* 11 bits: WEIGHT_N */
+    u32 h = first;
+    for (u32 p = 0; p < 16u && s_weight[h].form && s_weight[h].form != base; p++) h = (h + 1u) & (WEIGHT_N - 1u);
+    if (s_weight[h].form && s_weight[h].form != base) h = first; /* no room near: the first one goes */
+    if (s_weight[h].form != base || !base) {
+        OskItemInfo it;
+        osk_items_get_plain(base, &it);
+        s_weight[h].weight = it.weight, s_weight[h].kind = (u8)it.kind, s_weight[h].armor_type = (s8)it.armor_type;
+        s_weight[h].form = D.init ? base : 0;
+    }
+    if (kind) *kind = s_weight[h].kind;
+    if (armor_type) *armor_type = s_weight[h].armor_type;
+    return s_weight[h].weight;
+}
+/* "Letter from <Alias=Enemy>": whoever knows the quests fills the name in. That goes through the aliases of every quest (13 ms on
+ * the Vita), and what the player carries is asked for several times a frame: a name is kept as long as `gen` stays the same. */
+#define SAID_N 32u
 static void (*s_name_fn)(u32 form, char *name, u32 cap);
-void osk_items_set_name_fn(void (*fn)(u32 form, char *name, u32 cap)) { s_name_fn = fn; }
+static u32 (*s_name_gen)(void);
+static struct { u32 form, gen; char name[OSK_NAME_LEN]; } s_said[SAID_N];
+static u32 s_said_next, s_names_made;
+static int s_no_name;
+void osk_items_set_name_fn(void (*fn)(u32 form, char *name, u32 cap), u32 (*gen)(void)) {
+    s_name_fn = fn, s_name_gen = gen;
+    memset(s_said, 0, sizeof s_said);
+}
+u32 osk_items_names_made(void) { return s_names_made; }
 static void named(OskItemInfo *out, int tagged) {
-    if (tagged && s_name_fn) s_name_fn(out->form, out->name, sizeof out->name);
+    if (!tagged || !s_name_fn || s_no_name) return;
+    const u32 gen = s_name_gen ? s_name_gen() : 0;
+    u32 at = SAID_N;
+    for (u32 i = 0; i < SAID_N && at == SAID_N; i++)
+        if (s_said[i].form == out->form) at = i;
+    if (at < SAID_N && s_name_gen && s_said[at].gen == gen) {
+        memcpy(out->name, s_said[at].name, sizeof out->name);
+        return;
+    }
+    if (at == SAID_N) at = s_said_next++ % SAID_N;
+    s_name_fn(out->form, out->name, sizeof out->name), s_names_made++;
+    s_said[at].form = out->form, s_said[at].gen = gen;
+    memcpy(s_said[at].name, out->name, sizeof out->name);
+}
+/* All but the name a quest gives it. */
+int osk_items_get_plain(u32 form, OskItemInfo *out) {
+    s_no_name++;
+    const int known = osk_items_get(form, out);
+    s_no_name--;
+    return known;
 }
 int osk_items_get(u32 form, OskItemInfo *out) {
     const OskMadeItem *made = osk_item_made(form);

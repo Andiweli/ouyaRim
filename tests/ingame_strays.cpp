@@ -122,6 +122,14 @@ void ig_strays(const std::string &data) {
     ig_console("tgm"), ig_idle(30);
     const u32 after = days_after_the_player();
     IG_CHECK(!after, "nobody's day leads to wherever the player is (%u do)", after);
+    { // most of the day's rounds are marked "run", but that counts only with the flag "Preferred Speed": home from the market they walk
+        u32 walk = 0, run = 0;
+        IG_CHECK(ig_travel(0x1A26F, 0, {24147.f, -5097.f, -2965.f}, 0.f), "Whiterun");
+        ig_console("set gamehour to 19.9"), ig_idle(240);
+        for (int i = 0; i < 450; i++) { u32 w, r; ig_idle(1), osk_actors_gaits(&w, &r), walk += w, run += r; }
+        IG_CHECK(walk > 900 && !run, "its people walk home in the evening (%.1f walk, %.1f run)", (double)walk / 450., (double)run / 450.);
+        ig_console("set gamehour to 12");
+    }
     IG_CHECK(ig_travel(0, BARROW, WEB, 0.f), "to the barrow");
     ig_idle(300);
     const std::vector<u32> there = people();
@@ -149,7 +157,7 @@ void ig_strays(const std::string &data) {
         f32 at[3], rot[3];
         u32 w = 0, c = 0;
         IG_CHECK(osk_quest_ref_moved(ig_qs(), ARCADIA, at, rot, &w, &c) && c == KEEP, "Arcadia is put into the keep");
-        IG_CHECK(ig_until(6000, [&] { return !osk_quest_ref_moved(ig_qs(), ARCADIA, at, rot, &w, &c) || c == SHOP; }), "and goes home from there");
+        IG_CHECK(ig_until(18000, [&] { return !osk_quest_ref_moved(ig_qs(), ARCADIA, at, rot, &w, &c) || c == SHOP; }), "and goes home from there");
         IG_CHECK(back(save, 300), "the barrow's game again");
     }
     crimes(save);

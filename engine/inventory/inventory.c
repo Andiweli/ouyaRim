@@ -150,9 +150,7 @@ f32 osk_inv_weight(const OskInventory *inv) {
     f32 w = 0.f;
     for (u32 i = 0; inv && i < inv->n; i++) {
         if (inv->s[i].kind == OSK_ITEM_GOLD) continue;
-        OskItemInfo it;
-        osk_items_get(inv->s[i].form, &it);
-        w += it.weight * (f32)inv->s[i].count;
+        w += osk_items_weight(inv->s[i].form, NULL, NULL) * (f32)inv->s[i].count;
     }
     return w;
 }
@@ -166,15 +164,15 @@ f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weig
     const OskPerkOwner *po = s_perks && inv == osk_inv_player() ? s_perks : NULL;
     for (u32 i = 0; inv && i < inv->n; i++) {
         if (inv->s[i].kind == OSK_ITEM_GOLD) continue;
-        OskItemInfo it;
-        osk_items_get(inv->s[i].form, &it);
-        s32 cnt = inv->s[i].count;
-        if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && it.kind == OSK_ITEM_ARMOR && cnt > 0) {
-            int free_worn = (it.armor_type == 1 && weightless_heavy) || (it.armor_type == 0 && weightless_light);
+        u32 kind = 0;
+        s32 armor_type = 0, cnt = inv->s[i].count;
+        const f32 each = osk_items_weight(inv->s[i].form, &kind, &armor_type);
+        if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && kind == OSK_ITEM_ARMOR && cnt > 0) {
+            int free_worn = (armor_type == 1 && weightless_heavy) || (armor_type == 0 && weightless_light);
             if (free_worn) cnt -= 1;
-            else if (po) cnt -= 1, w += osk_pperk_armor_weight(po, osk_item_base(inv->s[i].form), it.weight); /* the worn one alone */
+            else if (po) cnt -= 1, w += osk_pperk_armor_weight(po, osk_item_base(inv->s[i].form), each); /* the worn one alone */
         }
-        if (cnt > 0) w += it.weight * (f32)cnt;
+        if (cnt > 0) w += each * (f32)cnt;
     }
     return w;
 }

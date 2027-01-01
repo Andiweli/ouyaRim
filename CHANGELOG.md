@@ -1,5 +1,14 @@
 # ouyaRim changelog
 
+## 1.5.1
+
+- Engine updated to OpenSK-Vita 1.5.1, with everything of ouyaRim 1.5.0 still in it:
+  - **People walk where the original walks.** They ran nearly everywhere before. Who follows or leads somebody still runs to catch up.
+  - Faster with a game played for long: a letter with a name in its title, a full bag and many things moved around took time in every frame.
+  - Special Edition: the blue, red and green bars go down again, and the button beside "Talk" has its right size.
+- The game data of 1.5.0 stay as they are, in their folder `ouyaRim-1.5.0` too. Nothing has to be converted again.
+- ouyaRim-Converter: the corrections of 1.5.1 for converting on Windows with the add-ons or the Special Edition.
+
 ## 1.5.0
 
 - Engine updated to OpenSK-Vita 1.5.0. Everything ouyaRim corrected or added is still in it, 1.4.0c included. The most noticeable of it:

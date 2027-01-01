@@ -694,6 +694,13 @@ bool bake_meter(Interface &ui, const SwfMovie &mv, const std::string &name, cons
     };
     int f0, f1, h0, h1;
     diff_cols(full.img, empty.img, f0, f1);
+    {  // (the Special Edition once: another clip lay over the bar, and it looked full however empty it was)
+        const size_t at = ((size_t)(H / 2) * full.img.w + W / 4) * 4, ae = ((size_t)(H / 2) * empty.img.w + W / 4) * 4;
+        if (!memcmp(&full.img.px[at], &empty.img.px[ae], 4)) {
+            fprintf(stderr, "osk-hud: bake %s: looks the same full and empty\n", name.c_str());
+            return false;
+        }
+    }
     diff_cols(half.img, empty.img, h0, h1);
     full.name = name + "_full";
     empty.name = name + "_empty";
@@ -1066,7 +1073,7 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     std::vector<Placed> sp;
     std::vector<std::string> no_hide;
     // Compass: frame (strip hidden), direction strip (unmasked), mask window.
-    bake_instance(ui, *mv, "compass_frame", R + "CompassShoutMeterHolder.Compass", 0, {}, {"DirectionRect", "CompassMask_mc"},
+    bake_instance(ui, *mv, "compass_frame", R + "CompassShoutMeterHolder.Compass", 0, {}, {"DirectionRect", "CompassMask_mc", "CompassTemperatureHolderInstance"},
                   sp);
     {
         SwfMatrix cw, dw0, dw1, mw;
@@ -1140,7 +1147,9 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
             }
         }
     }
-    std::vector<std::string> flash = {"MagickaFlashInstance", "StaminaFlashInstance"};
+    // (the Special Edition's movie has Survival Mode's loss over each bar, full as it stands there: it would hide the bar)
+    std::vector<std::string> flash = {"MagickaFlashInstance", "StaminaFlashInstance", "HealthPenaltyMeter_mc", "MagickaPenaltyMeter_mc",
+                                      "StaminaPenaltyMeter_mc"};
     bake_meter(ui, *mv, "health", R + "Health", 99, "HealthLeft", 0, 199, flash, sp);
     bake_meter(ui, *mv, "magicka", R + "Magica", 39, "MagickaMeter_mc", 0, 199, flash, sp);
     bake_meter(ui, *mv, "stamina", R + "Stamina", 39, "StaminaMeter_mc", 0, 199, flash, sp);
@@ -1221,7 +1230,9 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
         if (!bm) continue;
         Placed p;
         p.name = "btn_" + n.substr(0, n.size() - 4);
-        int w = std::max(1, (int)std::lround(bm->w * kScale)), h = std::max(1, (int)std::lround(bm->h * kScale));
+        // (32 stage pixels high; the Special Edition draws them with twice as many)
+        const float k = kScale * 32.f / (float)bm->h;
+        int w = std::max(1, (int)std::lround(bm->w * k)), h = std::max(1, (int)std::lround(bm->h * k));
         p.img.w = w;
         p.img.h = h;
         p.img.px.assign((size_t)w * h * 4, 0);

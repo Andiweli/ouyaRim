@@ -130,7 +130,9 @@ static void hud_art(const char *data) {
     const long n = ftell(f);
     rewind(f);
     u8 *buf = n > 0 ? (u8 *)malloc((size_t)n) : NULL; /* the HUD keeps it */
-    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n || osk_hud_set_art(buf, (u32)n)) {
+    const int read = buf && fread(buf, 1, (size_t)n, f) == (size_t)n;
+    if (read) osk_hud_mend_art(buf, (u32)n);
+    if (!read || osk_hud_set_art(buf, (u32)n)) {
         free(buf);
         fclose(f);
         return;

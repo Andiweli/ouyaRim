@@ -23,6 +23,7 @@
 #define NEAR_RADIUS 2600.f
 #define NEAR_EVERY 8u
 #define MOVED_MAX OSK_WORLD_PHYS_REFS
+#define MOVED_KEYS 4096u
 #define CHARS_MAX 64u
 #define SCRIPTED_MAX 64u
 #define MOTION_OV_MAX 64u
@@ -62,6 +63,7 @@ static struct {
     f32 near_rmax;
     u32 nnear;
     Moved mv[MOVED_MAX];
+    u16 mv_in[MOVED_KEYS]; /* how many of `mv` have this key: the quests ask for hundreds of references a frame, and hardly one was ever moved */
     u32 nmv;
     MotionOv motion_ov[MOTION_OV_MAX];
     u32 nmotion_ov;
@@ -126,6 +128,7 @@ void app_phys_shutdown(void) {
 void app_phys_reset(void) {
     osk_phys_clear();
     M.nmv = 0;
+    memset(M.mv_in, 0, sizeof M.mv_in);
     M.nmotion_ov = 0;
     for (u32 i = 0; i < M.ncand; i++) M.cand[i].moved = -1;
     osk_world_set_phys_refs(NULL, 0);
@@ -150,7 +153,9 @@ static s32 cand_find(u32 ref_form) {
         if (M.cand[i].ref_form == ref_form) return (s32)i;
     return -1;
 }
+static u32 moved_key(u32 ref_form) { return (ref_form * 2654435761u) >> 20; } /* 12 bits: MOVED_KEYS */
 static s32 moved_find(u32 ref_form) {
+    if (!M.mv_in[moved_key(ref_form)]) return -1;
     for (u32 i = 0; i < M.nmv; i++)
         if (M.mv[i].ref_form == ref_form) return (s32)i;
     return -1;
@@ -158,6 +163,7 @@ static s32 moved_find(u32 ref_form) {
 
 static void moved_drop(u32 i) {
     Moved *m = &M.mv[i];
+    M.mv_in[moved_key(m->ref_form)]--;
     if (m->body) osk_phys_remove(m->body);
     if (m->cand) M.cand[m->cand - 1].moved = -1;
     if (i != --M.nmv) {
@@ -286,6 +292,7 @@ void app_phys_load(const OskSaveImage *img) {
         if (!ok) continue;
         Moved *m = &M.mv[M.nmv++];
         memset(m, 0, sizeof *m);
+        M.mv_in[moved_key(o.ref)]++;
         m->ref_form = o.ref, m->cell_form = o.cell, m->off = 1, m->wake = (o.flags & PHYS_F_AWAKE) != 0;
         memcpy(m->world, o.world, sizeof m->world);
         const s32 ci = cand_find(o.ref); /* (its cell can be loaded already) */
@@ -338,6 +345,7 @@ static u32 body_of(u32 ci, int wake) {
         }
         Moved *m = &M.mv[M.nmv];
         memset(m, 0, sizeof *m);
+        M.mv_in[moved_key(k->ref_form)]++;
         m->cell_form = k->cell_form, m->ref_form = k->ref_form;
         m->cand = ci + 1;
         ref_world(k, m->world);

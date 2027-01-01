@@ -1177,8 +1177,10 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
     if (list_path) {
         std::ifstream in(list_path);
         std::string l;
-        while (std::getline(in, l))
+        while (std::getline(in, l)) {
+            while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
             if (!l.empty() && l[0] != '#') lines.push_back(l);
+        }
     } else {
         lines = anim_builtin_lines("all");
     }

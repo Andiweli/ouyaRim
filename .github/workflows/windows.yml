@@ -31,10 +31,15 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-ffmpeg
       - name: No OpenGL in the engine
         run: sh scripts/check_no_gl.sh .
       - name: Build (converters, osk-view, tests)
         run: cmake --preset host && cmake --build --preset host
+      - name: Thousands of ffmpeg runs side by side (a stand-in, then the real one), as the voices need them
+        run: |
+          time ./build/host/tests/test_oskc_ffmpeg_pipes.exe 400
+          time ./build/host/tests/test_oskc_ffmpeg_pipes.exe 20 "$(cygpath -m "$(which ffmpeg.exe)")"
       - name: Host tests
         # some tests write to /tmp, which a Windows program reads as \tmp on the current drive
         run: |
@@ -66,6 +71,7 @@ jobs:
       - name: Conversion script and installer start
         run: |
           python -X utf8 scripts/convert_all.py --list; if ($LASTEXITCODE -ne 0) { exit 1 }
+          python -I -X utf8 scripts/convert_all.py --list; if ($LASTEXITCODE -ne 0) { exit 1 }  # (as the release's own Python: no modules from beside the script)
           # no Skyrim here: it must stop with its message and "@@ END fail"
           $o = python -X utf8 scripts/convert_all.py --data "$env:RUNNER_TEMP\nothing" --out "$env:RUNNER_TEMP\out" 2>&1
           if ($LASTEXITCODE -ne 1 -or -not ($o -match "no Skyrim.esm")) { $o; exit 1 }

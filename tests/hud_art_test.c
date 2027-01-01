@@ -71,7 +71,40 @@ static void composite(const u8 *file, const OskHudList *l, float *img) {
     }
 }
 
+/* hud.osk as 1.5.0 made it from the Special Edition: a red bar over every meter, full and empty, and buttons twice as large */
+static void test_mend(void) {
+    enum { W = 256, H = 128, N = 4 };
+    static const char *const names[N] = {"btn_PS3_A", "crosshair", "magicka_empty", "magicka_full"};
+    const u32 px_at = (u32)(sizeof(OskHudFile) + sizeof(OskHudImage) + N * sizeof(OskHudSprite));
+    const u32 size = px_at + W * H * 4u;
+    u8 *b = (u8 *)calloc(1, size), *was = (u8 *)malloc(size);
+    OskHudFile *h = (OskHudFile *)(void *)b;
+    h->magic = OSK_HUD_FILE_MAGIC, h->version = OSK_HUD_FILE_VERSION, h->image_count = 1, h->sprite_count = N;
+    h->images_off = sizeof *h, h->sprites_off = h->images_off + (u32)sizeof(OskHudImage), h->fonts_off = h->glyphs_off = px_at;
+    *(OskHudImage *)(void *)(b + h->images_off) = (OskHudImage){W, H, OSK_HUD_IMG_RGBA8, 1, 0, px_at, W * H * 4u};
+    OskHudSprite *s = (OskHudSprite *)(void *)(b + h->sprites_off);
+    for (int i = 0; i < N; i++) snprintf(s[i].name, sizeof s[i].name, "%s", names[i]);
+    s[0].w = s[0].h = 48;
+    s[1].u = 60, s[1].w = s[1].h = 48;
+    for (int i = 2; i < N; i++) s[i].v = (u16)(50 + 20 * (i - 2)), s[i].w = 217, s[i].h = 17, s[i].fill_x0 = 16.f, s[i].fill_x1 = 201.f;
+    for (u32 i = 0; i < W * H; i++) memcpy(b + px_at + i * 4u, i / W < 50u ? "\xC8\xC8\xC8\xFF" : "\x5A\x0C\x0C\xFF", 4);
+    memcpy(was, b, size);
+    osk_hud_mend_art(b, size);
+#define MEND_PX(i, x, y) (b + px_at + ((s[i].v + (y)) * W + s[i].u + (x)) * 4)
+    CHECK(s[0].w == 24 && s[0].h == 24 && s[1].w == 48 && MEND_PX(0, 5, 5)[0] == 200);
+    CHECK(MEND_PX(3, 100, 8)[2] > 2 * MEND_PX(3, 100, 8)[0]);       /* magicka is blue */
+    CHECK(MEND_PX(2, 100, 8)[0] < 40 && MEND_PX(2, 100, 8)[3] < 200); /* and empty is empty */
+    CHECK(!memcmp(MEND_PX(3, 5, 8), "\x5A\x0C\x0C\xFF", 4));         /* its frame is left alone */
+    memcpy(was, b, size);
+    osk_hud_mend_art(b, size);
+    CHECK(!memcmp(was, b, size)); /* what is right stays as it is */
+#undef MEND_PX
+    osk_hud_set_art(NULL, 0);
+    free(b), free(was);
+}
+
 int main(void) {
+    test_mend();
     char def[512];
     const char *path = getenv("OSK_HUD_OSK");
     if (!path) {

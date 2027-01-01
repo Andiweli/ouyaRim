@@ -220,6 +220,13 @@ static void notes() {
     ig_idle(120);
     const std::string bounty = read(0x95129, &lost);
     IG_CHECK(bounty.find("<Alias") == std::string::npos && bounty.find("Balgruuf") != std::string::npos && bounty.find("Whiterun") != std::string::npos, "a bounty letter names the hold and the place: %.200s", bounty.c_str());
+    { // the names in the names of things he carries ("Letter from <Alias=Enemy>") took 13 ms of every frame on the Vita
+        for (const char *c : {"player.additem 71443 1", "player.additem 71442 1", "player.additem 95129 1"}) ig_console(c);
+        ig_idle(60);
+        const u32 was = osk_items_names_made();
+        ig_idle(600);
+        IG_CHECK(osk_items_names_made() - was <= 60, "whose names stand on his letters is not asked every frame (%u times in 600)", (unsigned)(osk_items_names_made() - was));
+    }
     ig_console("stopquest BQ01"), ig_idle(900);
     IG_CHECK(read(0x95129, &lost) == bounty, "and still does when its quest is over");
 }

@@ -184,6 +184,7 @@ void osk_hud_init(OskHud *h);
  * outlive its use). Returns 0, or -1 when the file is not a valid OSKU v1 (the rect HUD stays in use). NULL
  * restores the rect HUD. Process-wide (one HUD). */
 int osk_hud_set_art(const void *file, u32 size);
+void osk_hud_mend_art(void *file, u32 size); /* before osk_hud_set_art and the upload of its pictures: what 1.5.0 converted wrongly from the Special Edition */
 /* The validated art file (NULL when none): the app uploads its images (OskHudFile images_off) once. */
 const void *osk_hud_art(void);
 u32 osk_hud_art_size(void); /* T-GLITCH3: bytes of the active hud.osk (0 = none), for read-only views */

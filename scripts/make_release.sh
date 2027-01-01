@@ -208,13 +208,23 @@ if [ "$WINDOWS" = 1 ]; then
   step "check the Windows release"
   for t in $TOOLS osk-view; do [ -f "$WSTAGE/bin/$t.exe" ] || die "bin/$t.exe missing"; done
   python3 -m py_compile "$WSTAGE/scripts/opensk_install.py" "$WSTAGE/scripts/convert_all.py"
+  # The bundled Python has a ._pth file: like -I it does not look for modules beside the script (1.5.0 went out without that check).
+  python3 -I "$WSTAGE/scripts/convert_all.py" --list >/dev/null || die "convert_all.py does not start in the bundled Python"
+  (cd "$WSTAGE" && python3 -I scripts/opensk_install.py status >/dev/null) || die "the installer does not start in the bundled Python"
   rm -rf "$WSTAGE/scripts/__pycache__"
   WINE="${OSK_WINE:-$(command -v wine || command -v wine64 || true)}"
+  WHISKY="$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64"
+  if [ -z "$WINE" ] && [ -x "$WHISKY" ]; then WINE="$WHISKY"; fi
   if [ -n "$WINE" ]; then  # Wine runs the Windows programs here: the converters, the bundled Python, the installer
     case "$(WINEDEBUG=-all "$WINE" "$WSTAGE/bin/osk-bsa.exe" 2>&1 || true)" in *usage*) ;; *) die "osk-bsa.exe does not run" ;; esac
-    WINEDEBUG=-all "$WINE" "$WSTAGE/python/python.exe" "$WSTAGE/scripts/convert_all.py" --list >/dev/null ||
-      die "the bundled Python does not run convert_all.py"
-    WINEDEBUG=-all "$WINE" "$WSTAGE/python/python.exe" -c "import curses, ctypes, winreg" || die "the bundled Python has no curses"
+    # (through a pipe: this Python does not start in Wine 7 when its output is a file or /dev/null)
+    SAID=$(WINEDEBUG=-all "$WINE" "$WSTAGE/python/python.exe" "$WSTAGE/scripts/convert_all.py" --list 2>&1 </dev/null) ||
+      die "the bundled Python does not run convert_all.py: $SAID"
+    SAID=$(WINEDEBUG=-all "$WINE" "$WSTAGE/python/python.exe" "$WSTAGE/scripts/opensk_install.py" status 2>&1 </dev/null) ||
+      die "the bundled Python does not run the installer: $SAID"
+    SAID=$(WINEDEBUG=-all "$WINE" "$WSTAGE/python/python.exe" -c "import curses, ctypes, winreg" 2>&1 </dev/null) ||
+      die "the bundled Python has no curses: $SAID"
+    rm -rf "$WSTAGE/scripts/__pycache__"
   else
     echo "(no Wine: the Windows programs were not started; set OSK_WINE to test them)"
   fi

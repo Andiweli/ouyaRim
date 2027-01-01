@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
     u32 skipped = 0, hd = 0, plain = 0, mixed = 0, not_in_pak = 0;
     std::ifstream lf(list);
     for (std::string p; std::getline(lf, p);) {
+        while (!p.empty() && p.back() == '\r') p.pop_back();
         p = norm_path(p);
         if (!ends_with(p, ".bto")) continue;
         const u64 key = osk_path_key(p.c_str());

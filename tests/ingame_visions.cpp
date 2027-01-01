@@ -87,39 +87,41 @@ void ig_visions(const std::string &data) {
     // what is done once the wall is open, up to the vision
     struct Way { std::string name; std::function<bool()> play; };
     std::vector<Way> ways = {
-        {"as told", [&] { take(); burn(); seen(); return ends(90); }},
-        {"he waits before the wall is gone", [&] { take(); burn(); ig_idle(900); seen(); return ends(90); }},
-        {"there before Tolfdir", [&] { take(); burn(30); seen(); return ends(90); }},
-        {"the spell at once", [&] { take(10); burn(20); ig_idle(200); burn(); seen(); return ends(90); }},
-        {"the amulet off again", [&] { take(); osk_inv_equip(AMULET, 1); ig_idle(60); osk_inv_equip(AMULET, 0); ig_idle(60); burn(); osk_inv_equip(AMULET, 0); seen(); return ends(90); }},
+        {"as told", [&] { take(); burn(); seen(); return ends(220); }},
+        {"he waits before the wall is gone", [&] { take(); burn(); ig_idle(900); seen(); return ends(220); }},
+        {"there before Tolfdir", [&] { take(); burn(30); seen(); return ends(220); }},
+        {"the spell at once", [&] { take(10); burn(20); ig_idle(200); burn(); ig_lower(); seen(); return ends(220); }},
+        {"the amulet off again", [&] { take(); osk_inv_equip(AMULET, 1); ig_idle(60); osk_inv_equip(AMULET, 0); ig_idle(60); burn(); osk_inv_equip(AMULET, 0); seen(); return ends(220); }},
         {"he goes back up first", [&] {
              take();
              IG_CHECK(ig_travel(IG_TAMRIEL, 0, {92196.f, 91650.f, -12700.f}, 0.f), "out");
              ig_idle(200);
              IG_CHECK(ig_travel(0, SAARTHAL, BEFORE, 0.f), "in again");
              ig_idle(200), burn(), seen();
-             return ends(90); }},
+             return ends(220); }},
         {"he goes back up with the wall open", [&] {
              take(), burn();
              IG_CHECK(ig_travel(IG_TAMRIEL, 0, {92196.f, 91650.f, -12700.f}, 0.f), "out");
              ig_idle(200);
              IG_CHECK(ig_travel(0, SAARTHAL, BEFORE, 0.f), "in again");
              ig_idle(200), seen();
-             return ends(90); }},
+             return ends(220); }},
         {"he walks off in the vision", [&] {
              take(), burn(), seen(), ig_until(900, monks), ig_idle(120);
              ig_stand(BEFORE, 0.f);
-             return ends(90); }},
+             return ends(220); }},
         {"he leaves in the vision", [&] {
              take(), burn(), seen(), ig_until(900, monks), ig_idle(120);
              IG_CHECK(ig_travel(IG_TAMRIEL, 0, {92196.f, 91650.f, -12700.f}, 0.f), "out");
              ig_idle(600);
              IG_CHECK(ig_travel(0, SAARTHAL, SEEN, 0.f), "in again");
-             return ends(90); }},
-        {"CROSS all the time", [&] { take(), burn(), seen(); return ends(90, [](int) { for (int k = 0; k < 3; k++) ig_press(OSK_BTN_CROSS, 8); if (osk_ui_active()) ig_menus_close(); }); }},
-        {"he talks to the monk", [&] { take(), burn(), seen(); return ends(90, [](int) { if (ig_approach_actor(NERIEN)) ig_press(OSK_BTN_CROSS, 60); }); }},
-        {"he talks to Tolfdir", [&] { take(), burn(), seen(); return ends(120, [&](int) { if (!osk_dialogue_active() && !monks()) ig_talk_to(TOLFDIR); else if (monks()) ig_menus_close(); }); }},
-        {"a menu in between", [&] { take(), burn(), seen(); return ends(90, [](int) { ig_press(OSK_BTN_START, 20), ig_menus_close(); }); }},
+             return ends(220); }},
+        {"CROSS all the time", [&] { take(), burn(), seen(); return ends(220, [](int) { for (int k = 0; k < 3; k++) ig_press(OSK_BTN_CROSS, 8); if (osk_ui_active()) ig_menus_close(); }); }},
+        {"he talks to the monk", [&] { take(), burn(), seen(); return ends(220, [](int) { if (ig_approach_actor(NERIEN)) ig_press(OSK_BTN_CROSS, 60); }); }},
+        {"he talks to Tolfdir", [&] { take(), burn(), seen(); return ends(280, [&](int n) {
+             if (osk_dialogue_active() || monks()) { if (monks() || !osk_dialogue_view()->speaking) ig_menus_close(); } // (who is talked to does not walk on)
+             else if (n % 8 == 0) ig_talk_to(TOLFDIR); }); }},
+        {"a menu in between", [&] { take(), burn(), seen(); return ends(220, [](int) { ig_press(OSK_BTN_START, 20), ig_menus_close(); }); }},
         {"flames held on Tolfdir as he comes through", [&] {
              take(), burn(60);
              OskInput in{};
@@ -128,7 +130,7 @@ void ig_visions(const std::string &data) {
              int on = 0;
              for (int i = 0; i < 240 && osk_actors_get_loaded(TOLFDIR, &t); i++) ig_step_at({t.pos[0], t.pos[1], t.pos[2] + 80.f}, in), on += osk_app_combat_info()->in_combat != 0;
              ig_note("he fights %d frames of it", on), tell("burnt"), ig_lower(), seen();
-             return ends(90); }},
+             return ends(220); }},
         {"in combat", [&] {
              take(), burn();
              const f32 p[3] = {SEEN.x + 120.f, SEEN.y, SEEN.z + 20.f};
@@ -138,15 +140,15 @@ void ig_visions(const std::string &data) {
              if (OskCombatant *c = osk_combatant_get(foe)) c->av.cur[0] = 0.f, c->flags |= OSK_CBT_F_DEAD;
              tell("dead"), ig_idle(300), tell("10 s on");
              if (stage() < 50 && !monks()) ig_stand(BEFORE, 0.f), seen(); // (both came in during the fight: its script wants him to step in again)
-             return ends(90); }},
+             return ends(220); }},
     };
-    for (int at : {5, 60, 110, 130, 200}) ways.push_back({"saved " + std::to_string(at) + " frames after the amulet", [&, at] { take(at); again(); ig_idle(200); burn(); seen(); return ends(90); }});
-    for (int at : {2, 20, 60, 150}) ways.push_back({"saved " + std::to_string(at) + " frames after the wall", [&, at] { take(); burn(); ig_idle(at); again(); seen(); return ends(90); }});
+    for (int at : {5, 60, 110, 130, 200}) ways.push_back({"saved " + std::to_string(at) + " frames after the amulet", [&, at] { take(at); again(); ig_idle(200); burn(); seen(); return ends(220); }});
+    for (int at : {2, 20, 60, 150}) ways.push_back({"saved " + std::to_string(at) + " frames after the wall", [&, at] { take(); burn(); ig_idle(at); again(); seen(); return ends(220); }});
     for (int at : {1, 15, 40, 62, 75, 100, 130, 200, 300, 500, 700, 900}) ways.push_back({"saved " + std::to_string(at) + " frames into the vision's place", [&, at] {
-        take(), burn(), ig_until(600, [] { return ig_var(QUEST, "TolfdirUpdate") >= 2; }), seen(), ig_idle(at), again(); return ends(90); }});
-    for (int at : {1, 10, 40, 70}) ways.push_back({"saved " + std::to_string(at) + " frames after the monk's last word", [&, at] { take(), burn(), seen(), until(50, 3000), ig_idle(at), again(); return ends(90); }});
-    for (int line = 0; line < 8; line++) ways.push_back({"he turns away in Tolfdir's line " + std::to_string(line), [&, line] { take(), burn(), seen(); return ends(90, nullptr, line); }});
-    ways.push_back({"saved every second", [&] { take(), again(), burn(), again(), seen(); return ends(150, [](int) { again(1); }); }});
+        take(), burn(), ig_until(600, [] { return ig_var(QUEST, "TolfdirUpdate") >= 2; }), seen(), ig_idle(at), again(); return ends(220); }});
+    for (int at : {1, 10, 40, 70}) ways.push_back({"saved " + std::to_string(at) + " frames after the monk's last word", [&, at] { take(), burn(), seen(), until(50, 3000), ig_idle(at), again(); return ends(220); }});
+    for (int line = 0; line < 8; line++) ways.push_back({"he turns away in Tolfdir's line " + std::to_string(line), [&, line] { take(), burn(), seen(); return ends(220, nullptr, line); }});
+    ways.push_back({"saved every second", [&] { take(), again(), burn(), again(), seen(); return ends(300, [](int) { again(1); }); }});
     for (const auto &w : ways) {
         if (std::getenv("IG_ONLY") && w.name.find(std::getenv("IG_ONLY")) == std::string::npos) continue;
         if (!back(before, 60)) { IG_CHECK(false, "loads"); break; }
@@ -163,7 +165,7 @@ void ig_visions(const std::string &data) {
         const std::string a = "the amulet at stage " + std::to_string(from);
         tell(a.c_str());
         burn(), seen();
-        const bool ok = ends(90);
+        const bool ok = ends(220);
         if (!ok) tell(a.c_str());
         IG_CHECK(ok, "%s: the vision is over (stage %d)", a.c_str(), stage());
     }
@@ -191,7 +193,7 @@ void ig_visions(const std::string &data) {
     for (const auto &e : eyes) {
         if (std::getenv("IG_ONLY") && e.first.find(std::getenv("IG_ONLY")) == std::string::npos) continue;
         if (!back(eye, 60)) { IG_CHECK(false, "loads"); break; }
-        const int s = fight(150, e.second);
+        const int s = fight(300, e.second);
         IG_CHECK(s >= 0, "%s: he can be hurt after %d s (stage %d)", e.first.c_str(), s, stage());
     }
     ig_budget("visions");

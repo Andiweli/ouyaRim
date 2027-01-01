@@ -4545,7 +4545,7 @@ static void apply_entry(Actor *a, int entry) {
     if (!e) return;
     const OskRecPackage *p = osk_sched_package(&G.sched, e->package);
     u8 proc = p ? p->proc : OSK_PROC_SANDBOX;
-    a->speed_class = p ? p->speed : 0;
+    a->speed_class = p ? osk_package_speed(p->pkdt_flags, p->speed) : 0;
     a->pk_sneak = p && (p->pkdt_flags & PKDT_ALWAYS_SNEAK);
     a->proc = proc;
     a->may = p && proc == OSK_PROC_SANDBOX && s_pack.may ? (u8)s_pack.may(s_pack.may_user, e->package) : OSK_AMAY_ALL;
@@ -9598,6 +9598,15 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
 }
 
 const OskActorStats *osk_actors_stats(void) { return &G.stats; }
+
+void osk_actors_gaits(u32 *walk, u32 *run) {
+    *walk = *run = 0;
+    for (u32 i = 0; G.ok && i < G.cfg.max_actors; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || a->combat || a->walk_w < 0.5f || !(G.sets[a->set].set_flags & OSK_ASET_HUMAN)) continue;
+        ++*(a->run_w > 0.4f ? run : walk);
+    }
+}
 
 f32 osk_actors_pose_distance(u32 i, u32 *sum) {
     static OskAnimPose pose; /* own scratch, as osk_actors_debug_info: the main thread's */

@@ -13738,6 +13738,9 @@ static void item_names(u32 form, char *name, u32 cap) {
     snprintf(in, sizeof in, "%s", name);
     if (qs) osk_quest_subst_text(qs, osk_quest_note_quest(qs, form, 0), 0, in, name, cap);
 }
+static u32 item_names_gen(void) { /* whom the aliases hold, what the player carries, and every two seconds what a script renamed */
+    return osk_quest_alias_gen(osk_quest_app_sys()) * 31u + osk_inv_player()->revision * 2654435761u + (u32)(osk_app_playtime_ms() >> 11);
+}
 static u32 q3_edid_form(void *user, const char *edid) {
     (void)user;
     u32 f = 0;
@@ -13803,7 +13806,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         wf.land_room = q3_land_room;
         wf.under = q3_under;
         osk_ui_set_book_text(book_names);
-        osk_items_set_name_fn(item_names);
+        osk_items_set_name_fn(item_names, item_names_gen);
         vendors_read();
         OskQuestSys *qs = osk_quest_app_sys();
         osk_quest_sys_set_world_fns(qs, &wf);

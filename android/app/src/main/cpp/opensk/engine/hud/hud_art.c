@@ -42,6 +42,79 @@ static struct {
     u32 kern_count;
 } A;
 
+/* ---- hud.osk of 1.5.0 made from the Special Edition: its button pictures have twice the size, and Survival Mode's loss, a red bar,
+ * lay over health, magicka and stamina, full and empty alike. Both are put right here, so nobody has to convert again. */
+static OskHudSprite *mend_sprite(u8 *file, const char *name) {
+    const OskHudFile *h = (const OskHudFile *)(const void *)file;
+    OskHudSprite *sp = (OskHudSprite *)(void *)(file + h->sprites_off);
+    for (u32 i = 0; i < h->sprite_count; i++)
+        if (!strncmp(sp[i].name, name, OSK_HUD_NAME_LEN)) return &sp[i];
+    return NULL;
+}
+static u8 *mend_px(u8 *file, const OskHudSprite *s, u32 x, u32 y) { /* NULL: not in an RGBA picture */
+    const OskHudFile *h = (const OskHudFile *)(const void *)file;
+    const OskHudImage *im = (const OskHudImage *)(const void *)(file + h->images_off) + s->image;
+    if (im->format != OSK_HUD_IMG_RGBA8 || s->u + x >= im->width || s->v + y >= im->height) return NULL;
+    return file + im->data_off + (((size_t)s->v + y) * im->width + s->u + x) * 4u;
+}
+static int mend_red(const u8 *p) { return p && p[3] > 150 && p[0] > 60 && p[0] > p[1] * 2 && p[0] > p[2] * 2; }
+static void mend_button(u8 *file, OskHudSprite *s) {
+    const u32 w = s->w / 2u, h = s->h / 2u;
+    if (!mend_px(file, s, 0, 0) || !mend_px(file, s, s->w - 1u, s->h - 1u)) return;
+    for (u32 y = 0; y < h; y++)
+        for (u32 x = 0; x < w; x++) {
+            u32 sum[4] = {0, 0, 0, 0};
+            for (u32 k = 0; k < 4; k++) {
+                const u8 *p = mend_px(file, s, x * 2u + (k & 1u), y * 2u + (k >> 1));
+                for (u32 c = 0; c < 3; c++) sum[c] += (u32)p[c] * p[3];
+                sum[3] += p[3];
+            }
+            u8 *o = mend_px(file, s, x, y); /* (never ahead of what is still to be read) */
+            for (u32 c = 0; c < 3; c++) o[c] = (u8)(sum[3] ? sum[c] / sum[3] : 0u);
+            o[3] = (u8)((sum[3] + 2u) / 4u);
+        }
+    s->w = (u16)w, s->h = (u16)h;
+}
+static void mend_meter(u8 *file, const char *name, const u8 left[3], const u8 middle[3], const u8 right[3]) {
+    char n[OSK_HUD_NAME_LEN];
+    snprintf(n, sizeof n, "%s_full", name);
+    const OskHudSprite *full = mend_sprite(file, n);
+    snprintf(n, sizeof n, "%s_empty", name);
+    const OskHudSprite *empty = mend_sprite(file, n);
+    if (!full || !empty || full->w != empty->w || full->h < 13 || empty->h < 13 || !mend_red(mend_px(file, empty, empty->w / 4u, 8))) return;
+    static const u8 k_light[9] = {0, 0, 0, 0, 13, 14, 28, 36, 51}, k_dim[9] = {225, 217, 238, 255, 255, 255, 255, 255, 255}; /* of 255, from the top down */
+    u32 x0 = (u32)full->fill_x0;
+    const u32 x1 = (u32)full->fill_x1;
+    if (x0 && mend_red(mend_px(file, empty, x0 - 1u, 8))) x0--;
+    for (u32 y = 4; y < 13; y++)
+        for (u32 x = x0; x < x1 && x < full->w; x++) {
+            u8 *f = mend_px(file, full, x, y), *e = mend_px(file, empty, x, y);
+            if (!f || !e) return;
+            const f32 t = x1 > x0 + 1u ? 2.f * (f32)(x - x0) / (f32)(x1 - x0 - 1u) : 0.f;
+            const u8 *a = t < 1.f ? left : middle, *b = t < 1.f ? middle : right;
+            const f32 k = t < 1.f ? t : t - 1.f;
+            for (u32 c = 0; c < 3; c++) {
+                const f32 v = ((f32)a[c] + ((f32)b[c] - (f32)a[c]) * k) * (f32)k_dim[y - 4u] / 255.f;
+                f[c] = (u8)(v + (255.f - v) * (f32)k_light[y - 4u] / 255.f + 0.5f);
+            }
+            e[0] = 35, e[1] = 31, e[2] = 32, e[3] = 153;
+        }
+}
+void osk_hud_mend_art(void *file, u32 size) {
+    if (osk_hud_set_art(file, size)) return;
+    u8 *b = (u8 *)file;
+    const OskHudFile *h = (const OskHudFile *)file;
+    OskHudSprite *sp = (OskHudSprite *)(void *)(b + h->sprites_off);
+    const OskHudSprite *cross = mend_sprite(b, "btn_PS3_A");
+    if (cross && cross->h == 48)
+        for (u32 i = 0; i < h->sprite_count; i++)
+            if (!strncmp(sp[i].name, "btn_PS3_", 8) && sp[i].h == 48) mend_button(b, &sp[i]);
+    static const u8 k_meter[3][3][3] = {{{95, 25, 25}, {216, 30, 30}, {93, 25, 25}}, {{12, 4, 76}, {25, 37, 157}, {39, 73, 211}}, {{50, 151, 100}, {25, 99, 49}, {3, 41, 4}}};
+    mend_meter(b, "health", k_meter[0][0], k_meter[0][1], k_meter[0][2]);
+    mend_meter(b, "magicka", k_meter[1][0], k_meter[1][1], k_meter[1][2]);
+    mend_meter(b, "stamina", k_meter[2][0], k_meter[2][1], k_meter[2][2]);
+}
+
 int osk_hud_set_art(const void *file, u32 size) {
     memset(&A, 0, sizeof A);
     if (!file) return 0;
