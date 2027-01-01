@@ -574,7 +574,8 @@ typedef struct OskQuestWorldFns {
     int (*stroll)(void *user, const f32 from[3], f32 to[3], u32 world, u32 cell);
     /* `ref`, who is about the place `about` and is at `pos` by what the quest knows, went there while the player was elsewhere: in straight
      * lines, through walls and floors. -1: the game does not know that place (any more), 0: not yet, 1: he can be there, 2: he cannot, `out`
-     * is where he can. out NULL: only whether the place is known. there: he counts as arrived, not as on his way. Optional. */
+     * is where he can. out NULL: only whether the place is known. there: 1 he counts as arrived,
+     * 0 he is on his way to it, -1 as 0, and `out` is a place near `pos` he can go on from. Optional. */
     int (*settle)(void *user, u32 ref, const f32 about[3], f32 radius, int there, u32 world, u32 cell, const f32 pos[3], f32 *out);
     /* Is `at` on the storey of `of`, a place in interior `cell`? (What counts is the floor there, a marker may hang in the air.) -1: the game
      * does not know that place (now). Optional. */

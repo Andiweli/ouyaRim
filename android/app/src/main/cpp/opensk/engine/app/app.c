@@ -9759,7 +9759,7 @@ static int q3_walled_in(void *user, u32 ref, const f32 pos[3], f32 out[3]) {
 }
 /* Quest actors about a place the player comes to (OskQuestWalkFns.settle): a floor of theirs, on the storey of `at` and not far from it, with a way there. */
 #define WAY_ASKED 1500.f /* (farther off the search for a way takes long, and gives up in a large cave) */
-typedef struct About { const f32 *at; f32 radius; u32 asked; } About;
+typedef struct About { const f32 *at; f32 radius, level; u32 asked; } About;
 static int floor_near(const f32 c[3], f32 *z) {
     static const f32 down[3] = {0.f, 0.f, -1.f};
     const f32 o[3] = {c[0], c[1], c[2] + 60.f};
@@ -9773,12 +9773,15 @@ static int way_about(const f32 at[3], const f32 c[3]) {
     static f32 pts[OSK_NAV_MAX_PATH][3];
     return osk_nav_find_path(at, c, pts, OSK_NAV_MAX_PATH) != 0;
 }
-/* As high as the place, where somebody is put: in a room itself, not on the stairs to it, whose upper half counts as its storey. */
-static int room_level(const f32 c[3], const f32 at[3], f32 radius) { return fabsf(c[2] - at[2]) <= (DR.interior && radius <= 512.f ? 48.f : 160.f); }
 static int about_foot(void *user, const f32 c[3]) {
     About *b = (About *)user;
     const f32 dx = c[0] - b->at[0], dy = c[1] - b->at[1];
-    return dx * dx + dy * dy <= b->radius * b->radius && room_level(c, b->at, b->radius) && floor_under(c) && b->asked++ < 6u && way_about(b->at, c);
+    return dx * dx + dy * dy <= b->radius * b->radius && fabsf(c[2] - b->at[2]) <= b->level && floor_under(c) && b->asked++ < 6u && way_about(b->at, c);
+}
+/* ... and for who only comes by on his way to `at` */
+static int way_foot(void *user, const f32 c[3]) {
+    About *b = (About *)user;
+    return floor_under(c) && (fabsf(c[0] - b->at[0]) + fabsf(c[1] - b->at[1]) > WAY_ASKED || (b->asked++ < 6u && way_about(b->at, c)));
 }
 /* A wall between two places, at the hips and at the head; asked from both sides, many have a face on one only. */
 static int wall_between(const f32 a[3], const f32 b[3]) {
@@ -9811,7 +9814,8 @@ static int q3_storey(void *user, const f32 at[3], const f32 of[3], u32 cell) {
     return !osk_collision_raycast(A.col, o, down, 1024.f, &hit) || fabsf(at[2] - hit.point[2]) <= 160.f;
 }
 /* Arrived by the map, but on another storey: saves have people there. (Not in a large place, a cave goes up and down.) */
-static int storey_wrong(const f32 p[3], const f32 about[3], f32 radius, int there) { return there && DR.interior && radius <= 512.f && fabsf(p[2] - about[2]) > 120.f; }
+static int storey_wrong(const f32 p[3], const f32 about[3], f32 radius, int there) { return there > 0 && DR.interior && radius <= 512.f && fabsf(p[2] - about[2]) > 160.f; }
+#define ROOM_LEVEL 48.f
 static int q3_settle(void *user, u32 ref, const f32 about[3], f32 radius, int there, u32 world, u32 cell, const f32 pos[3], f32 *out) {
     (void)user;
     OskActorState as;
@@ -9823,11 +9827,23 @@ static int q3_settle(void *user, u32 ref, const f32 about[3], f32 radius, int th
     const int ok = !storey_wrong(pos, about, radius, there) && can_be(pos, about);
     if (ok && (!here || (!storey_wrong(as.pos, about, radius, there) && can_be(as.pos, about)))) return 1;
     if (here && as.visible && DR.phase == OSK_APP_TRANSITION_NONE) return 0; /* (not before the player's eyes) */
-    if (ok && (radius > 512.f || !DR.interior || room_level(pos, about, radius))) { memcpy(out, pos, 12); return 2; } /* (he stays where he is put: not on the stairs, if he was on his way up) */
-    About b = {about, radius, 0};
-    if (osk_nav_footing(pos, 700.f, about_foot, &b, out)) return 2;
-    b.asked = 0;
-    return osk_nav_footing(about, radius, about_foot, &b, out) ? 2 : 1;
+    if (there < 0) { /* he goes on from where one can be, near where he was */
+        About b = {about, radius, 0.f, 0};
+        if (!ok) return osk_nav_footing(pos, 320.f, way_foot, &b, out) ? 2 : 1;
+        memcpy(out, pos, 12);
+        return 2;
+    }
+    /* He stays where he is put. In a room that is the room itself, if it can be, not the stairs to it, whose upper half counts as its storey. */
+    const int room = DR.interior && radius <= 512.f;
+    if (ok && (!room || fabsf(pos[2] - about[2]) <= ROOM_LEVEL)) { memcpy(out, pos, 12); return 2; }
+    for (int wide = !room; wide < 2; wide++) {
+        About b = {about, radius, wide ? 160.f : ROOM_LEVEL, 0};
+        if (osk_nav_footing(pos, 700.f, about_foot, &b, out)) return 2;
+        b.asked = 0;
+        if (osk_nav_footing(about, radius, about_foot, &b, out)) return 2;
+    }
+    if (ok) { memcpy(out, pos, 12); return 2; }
+    return 1;
 }
 /* Quest actors sent to somebody in the air: the place of the navmesh nearest below that they get to from where they are. */
 #define UNDER_FAR 3000.f
