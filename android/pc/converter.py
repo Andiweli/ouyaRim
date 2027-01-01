@@ -78,7 +78,9 @@ def find_language(data):
     have = convert_all.found_languages(data)
     if not have:
         raise Stop('The texts are missing in the folder "Strings" of Skyrim. Please let Steam verify the integrity of the game files.')
-    return have[0] if len(have) == 1 else have[ask('Which language?', have) - 1]
+    spoken = convert_all.voice_language(data) if convert_all.special_edition(data) else ''  # it brings the texts of all, the voices of one
+    return have[0] if len(have) == 1 else have[ask(
+        'Which language for menus and texts? The voices of your Skyrim are in %s.' % spoken if spoken else 'Which language?', have) - 1]
 
 
 def need_programs():
@@ -108,21 +110,27 @@ def convert(data, lang, addons, voices):
            '--dlc', 'auto' if addons else 'none']
     if not voices:
         job += ['--no-extra-voices', '--redo', 'voices']  # takes no time, and what an earlier run made of them goes
-    t0, last, log = time.time(), [], ''
+    t0, last, log, begun, kept, step = time.time(), [], '', 0, 0, None  # step: begun, but perhaps there is nothing to do for it
     p = subprocess.Popen(job, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, encoding='utf-8', errors='replace',
                          env=inst.child_env())
     try:
         for line in p.stdout:
             line = line.rstrip('\r\n')
             w = line.split(' ')
-            if not line.startswith('@@ '):
-                last = (last + [line])[-12:]
-            elif w[1] == 'STAGE':
-                print('  %s  Step %s of %s: %s' % (inst.hms(time.time() - t0), w[2], w[3], STEPS.get(w[4], ' '.join(w[5:]))), flush=True)
-                if w[4] == 'pvs':
+            if line.startswith('@@ STAGE'):
+                begun += 1  # (several run at the same time, so they do not begin in the order of their own numbers)
+                step = w
+            elif line.startswith('@@ SKIP'):
+                kept, step = kept + 1, None
+            elif step:
+                print('  %s  Step %d of %s: %s' % (inst.hms(time.time() - t0), begun, step[3], STEPS.get(step[4], ' '.join(step[5:]))), flush=True)
+                if step[4] == 'pvs':
                     print('           (This one ends last: some minutes on the graphics card, an hour or more without a suitable one.\n'
                           '           The game runs without it, a little slower in the cities. If it takes too long, close this window:\n'
                           '           the next start can finish without it.)', flush=True)
+                step = None
+            if not line.startswith('@@ '):
+                last = (last + [line])[-12:]
             elif w[1] == 'FAIL':
                 log = ' '.join(w[3:])
         bad = p.wait()
@@ -132,6 +140,8 @@ def convert(data, lang, addons, voices):
     if bad or not inst.read_manifest(WORK)[1]:
         raise Stop('The conversion did not finish.\n\n' + '\n'.join(last) + ('\n\nThere is more in: ' + log if log else '') +
                    '\n\nThe next start goes on from here.')
+    if kept:
+        print('  %d of %d steps were done already.' % (kept, begun))
 
 
 def can_link():
@@ -213,21 +223,21 @@ def main():
     lang = find_language(data)
     there = [name for _, name in convert_all.dlcs_there(data)]
     addons = bool(there) and ask('Your Skyrim has add-ons: %s. Do you want them on the OUYA, too?\n'
-                                 'They take about 2 GB. A saved game made with them needs them from then on.' % ', '.join(there),
+                                 'They take about 2.5 GB. A saved game made with them needs them from then on.' % ', '.join(there),
                                  ['Yes', 'No']) == 1
     voices = ask('Do you want the voices of all people? They take about %s GB.\n'
                  'Without them most people outside Riverwood and Whiterun are silent, but the subtitles are there.' %
-                 ('2.9' if addons else '2.3'), ['Yes', 'No']) == 1
+                 ('3.4' if addons else '2.8'), ['Yes', 'No']) == 1
     need_ffmpeg()
     print('\nSkyrim:   %s\nLanguage: %s\nAdd-ons:  %s' % (inst.with_edition(data), lang, ', '.join(there) if addons else 'none'))
-    size = 9 if addons else 7
+    size = 10 if addons else 8
     have = sum(os.path.getsize(os.path.join(d, f)) for d, _, names in os.walk(WORK) for f in names) >> 30  # of an earlier run
     need = max(4, size + 11 - have) + (0 if can_link() else size)
     free = shutil.disk_usage(ROOT).free >> 30
     if free < need:
         raise Stop('Only %d GB are free on this drive, %d are needed. Please move the whole folder of the converter\n'
                    'to a drive with more space.' % (free, need))
-    print('\nConverting, up to half an hour. Several steps run at the same time. You can close this window at any time,\n'
+    print('\nConverting, from a few minutes to half an hour. Several steps run at the same time. You can close this window at any time,\n'
           'the next start goes on where it stopped.\n', flush=True)
     convert(data, lang, addons, voices)
     done(lay_out())

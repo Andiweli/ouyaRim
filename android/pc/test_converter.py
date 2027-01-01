@@ -16,7 +16,7 @@ if __name__ == "__main__":
     os.makedirs(out + "/.stages", exist_ok=True)
     print(" ".join(a), file=open(out + "/../args.txt", "w"))
     stop = os.environ.get("T_STOP")
-    print("@@ BEGIN 2\\n@@ STAGE 1 2 records x\\n@@ DONE records 1\\n@@ STAGE 2 2 pvs x y")
+    print("@@ BEGIN 3\\n@@ STAGE 1 3 records x\\n== x\\n@@ DONE records 1\\n@@ STAGE 3 3 pvs x y\\n== y\\n@@ STAGE 2 3 env x\\n@@ SKIP env")
     def put(f, s):
         open(out + "/" + f + ".tmp", "w").write(s); os.replace(out + "/" + f + ".tmp", out + "/" + f)
     files = {"a.osk": "same", "b.osk": os.environ.get("T_B", "one"), "title.oswf": "t"}
@@ -38,7 +38,7 @@ def game(name, se):
     import convert_all
     open(d + ('/Skyrim - Meshes0.bsa' if se else '/Skyrim - Meshes.bsa'), 'w').close()
     for f in convert_all.needed_game_files(d) + ['Skyrim - Voices_de0.bsa' if se else 'Skyrim - Voices.bsa', 'Dawnguard.esm', 'Dawnguard.bsa',
-                                                 'Strings/Skyrim_German.STRINGS']:
+                                                 'Strings/Skyrim_German.STRINGS'] + (['Strings/Skyrim_French.STRINGS'] if se else []):
         open(os.path.join(d, f), 'w').close()
     return d
 
@@ -69,13 +69,14 @@ c = T + '/c/'
 args = lambda: open(c + 'args.txt').read()
 
 run('\n', ['not found by itself', 'Stopped.'])
-run(os.path.dirname(old) + '\n\n\n', ['Dawnguard', 'about 2.9 GB', 'Step 1 of 2: Items', 'Done: 0 MB'], T_OLD='1')
+run(os.path.dirname(old) + '\n\n\n', ['Dawnguard', 'about 3.4 GB', 'Step 1 of 3: Items', 'Step 2 of 3: What', '1 of 3 steps were done already', 'Done: 0 MB'], T_OLD='1')
 assert sorted(os.listdir(c + 'ouyaRim')) == ['a.osk', 'b.osk', 'intro.mp4', 'old.osk', 'opensk_manifest.txt', 'title.oswf']
 assert '--dlc auto' in args() and '--lang German' in args() and '--no-extra' not in args()
 assert os.path.samefile(c + 'ouyaRim/a.osk', c + 'Work/a.osk')
 os.makedirs(c + 'ouyaRim/saves')
-run(se + '\n2\n2\n', ['Special Edition', 'about 2.3 GB', 'ouyaRim-new-only', 'delete these files', 'old.osk'], T_B='two')
-assert '--dlc none' in args() and '--no-extra-voices' in args()
+out = run(se + '\n\n2\n2\n', ['Special Edition', 'are in German', '1 = German', '2 = French',  'about 2.8 GB', 'ouyaRim-new-only', 'delete these files', 'old.osk'], T_B='two')
+assert 'Weather' not in out  # nothing to do for it
+assert '--lang German' in args() and '--dlc none' in args() and '--no-extra-voices' in args()
 assert sorted(os.listdir(c + 'ouyaRim-new-only')) == ['b.osk', 'opensk_manifest.txt']
 assert open(c + 'ouyaRim/b.osk').read() == 'two' and os.path.isdir(c + 'ouyaRim/saves') and not os.path.exists(c + 'ouyaRim/old.osk')
 run(old + '\n\n\n', ['same as before'], T_B='two')

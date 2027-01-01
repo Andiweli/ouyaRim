@@ -11,7 +11,7 @@ cp "$B"/scripts/{convert_all,opensk_install,pak_missing}.py "$D/scripts/"
 cp "$R/converter.py" "$D/ouya/"
 echo "$V (converters of OpenSK-Vita $(head -1 "$B/VERSION" | tr -d '\r'))" > "$D/VERSION"
 printf '%s\r\n' '@echo off' 'chcp 65001 >nul' 'title ouyaRim-Converter' 'cd /d "%~dp0"' \
-  '"%~dp0python\python.exe" -X utf8 "%~dp0ouya\converter.py" %*' 'echo.' 'pause' > "$D/Start ouyaRim-Converter.bat"
+  '"%~dp0python\python.exe" -X utf8 "%~dp0ouya\converter.py" %*' 'echo.' 'pause' > "$D/ouyaRim-Converter.bat"
 sed 's/$/\r/' "$R/ReadMe-Converter.txt" > "$D/ReadMe.txt"
 # everything the conversion starts or reads by name must be there
 for f in $(grep -ohE '/scripts/[a-z_]+\.py' "$D"/scripts/convert_all.py | sort -u) \

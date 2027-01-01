@@ -58,7 +58,7 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 The OUYA can't read Skyrim as it is installed. The **ouyaRim-Converter** turns your copy into the folder `ouyaRim` for the USB drive. It does so
 once, on a Windows PC.
 
-You need Windows 10 or 11 (64-bit), Skyrim from Steam, about 20 GB of free space while it works, and a USB drive with 9 GB free, or 7 GB
+You need Windows 10 or 11 (64-bit), Skyrim from Steam, about 20 GB of free space while it works, and a USB drive with 10 GB free, or 7.5 GB
 without the add-ons.
 
 | Your Skyrim | |
@@ -68,14 +68,14 @@ without the add-ons.
 
 1. **Download** `ouyaRim-Converter-<version>.zip` from the [latest release](https://github.com/Andiweli/ouyaRim/releases/latest) and unpack it
    completely.
-2. **Start** `Start ouyaRim-Converter.bat`. If Windows says that it protected your PC, choose **More info**, then **Run anyway**: the programs
+2. **Double-click** `ouyaRim-Converter.bat`. If Windows says that it protected your PC, choose **More info**, then **Run anyway**: the programs
    are not signed.
 3. **Answer the questions** with a number, or press Enter for the suggested answer:
-   - *Do you want the add-ons?* Dawnguard, Hearthfire and Dragonborn take about 2 GB. Asked only if you have them
-   - *Do you want the voices of all people?* They take 2.3 GB, or 2.9 GB with the add-ons. Without them most people outside Riverwood and
+   - *Do you want the add-ons?* Dawnguard, Hearthfire and Dragonborn take about 2.5 GB. Asked only if you have them
+   - *Do you want the voices of all people?* They take 2.8 GB, or 3.4 GB with the add-ons. Without them most people outside Riverwood and
      Whiterun are silent, but the subtitles are there
    - *Which Skyrim? Which language?* Asked only if you have more than one
-4. **Wait**, up to half an hour. You can close the window at any time: the next start goes on where it stopped.
+4. **Wait**, from a few minutes to half an hour. You can close the window at any time: the next start goes on where it stopped.
 5. **Copy the finished folder `ouyaRim` to the top level of the USB drive**, not into another folder. The `.osk`, `.oswf` and `.oswz` files lie
    directly in it:
 

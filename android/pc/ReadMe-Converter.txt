@@ -9,17 +9,17 @@ What you need
 - The Elder Scrolls V: Skyrim from Steam, up to date: the game of 2011 (with or without its add-ons, or the
   Legendary Edition), the Special Edition or the Anniversary Edition
 - about 20 GB of free space on the drive with this folder
-- a USB drive with 9 GB of free space, or 7 GB without the add-ons
+- a USB drive with 10 GB of free space, or 7.5 GB without the add-ons
 - ffmpeg for music and voices. If it is missing, the converter offers to let Windows install it.
 
 How to use it
 1. Unpack the whole ZIP file, best to a short path such as D:\ouyaRim-Converter.
-2. Double-click "Start ouyaRim-Converter.bat".
+2. Double-click "ouyaRim-Converter.bat".
    If Windows says "Windows protected your PC", choose "More info", then "Run anyway". The programs
    are not signed.
-3. Answer the questions: the add-ons Dawnguard, Hearthfire and Dragonborn (2 GB) and the voices of all people
-   (2.3 GB, 2.9 GB with the add-ons). Skyrim is usually found by itself.
-4. Wait, up to half an hour. You can close the window, the next start goes on where it stopped.
+3. Answer the questions: the add-ons Dawnguard, Hearthfire and Dragonborn (2.5 GB) and the voices of all people
+   (2.8 GB, 3.4 GB with the add-ons). Skyrim is usually found by itself.
+4. Wait, from a few minutes to half an hour. You can close the window, the next start goes on where it stopped.
    The last step, what is in view in the walled cities, needs a graphics card with Vulkan. Without one it
    takes an hour or more. You can close the window then, start again and choose to finish without it.
 5. Copy the finished folder "ouyaRim" to the top level of the USB drive, not into another folder.
@@ -27,7 +27,7 @@ How to use it
 
 About the Special Edition
 It gives the same game as the one of 2011: its larger pictures get the size of 2011, and what comes from the
-Creation Club is left out. The OUYA has no room for more.
+Creation Club is left out. It has the texts of nine languages, but the voices of one or two.
 
 About the add-ons
 A saved game made with an add-on needs it from then on. A saved game made without them goes on with them.
