@@ -171,6 +171,8 @@ typedef struct AiProcAux {
     f32 day_pos[3];        /* from_his_day: where his day had him as the quest took him */
     u32 day;
     u32 again;             /* the package he does once more (body_moved): its end has been told */
+    f32 settle_t;          /* SANDBOX: until he looks again (about_settle) */
+    u8 settled, settle_load;
 } AiProcAux;
 static AiProcAux s_ai_aux[OSK_Q_AI_MAX];
 
@@ -1140,6 +1142,32 @@ static int same_floor(OskQuestSys *qs, const Spot *at, const f32 to[3]) {
 static int pulls(const OskQuestSys *qs, u32 ref) { /* a cart */
     for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == ref) return 1;
     return 0;
+}
+/* Who is about a place goes about it in straight lines while the player is elsewhere, through walls and floors. Now that the player comes he
+ * is where one can have got to on foot: Saadia, hidden in her room (MS08 160), stood in the wall behind it or hung between the floors of the
+ * inn, and nobody could speak to her. */
+static void about_settle(OskQuestSys *qs, AiActor *a, AiProcAux *ax, f32 dt) {
+    if (!qs->wf.settle || a->ref == OSK_PLAYER_REF) return;
+    if (ax->settle_load != qs->loading) ax->settle_load = qs->loading, ax->settled = 0, ax->settle_t = 0.f;
+    if ((ax->settle_t -= dt) > 0.f) return;
+    ax->settle_t = qs->loading ? 0.f : 0.5f;
+    const RefState *r = osk_q_ref(qs, a->ref, 0);
+    if (!r || !(r->flags & RS_MOVED) || !same_space(r->world, r->cell, ax->anchor_world, ax->anchor_cell) || a->mount || a->mounted) return;
+    for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return; /* (it pulls a cart) */
+    f32 to[3];
+    const int is = qs->wf.settle(qs->wf.user, a->ref, ax->anchor, a->radius, !(a->kind == OSK_QAI_DIR_GOTO && !ax->sub_mode), ax->anchor_world, ax->anchor_cell, r->pos, ax->settled ? NULL : to);
+    if (is < 0) ax->settled = 0;
+    if (is <= 0 || ax->settled) return;
+    ax->settled = 1;
+    if (is != 2) return;
+    OSK_LOGI("quest ai: %08x was about his place at (%.0f %.0f %.0f), where nobody can be: now at (%.0f %.0f %.0f)", (unsigned)a->ref, (double)r->pos[0],
+             (double)r->pos[1], (double)r->pos[2], (double)to[0], (double)to[1], (double)to[2]);
+    osk_quest_put_ref(qs, a->ref, to, r->rot[2], r->world, r->cell);
+    memcpy(a->goal, to, 12); /* (there he is, not on his way through the wall any more) */
+    a->kind = OSK_QAI_DIR_HOLD;
+    a->moving = a->walking = 0;
+    ax->sub_mode = 0;
+    ax->sub_timer = 2.0f + 4.0f * ai_aux_rng(ax);
 }
 static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], f32 radius, f32 dt) {
     f32 at[3];
@@ -2863,6 +2891,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         AiProcAux *ax = ai_aux(qs, a);
         const f32 rad = a->radius > 64.f ? a->radius : 384.f;
         if (!ax) { move_step(qs, a, dt, rad); break; }
+        about_settle(qs, a, ax, dt);
         /* First walk into the sandbox/wander radius around the anchor if displaced. */
         if (a->kind == OSK_QAI_DIR_GOTO && ax->sub_mode == 0) {
             if (!move_step(qs, a, dt, rad)) break;
@@ -7101,7 +7130,10 @@ int osk_quest_ai_about(const OskQuestSys *qs, u32 ref) {
     const int i = ai_slot_of(qs, ref);
     if (i < 0) return 0;
     const AiActor *a = &qs->ai[i];
-    return a->pkg && !a->moving && !a->walking && (a->proc == OSK_AIPROC_SANDBOX || a->proc == OSK_AIPROC_WANDER);
+    if (!a->pkg || a->moving || a->walking || (a->proc != OSK_AIPROC_SANDBOX && a->proc != OSK_AIPROC_WANDER)) return 0;
+    /* (not yet about it: he was on his way there when the player came, and stayed where he was for good) */
+    const AiProcAux *ax = ai_aux(qs, a);
+    return !(a->kind == OSK_QAI_DIR_GOTO && ax && !ax->sub_mode && osk_quest_ref_moved(qs, ref, NULL, NULL, NULL, NULL));
 }
 int osk_quest_actor_has_task(void *user, u32 ref) {
     OskQuestSys *qs = (OskQuestSys *)user;

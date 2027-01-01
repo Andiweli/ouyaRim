@@ -1,5 +1,10 @@
 # ouyaRim changelog
 
+## 1.5.1a
+
+- Saadia waits in her room upstairs in the Bannered Mare when you come back to her. She stood in the wall or between the floors, and nobody could speak to her. In saves where she stands there already, she is back in her room after loading. The same goes for others whom a quest has wait at a place.
+- Notes and letters show their written side in the inventory, not their thin edge.
+
 ## 1.5.1
 
 - Engine updated to OpenSK-Vita 1.5.1, with everything of ouyaRim 1.5.0 still in it:
