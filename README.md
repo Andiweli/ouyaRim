@@ -55,26 +55,28 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 
 ## Preparing the game data
 
-The OUYA can't read Skyrim as it is installed: a computer converts it once. Use the
-**[converter of OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0)** for ouyaRim 1.4.0, 1.4.0a and 1.4.0b. Data made with 1.1.0 or later still works, but
-without what newer converters add: the pictures in books, armour that was invisible when worn, Ulfric's gag, and the cliffs and snow of distant
-mountains. Data of the 1.0.0 converter does not work.
+The OUYA can't read Skyrim as it is installed. The **ouyaRim-Converter** turns your copy into the folder `ouyaRim` for the USB drive. It does so
+once, on a Windows PC.
 
-> [!IMPORTANT]
-> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.4.0: convert again. Your saves do. They are in the folder
-> `saves` inside `ouyaRim` on the USB drive: copy it to a safe place first, then put it into the new `ouyaRim` folder.
+You need Windows 10 or 11 (64-bit), Skyrim from Steam, about 20 GB of free space while it works, and a USB drive with 9 GB free, or 7 GB
+without the add-ons.
 
-You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
-free space while it works, and a USB drive with 7 GB free.
+| Your Skyrim | |
+|---|---|
+| The game of 2011, with or without add-ons, Legendary Edition | Works |
+| Special Edition, Anniversary Edition | Works. It gives the same game: the pictures get the size of 2011, and the Creation Club is left out |
 
-1. **Download the converter:** `OpenSK-Vita-1.4.0-windows.zip` or `OpenSK-Vita-1.4.0-macos.zip` from
-   [OpenSK-Vita 1.4.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.4.0). The `.vpk` there is for the Vita: you
-   don't need it.
-2. **Unzip it completely** and start `Install OpenSK-Vita.bat` (Mac: `Install OpenSK-Vita.command`).
-3. **Choose Convert.** It finds Skyrim in Steam's folders, and only reads it. The last stage, the visibility of the walled
-   cities, takes one to two hours more and is optional. Leave out the step that copies to the Vita.
-4. **Rename the folder it makes from `OpenSK-Vita-install` to `ouyaRim`.**
-5. **Copy `ouyaRim` to the top level of the USB drive**, not into another folder. The `.osk`, `.oswf` and `.oswz` files lie
+1. **Download** `ouyaRim-Converter-<version>.zip` from the [latest release](https://github.com/Andiweli/ouyaRim/releases/latest) and unpack it
+   completely.
+2. **Start** `Start ouyaRim-Converter.bat`. If Windows says that it protected your PC, choose **More info**, then **Run anyway**: the programs
+   are not signed.
+3. **Answer the questions** with a number, or press Enter for the suggested answer:
+   - *Do you want the add-ons?* Dawnguard, Hearthfire and Dragonborn take about 2 GB. Asked only if you have them
+   - *Do you want the voices of all people?* They take 2.3 GB, or 2.9 GB with the add-ons. Without them most people outside Riverwood and
+     Whiterun are silent, but the subtitles are there
+   - *Which Skyrim? Which language?* Asked only if you have more than one
+4. **Wait**, up to half an hour. You can close the window at any time: the next start goes on where it stopped.
+5. **Copy the finished folder `ouyaRim` to the top level of the USB drive**, not into another folder. The `.osk`, `.oswf` and `.oswz` files lie
    directly in it:
 
    ```
@@ -87,19 +89,21 @@ free space while it works, and a USB drive with 7 GB free.
 
 6. **Plug the drive into the OUYA** and leave it there: the game reads from it all the time. Saves are kept on it too.
 
-**German Skyrim** can be converted too, since OpenSK-Vita 1.1.0.
+> [!IMPORTANT]
+> **Is there a folder `ouyaRim` on the drive already?** Copy into it and keep its folder `saves`: your saved games are in there. A saved game
+> made with an add-on needs that add-on from then on.
 
-[docs/INSTALL.md](docs/INSTALL.md) is OpenSK-Vita's own guide for the converter, with help for when something goes wrong. Its
-steps for the Vita don't apply here.
+**A new version of the converter:** unpack it over the old one and start it again. Only what has changed is made anew, and the folder
+`ouyaRim-new-only` then holds just the files to replace on the drive.
 
-**Optional, from 1.4.0a on: the film with the logo before the title.** It is in your copy of Skyrim as `Data/Video/BGS_Logo.bik`. With
-[ffmpeg](https://ffmpeg.org) this makes a file of 0.4 MB of it:
+**It needs [ffmpeg](https://ffmpeg.org)** for music, voices and the film with the logo before the title. If ffmpeg is missing, the converter
+offers to let Windows install it. Any button skips the film, and without the file `intro.mp4` the game starts without it.
 
-```
-ffmpeg -i "Data/Video/BGS_Logo.bik" -vf scale=1280:-2 -c:v libx264 -profile:v baseline -level 3.1 -pix_fmt yuv420p -crf 21 -map 0:v:0 -map 0:a:0 -c:a aac -b:a 128k -ac 2 intro.mp4
-```
+**Programs are missing in `bin`?** Then your virus scanner has taken them away. `ReadMe.txt` in the download says what to do.
 
-Put `intro.mp4` into the folder with the game data. Any button skips it, and without the file the game starts as before.
+**No Windows PC?** On a Mac, the [converter of OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita/releases/latest) makes the same files: choose
+**Convert**, leave out the step that copies to the Vita, and rename the folder `OpenSK-Vita-install` to `ouyaRim`.
+[docs/INSTALL.md](docs/INSTALL.md) is its guide.
 
 ## Installing the game
 
@@ -152,6 +156,8 @@ This is a fork of OpenSK-Vita.
 - **`android`** is the whole OUYA port. Its own part (the OpenGL ES 2.0 renderer, sound, controller) is in
   `android/app/src/main/cpp/android`; `android/app/src/main/cpp/opensk` is a changed copy of OpenSK-Vita's engine, without what
   only the Vita needs.
+- **`android/pc`** is the ouyaRim-Converter: its questions, and `package.sh`, which packs it from OpenSK-Vita's Windows release. The
+  programs that convert are OpenSK-Vita's own, unchanged.
 - **Everything else** is OpenSK-Vita 1.4.0 as it was, with the converter. Its own
   [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.4.0/README.md) tells how it works and how to build it for the Vita.
 
