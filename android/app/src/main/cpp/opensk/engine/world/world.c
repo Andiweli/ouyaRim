@@ -537,6 +537,7 @@ static inline int ref_renderable(const OskCellRef *r) {
            ((r->flags & OSK_REFF_PERSISTENT) && we_has_state_fn());
 }
 
+static u64 shown_key(u64 key);
 /* A batch whose meshes are missing / failed: acquire the individual meshes of its refs and draw them instead. */
 static void batch_fallback(CellSlot *s, u32 b) {
     if (s->batch_fallback[b]) return;
@@ -547,7 +548,7 @@ static void batch_fallback(CellSlot *s, u32 b) {
     for (u32 k = s->n4a; k < s->n4; k++) {
         if (s->ref_batch[k] != b) continue;
         u16 m = s->ref_mesh[k];
-        if (m < s->mesh_count && !s->mesh_res[m] && mesh_keys[m].v) {
+        if (m < s->mesh_count && !s->mesh_res[m] && shown_key(mesh_keys[m].v)) {
             f32 dx = s->sx[k] - W.cam[0], dy = s->sy[k] - W.cam[1], dz = s->sz[k] - W.cam[2];
             s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m].v, osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[k], W.proj_scale, 1.0f));
         }
@@ -698,10 +699,17 @@ static u32 twin_slot(const CellSlot *s, const OskCellRef *r) { /* what the plant
         if (s->twin[j] == r->mesh_index) return s_pick.picked && s_pick.picked(s_pick.user, r->form_id) ? s->mesh_count - s->ntwin + j : r->mesh_index;
     return r->mesh_index;
 }
+/* A model only the editor shows: the marker where a gargoyle waits is its statue once more, in plain red (Dawnguard). Its shape
+ * has not the name by which the converter leaves such ones out. */
+static u64 shown_key(u64 key) {
+    static u64 marker;
+    if (!marker) marker = osk_path_key("meshes/dlc01/furniture/invisible/gargoyleambushmarker01.nif");
+    return key == marker ? 0u : key;
+}
 static u64 slot_key(const CellSlot *s, u32 m) {
     const OskLeU64 *keys = (const OskLeU64 *)(s->payload + ((const OskCellHeader *)s->payload)->mesh_offset);
     const u32 own = s->mesh_count - s->ntwin;
-    return m < own ? keys[m].v : m < s->mesh_count ? keys[s->twin[m - own]].v ^ OSK_PICKED_KEY : 0;
+    return m < own ? shown_key(keys[m].v) : m < s->mesh_count ? keys[s->twin[m - own]].v ^ OSK_PICKED_KEY : 0;
 }
 /* Something was picked, or has grown again: a plant changes once its other look is there. */
 static void twins_update(void) {

@@ -13,6 +13,8 @@
   - Controls: favorites, waiting, inventory, magic, map and skills can have a button of their own, and the two sticks can be swapped.
   - Claw doors, lifts, load doors and lines of scenes that could stop a quest are corrected.
   - The version is shown on the title screen and under System.
+- Corrected on top of 1.5.0: bright red statues stood over the gargoyles of Castle Volkihar.
+- A little faster in several places: about 29 instead of 19 to 23 frames a second on the market of Whiterun.
 - New: the **ouyaRim-Converter** for Windows makes the folder for the USB drive from your own Skyrim, without the detour over the Vita's installer.
 - Your saves carry on. Data made for 1.1.0 or later still work, without the add-ons and what else is new. A game saved with the add-ons needs them from then on.
 - New data can lie beside the old: a folder `ouyaRim-1.5.0` on the USB drive is used before `ouyaRim`, and your saves are copied into it at the first start. The old folder is not touched.
