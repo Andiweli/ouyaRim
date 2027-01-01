@@ -71,6 +71,7 @@ int gfx_mem_alloc(u32 size, u32 align, int prefer, GfxMem *out);
 void gfx_mem_free_deferred(const GfxMem *m);
 /* Immediate free: only for memory the GPU has never seen. */
 void gfx_mem_free_now(const GfxMem *m);
+u32 gfx_cdram2_kb(void); /* the second CDRAM pool, also while it is still to come (osk_gfx_boot_over) */
 void gfx_mem_trim(const GfxMem *m, u32 size); /* gives back what lies beyond its first `size` bytes, which the GPU never saw */
 /* Per-frame transient GPU memory (uncached main memory), valid for the current frame only. */
 void *gfx_frame_alloc(u32 size, u32 align);
@@ -528,6 +529,7 @@ typedef struct GfxTextureObj {
     GfxMem mem;
     u16 width, height;
     u8 mips, format, owned;
+    u8 first;                /* how many of the picture's larger levels are not here (yet) */
 } GfxTextureObj;
 
 /* Shared material blocks (gfx_resource.c over engine/gfx/gfx_matpool.c): identical OskShMaterial blocks are

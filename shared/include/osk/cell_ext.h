@@ -86,7 +86,8 @@ enum {
     OSK_DOORLINK_DEST_INTERIOR = 1u << 1,   /* destination cell is an interior */
     OSK_DOORLINK_DEST_UNRESOLVED = 1u << 2, /* destination door ref/cell not found in the load order */
     OSK_DOORLINK_LOCKED = 1u << 3,          /* this door ref has XLOC (lock data) */
-    OSK_DOORLINK_DEST_PERSISTENT_CELL = 1u << 4 /* dest door is in a world's persistent cell: grid from dest_pos */
+    OSK_DOORLINK_DEST_PERSISTENT_CELL = 1u << 4, /* dest door is in a world's persistent cell: grid from dest_pos */
+    OSK_DOORLINK_MINIMAL_USE = 1u << 5      /* DOOR FNAM 0x08: people take it only when there is no other way ('ADOR' rows) */
 };
 
 typedef struct OskDoorLink {

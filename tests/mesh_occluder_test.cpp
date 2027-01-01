@@ -98,6 +98,24 @@ int main() {
     if (!o) return 1;
     CHECK(o->tri_count >= 2 && o->tri_count <= 1600);
     std::printf("%u triangles of %u\n", o->tri_count, in->tri_count);
+    { // its parts are all of it, each with its own points, in its ball
+        const OskMeshOccluderPart *p = osk_mesh_occluder_parts(o);
+        u32 nt = 0, nv = 0;
+        f32 area = 0.f;
+        for (u32 k = 0; k < o->part_count; nt += p[k].tri_count, nv += p[k].vert_count, area += p[k].area, k++) {
+            CHECK(p[k].tri_first == nt && p[k].vert_first == nv && p[k].tri_count >= 1 && p[k].tri_count <= OSK_MESH_OCCLUDER_PART);
+            for (u32 i = 0; i < p[k].tri_count * 3u; i++) {
+                const u32 v = osk_mesh_occluder_tris(o)[p[k].tri_first * 3u + i];
+                CHECK(v >= p[k].vert_first && v < (u32)p[k].vert_first + p[k].vert_count);
+            }
+            for (u32 v = p[k].vert_first; v < (u32)p[k].vert_first + p[k].vert_count; v++) {
+                const f32 *q = osk_mesh_occluder_verts(o) + v * 3u;
+                const f32 d = std::sqrt((q[0] - p[k].mid[0]) * (q[0] - p[k].mid[0]) + (q[1] - p[k].mid[1]) * (q[1] - p[k].mid[1]) + (q[2] - p[k].mid[2]) * (q[2] - p[k].mid[2]));
+                CHECK(d <= p[k].radius + 0.01f);
+            }
+        }
+        CHECK(nt == o->tri_count && nv == o->vert_count && std::fabs(area - o->area_score) < 0.01f * area);
+    }
 
     OskMeshHeader h;
     std::memcpy(&h, m.data(), sizeof h);

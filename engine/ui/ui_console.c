@@ -1,4 +1,5 @@
 /* Interactive Skyrim LE Developer Console implementation (see ui_console.h). */
+#include "core/log.h"
 #include "ui/ui_console.h"
 
 #include <ctype.h>
@@ -86,6 +87,8 @@ static const ConCmd k_cmds[] = {
     {"pms", {"PlayMagicShaderVisuals"}, "<effect shader> [seconds] - Put a magic effect's look on the reference", c_app_form, 1},
     {"sms", {"StopMagicShaderVisuals"}, "<effect shader> - Take it off", c_app_form, 1},
     {"addspell", {"AddSpellToActor"}, "<form> - Teach a spell", c_spell, 1},
+    {"addfac", {"AddToFaction"}, "<faction> [rank] - Put the actor in a faction", c_app_form, 1},
+    {"removefac", {"RemoveFromFaction", "RemoveFac"}, "<faction> - Take the actor out of a faction", c_app_form, 1},
     {"removespell", {"RemoveSpellFromActor"}, "<form> - Take a spell away", c_app_form, 1},
     {"addshout", {"AddShoutToActor"}, "<form> - Teach a shout", c_app_form, 1},
     {"addperk", {"AddPerkToActor"}, "<form> - Add a perk", c_perk, 1},
@@ -109,6 +112,7 @@ static const ConCmd k_cmds[] = {
     {"completequest", {"CompleteQuest"}, "<quest> - Complete a quest", c_complete, 1},
     {"sqt", {"ShowQuestTargets"}, "- The active quest's targets", c_sqt, 0},
     {"sqv", {"ShowQuestVars"}, "<quest> - A quest's state", c_app, 1},
+    {"setpqv", {"SetPapyrusQuestVar"}, "<quest> <variable> <value> - Set a variable of a quest's script", c_app, 3},
     {"sqs", {"ShowQuestStages"}, "<quest> - A quest's stages", c_app, 1},
     {"movetoqt", {"MoveToQuestTarget"}, "[quest] - Go to the quest's target", c_app, 0},
     /* world */
@@ -154,6 +158,8 @@ static struct {
     u32 input_len;
     /* Vita D-pad quick preset selector when no hardware keyboard */
     int preset_sel;
+    int kb, kr, kc; /* the keyboard: shown, its row and column */
+    f32 rep; /* until a held direction counts again */
     u8 flag[OSK_ARRAY_COUNT(k_cmds)]; /* the toggles, by command */
 } C;
 
@@ -170,6 +176,7 @@ void osk_console_set_callbacks(const OskConsoleCallbacks *cb) {
 void osk_console_open(int open) {
     C.open = open != 0;
     C.hist_pos = -1;
+    C.kb = 0;
 }
 
 void osk_console_toggle(void) { osk_console_open(!C.open); }
@@ -192,6 +199,9 @@ void osk_console_print(const char *fmt, ...) {
     snprintf(C.log[C.log_head], OSK_CONSOLE_LINE_LEN, "%s", buf);
     C.log_head = (C.log_head + 1u) % OSK_CONSOLE_LOG_LINES;
     if (C.log_count < OSK_CONSOLE_LOG_LINES) C.log_count++;
+#ifndef __vita__
+    OSK_LOGI("console: %s", buf); /* (what a test script asked for) */
+#endif
 }
 
 u32 osk_console_log_count(void) { return C.log_count; }
@@ -349,6 +359,7 @@ static int c_item(const ConArgs *a) {
     s32 count = 1;
     if (!C.cb.add_item) return unavailable(a->cmd);
     if (!parse_form(a->tok[1], &form)) return 0;
+    if (!form) { osk_console_print("No form '%s'", a->tok[1]); return 0; } /* (0 is "everything" to add_item: removeallitems) */
     if (a->n >= 3 && !parse_int_s32(a->tok[2], &count)) { osk_console_print("Invalid count: %s", a->tok[2]); return 0; }
     if (count < 1) count = 1;
     const int ok = C.cb.add_item(C.cb.user, actor_of(a), form, remove ? -count : count);
@@ -750,31 +761,70 @@ void osk_console_set_input(const char *text) {
 
 const char *osk_console_input(void) { return C.input; }
 
+/* The keyboard. What commands are made of (the debug font has no more; letter case never matters to them); the last row in words. */
+static const char *const kKeyRow[] = {"1234567890-", "qwertyuiop\"", "asdfghjkl._", "zxcvbnm:=/+"};
+static const char *const kKeyWord[] = {"SPACE", "DELETE", "CLEAR", "RUN"};
+enum { KEY_ROWS = OSK_ARRAY_COUNT(kKeyRow), KEY_COLS = 11, KEY_WORDS = OSK_ARRAY_COUNT(kKeyWord) };
+static int word_at(int c) { return c * KEY_WORDS / KEY_COLS; } /* the word under a column of letters */
+static int word_col(int w) { return (w * KEY_COLS + KEY_WORDS - 1) / KEY_WORDS; }
+
+static void history(int step) { /* 1: older */
+    const int maxh = (int)(C.hist_count < OSK_CONSOLE_HIST_MAX ? C.hist_count : OSK_CONSOLE_HIST_MAX);
+    if (step > 0 ? C.hist_pos + 1 >= maxh : C.hist_pos < 0) return;
+    C.hist_pos += step;
+    osk_console_set_input(C.hist_pos < 0 ? "" : C.hist[(C.hist_count - 1u - (u32)C.hist_pos) % OSK_CONSOLE_HIST_MAX]);
+}
+
+static void keyboard(u32 p) { /* p: pressed, with the repeats of a held direction */
+    if (p & OSK_BTN_UP) C.kr = (C.kr + KEY_ROWS) % (KEY_ROWS + 1);
+    if (p & OSK_BTN_DOWN) C.kr = (C.kr + 1) % (KEY_ROWS + 1);
+    const int side = (p & OSK_BTN_RIGHT ? 1 : 0) - (p & OSK_BTN_LEFT ? 1 : 0);
+    if (C.kr == KEY_ROWS && side) C.kc = word_col((word_at(C.kc) + side + KEY_WORDS) % KEY_WORDS);
+    else C.kc = (C.kc + side + KEY_COLS) % KEY_COLS;
+    if (p & OSK_BTN_CROSS) {
+        if (C.kr < KEY_ROWS) osk_console_char(kKeyRow[C.kr][C.kc]);
+        else switch (word_at(C.kc)) {
+        case 0: osk_console_char(' '); break;
+        case 1: osk_console_char('\b'); break;
+        case 2: osk_console_set_input(""); break;
+        default: osk_console_char('\n'); break;
+        }
+    }
+    if (p & OSK_BTN_SQUARE) osk_console_char('\b');
+    if (p & OSK_BTN_TRIANGLE) osk_console_char(' ');
+    if (p & OSK_BTN_START) osk_console_char('\n');
+    if (p & OSK_BTN_L) history(1);
+    if (p & OSK_BTN_R) history(-1);
+}
+
 void osk_console_update(const OskInput *in, f32 dt) {
-    (void)dt;
     if (!C.open || !in) return;
-    const u32 p = in->pressed;
-    if (p & (OSK_BTN_CIRCLE | OSK_BTN_SELECT)) {
-        C.open = 0;
+    u32 p = in->pressed;
+    const u32 again = OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT | (C.kb ? OSK_BTN_SQUARE : 0u);
+    if (p & again) C.rep = 0.4f;
+    else if (in->buttons & again && (C.rep -= dt) <= 0.f) C.rep = 0.08f, p |= in->buttons & again;
+    if (p & OSK_BTN_SELECT) {
+        osk_console_open(0);
+        return;
+    }
+    if (C.kb) {
+        if (p & OSK_BTN_CIRCLE) C.kb = 0;
+        else keyboard(p);
+        return;
+    }
+    if (p & OSK_BTN_CIRCLE) {
+        osk_console_open(0);
+        return;
+    }
+    if (p & OSK_BTN_SQUARE) {
+        C.kb = 1;
         return;
     }
     const int np = (int)OSK_ARRAY_COUNT(k_presets);
     if (p & OSK_BTN_LEFT) C.preset_sel = (C.preset_sel + np - 1) % np;
     if (p & OSK_BTN_RIGHT) C.preset_sel = (C.preset_sel + 1) % np;
-    if (p & OSK_BTN_UP && C.hist_count > 0) {
-        const int maxh = (int)(C.hist_count < OSK_CONSOLE_HIST_MAX ? C.hist_count : OSK_CONSOLE_HIST_MAX);
-        if (C.hist_pos + 1 < maxh) C.hist_pos++;
-        u32 idx = (C.hist_count - 1u - (u32)C.hist_pos) % OSK_CONSOLE_HIST_MAX;
-        osk_console_set_input(C.hist[idx]);
-    }
-    if (p & OSK_BTN_DOWN && C.hist_pos >= 0) {
-        C.hist_pos--;
-        if (C.hist_pos < 0) osk_console_set_input("");
-        else {
-            u32 idx = (C.hist_count - 1u - (u32)C.hist_pos) % OSK_CONSOLE_HIST_MAX;
-            osk_console_set_input(C.hist[idx]);
-        }
-    }
+    if (p & OSK_BTN_UP) history(1);
+    if (p & OSK_BTN_DOWN) history(-1);
     if (p & OSK_BTN_TRIANGLE) osk_console_set_input(k_presets[C.preset_sel]);
     if (p & OSK_BTN_CROSS) {
         if (C.input_len == 0) osk_console_set_input(k_presets[C.preset_sel]);
@@ -784,24 +834,33 @@ void osk_console_update(const OskInput *in, f32 dt) {
 
 void osk_console_draw(const OskUiDraw *d) {
     if (!C.open || !d || !d->text) return;
-    const int x = 24, y0 = 260, cols = 76, rows = 15;
+    const int x = 24, y0 = 260, cols = 76, rows = 15, keys = C.kb ? KEY_ROWS + 1 : 0;
     ui_panel(d, x, y0, cols, rows, 2);
-    char hdr[96];
+    char hdr[96], san[96];
     if (C.target_ref) snprintf(hdr, sizeof hdr, "CONSOLE  [TARGET %08X]   PRESET: %s", (unsigned)C.target_ref, k_presets[C.preset_sel]);
     else snprintf(hdr, sizeof hdr, "CONSOLE  [NO TARGET]   PRESET: %s", k_presets[C.preset_sel]);
-    char san[96];
     osk_ui_sanitize(san, sizeof san, hdr);
     d->text(d->user, x + 8, y0 + 4, 0xff80e8ffu, san);
-    /* Show up to 11 newest log lines from top to bottom */
-    const u32 vis = C.log_count < 11u ? C.log_count : 11u;
+    /* the newest lines of the log, from top to bottom */
+    const u32 room = 11u - (u32)keys, vis = C.log_count < room ? C.log_count : room;
     for (u32 i = 0; i < vis; i++) {
-        const u32 age = vis - 1u - i;
-        osk_ui_sanitize(san, sizeof san, osk_console_log_line(age));
+        osk_ui_sanitize(san, sizeof san, osk_console_log_line(vis - 1u - i));
         d->text(d->user, x + 8, y0 + (int)(1 + i) * UI_LH + 4, 0xffffffffu, san);
     }
     char prompt[96];
-    snprintf(prompt, sizeof prompt, "> %.70s_", C.input);
+    snprintf(prompt, sizeof prompt, "> %s_", C.input + (C.input_len > 70u ? C.input_len - 70u : 0u)); /* (its end is where one types) */
     osk_ui_sanitize(san, sizeof san, prompt);
-    d->text(d->user, x + 8, y0 + 12 * UI_LH + 6, 0xff40d0ffu, san);
-    d->text(d->user, x + 8, y0 + 13 * UI_LH + 6, 0xff909090u, "$; PRESET   ^ LOAD   ~ EXEC   @& HIST   } CLOSE");
+    d->text(d->user, x + 8, y0 + (12 - keys) * UI_LH + 6, 0xff40d0ffu, san);
+    for (int r = 0; r < keys; r++) {
+        const int y = y0 + (13 - keys + r) * UI_LH + 6;
+        for (int c = 0; c < (r < KEY_ROWS ? KEY_COLS : KEY_WORDS); c++) {
+            const int on = r == C.kr && (r < KEY_ROWS ? c == C.kc : c == word_at(C.kc));
+            char k[16];
+            if (r < KEY_ROWS) snprintf(k, sizeof k, on ? "[%c]" : " %c ", kKeyRow[r][c]);
+            else snprintf(k, sizeof k, on ? "[%s]" : " %s ", kKeyWord[c]);
+            d->text(d->user, x + 8 + (r < KEY_ROWS ? c * 5 : word_col(c) * 5) * UI_GW, y, on ? 0xff40d0ffu : 0xffffffffu, k);
+        }
+    }
+    d->text(d->user, x + 8, y0 + 13 * UI_LH + 6, 0xff909090u,
+            C.kb ? "$;@& KEY  ~ TYPE  SQUARE DELETE  ^ SPACE  START RUN  L/R HIST  } BACK" : "$; PRESET  ^ LOAD  ~ RUN  SQUARE KEYBOARD  @& HIST  } CLOSE");
 }

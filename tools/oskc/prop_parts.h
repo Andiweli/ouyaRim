@@ -4,6 +4,7 @@
 #include "bsa.h"
 #include "mesh_variants.h"
 #include "prop_clips.h"
+#include "prop_graph.h"
 #include "common/pak_writer.h"
 
 #include <map>
@@ -17,6 +18,7 @@ namespace oska {
 struct PropParts {
     std::vector<u8> ospa;   // empty: nothing for this model
     std::string report;
+    std::vector<PropGraphState> graph; // of a DLC's model: a sequence for each state, with its times and events (OSK_PROP_ANIM_OWN), and the graph for 'PGRF'
 };
 // `project`: the model's BSBehaviorGraphExtraData ("meshes/....hkx"). Meshes and collisions go to `w`.
 bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &project, osk::PakWriter &w, PropParts &out);

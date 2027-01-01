@@ -882,6 +882,31 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     return true;
 }
 
+std::string hung_on(const NifFile &nif, const u8 *data, size_t size) {
+    const NifBlockTable &b = nif.blocks;
+    for (size_t i = 0; i < b.type_of.size(); i++) {
+        if (b.type((s32)i) != "NiStringExtraData" || b.offs[i] + 8 > size) continue;
+        u32 name = 0, value = 0;
+        std::memcpy(&name, data + b.offs[i], 4);
+        std::memcpy(&value, data + b.offs[i] + 4, 4);
+        if (name < b.strings.size() && value < b.strings.size() && b.strings[name] == "Prn") return b.strings[value];
+    }
+    return std::string();
+}
+
+/* Something worn that has no skin but hangs on a bone ("Prn"; the vampire lord's cape): all of it follows that one. Shields are
+ * held, not worn, and drawn as weapons are. */
+static void hang(NifFile &nif, const std::string &bone) {
+    if (bone.empty() || bone == "SHIELD" || std::any_of(nif.geoms.begin(), nif.geoms.end(), [](const NifGeom &g) { return g.skinned; })) return;
+    for (NifGeom &g : nif.geoms) {
+        g.skinned = true;
+        g.skin = NifSkin();
+        g.skin.bone_names = {bone};
+        g.skin.skin_to_bone = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}};
+        g.skin.vertex_weights.assign(g.pos.size() / 3, {{(u16)0, 1.f}});
+    }
+}
+
 bool convert_skinned_nif(const u8 *data, size_t size, const std::string &path, const SkinOptions &opt, SkinResult &out,
                          std::string &err) {
     NifFile nif;
@@ -892,6 +917,15 @@ bool convert_skinned_nif(const u8 *data, size_t size, const std::string &path, c
     if (nif.stats.size_mismatch) {
         err = "NIF block size mismatch: " + (nif.stats.size_mismatch_types.empty() ? std::string() : nif.stats.size_mismatch_types[0]);
         return false;
+    }
+    hang(nif, hung_on(nif, data, size));
+    for (NifGeom &g : nif.geoms) { // what comes in by itself once it is put on (AutoPlay: Dragon Aspect's armour) is there, and not as it starts: unseen
+        if (opt.matanim || g.mat.kind != NifMaterial::EFFECT || g.mat.effect_emissive[3] != 0.f) continue;
+        for (const NifShaderAnim &a : g.mat.anims) {
+            std::vector<OskMatAnimKey> k;
+            if (a.sequence == "AutoPlay" && matanim_target(a) == OSK_MATANIM_ALPHA && sample_shader_anim(a, false, 0.01f, 64, k) && !k.empty())
+                g.mat.effect_emissive[3] = k.back().value[0];
+        }
     }
     if (opt.variant) apply_variant(nif, *opt.variant);
     return build_skinned_mesh(nif, path, opt, out, err);

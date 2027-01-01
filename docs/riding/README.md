@@ -39,8 +39,10 @@ person has it again on foot. The HUD shows no stamina of the horse (seen: not ev
 - One-handed and two-handed blows go right or left, to the side the player looks to; the reach is at least
   `fMountedAttackRange` 135. Bows shoot a half circle ahead. No guard, no bash, no power attack, no spells.
 - Enemies go for the rider. The horse under him is in nobody's fight (seen: three wolves around it, no harm to it).
-- Off his back it is in the fight like anybody: a horse is Cautious (AIDT confidence 1), it kicks at one wolf and runs from
-  three (seen). `cb_flees` has that for every animal: Cowardly ones always run, Cautious ones from more levels than their own.
+- Off his back it is in the fight like anybody: a horse is Cautious (AIDT confidence 1), but
+  stronger than a few bandits. `osk_combat_flees` (TESV.exe 0x7d56c0) has the rule for everybody, animals and people: damage x
+  health / (1 - armour) of each side is weighed, and who falls below what their confidence bears runs, up to 4096 units. On
+  sight only cowards run (and a cautious one in eight). The horse stays where the fight leaves it, as in Skyrim.
 - Animals with an aggro radius (wolves, bears) go for anybody who comes near and is no friend, not only for the player:
   `osk_quest_actors_near`.
 - When the horse dies the rider goes down with it for 0.7 s, falls, lies a moment and gets up

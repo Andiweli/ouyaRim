@@ -53,6 +53,9 @@ APP_VER=$(printf '%02d.%02d' "$MAJOR" "$MINOR")
 if [ "$DIRTY" = 0 ] && ! git diff --quiet HEAD -- 2>/dev/null; then
   die "uncommitted changes in tracked files: commit them, or pass --allow-dirty"
 fi
+# The LiveArea's picture has the version painted on it (1.4.0 went out with the picture of 1.3.0). The file beside it says which.
+PICTURE=$(cat engine/app/sce_sys/livearea/VERSION)
+[ "$PICTURE" = "${VERSION%%[-+]*}" ] || die "engine/app/sce_sys/livearea/contents/bg0.png says $PICTURE: make the picture for $VERSION and write that into livearea/VERSION"
 SHA=$(git rev-parse --short HEAD)
 git diff --quiet HEAD -- 2>/dev/null || SHA="$SHA+"
 NAME="OpenSK-Vita-$VERSION"
@@ -69,7 +72,7 @@ if [ "$TEST" = 1 ]; then
 fi
 
 step "Vita build (app version $APP_VER)"
-cmake --preset vita -DOSK_APP_VERSION="$APP_VER" >/dev/null
+cmake --preset vita -DOSK_APP_VERSION="$APP_VER" -DOSK_RELEASE_VERSION="$VERSION" >/dev/null
 cmake --build --preset vita
 VPK="$ROOT/build/vita/engine/app/OpenSKVita.vpk"
 [ -f "$VPK" ] || die "no VPK was built"
@@ -98,7 +101,7 @@ for f in "$STAGE"/bin/*; do
   codesign --force -s - "$f" 2>/dev/null
 done
 echo "$SHA" > "$STAGE/bin/BUILD_ID"
-cp "$ROOT"/tools/oskc/lists/*.txt "$STAGE/lists/"
+cp -R "$ROOT"/tools/oskc/lists/ "$STAGE/lists/"
 cp "$ROOT/scripts/convert_all.py" "$ROOT/scripts/convert_all.sh" "$ROOT/scripts/opensk_install.py" \
   "$ROOT/scripts/pak_missing.py" "$STAGE/scripts/"
 cp "$VPK" "$STAGE/OpenSKVita.vpk"
@@ -166,7 +169,9 @@ if [ "$WINDOWS" = 1 ]; then
   mkdir -p "$WSTAGE/bin" "$WSTAGE/lists" "$WSTAGE/scripts" "$WSTAGE/licenses" "$WSTAGE/python"
   for t in $TOOLS; do cp "$WB/tools/oskc/$t.exe" "$WSTAGE/bin/"; done
   cp "$WB/tools/osk-view.exe" "$WSTAGE/bin/"
-  x86_64-w64-mingw32-strip "$WSTAGE"/bin/*.exe  # the static runtime's symbols: ~13 MB -> ~1 MB each
+  # Without the runtime's debugging data (~13 MB -> ~1.5 MB each); the names of the functions stay, so that anybody who looks into
+  # a program, an antivirus analyst for one, can see what it does.
+  x86_64-w64-mingw32-strip --strip-debug "$WSTAGE"/bin/*.exe
   for f in "$WSTAGE"/bin/*.exe; do
     file "$f" | grep -q "PE32+ executable.*x86-64" || die "$f is not a 64-bit Windows program"
     if x86_64-w64-mingw32-objdump -p "$f" | grep -E "DLL Name: (libstdc|libgcc|libwinpthread|zlib)" >/dev/null; then
@@ -174,7 +179,7 @@ if [ "$WINDOWS" = 1 ]; then
     fi
   done
   echo "$SHA" > "$WSTAGE/bin/BUILD_ID"
-  cp "$ROOT"/tools/oskc/lists/*.txt "$WSTAGE/lists/"
+  cp -R "$ROOT"/tools/oskc/lists/ "$WSTAGE/lists/"
   cp "$ROOT/scripts/convert_all.py" "$ROOT/scripts/opensk_install.py" "$ROOT/scripts/pak_missing.py" "$WSTAGE/scripts/"
   (cd "$WSTAGE/python" && unzip -q "$CACHE/python-$PY_WIN_VER-embed-amd64.zip" && unzip -q "$CACHE/$CURSES_WHL" '_curses*.pyd')
   cp "$WSTAGE/python/LICENSE.txt" "$WSTAGE/licenses/python.txt"

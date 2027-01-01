@@ -4,6 +4,7 @@
 #include "bsa.h"
 #include "esm_reader.h"
 #include "nif.h"
+#include "plugin_list.h"
 #include "texture_driver.h"
 #include "util.h"
 
@@ -431,8 +432,8 @@ int main(int argc, char **argv) {
     pl.insert(pl.end(), (const u8 *)dd.data(), (const u8 *)(dd.data() + dd.size()));
     pl.insert(pl.end(), (const u8 *)bb.data(), (const u8 *)(bb.data() + bb.size()));
     osk::esm::LoadOrder lo;
-    for (const char *m : {"Skyrim.esm", "Update.esm"}) // (an install without the update is one too)
-        if (!lo.add_file(data + "/" + m, &err) && !std::strcmp(m, "Skyrim.esm")) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    for (const std::string &m : osk::esm::default_plugins(data))
+        if (!lo.add_file(data + "/" + m, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     const std::vector<u8> lie = poses(lo, skels);
     osk::PakWriter pw;

@@ -23,7 +23,7 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) {
         out->art_impact = i.model_key;
         out->mark.texture = i.mark_key, out->mark.flags = i.mark_flags;
-        memcpy(out->mark.w, i.mark_w, sizeof i.mark_w), memcpy(out->mark.color, i.mark_color, 3);
+        osk_le32_copy(out->mark.w, i.mark_w, sizeof i.mark_w), memcpy(out->mark.color, i.mark_color, 3);
     }
     if (!out->expl && m->projectile && p.explosion) out->expl = p.explosion;
     if (!out->art_expl && m->projectile && p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->art_expl = e.model_key;
@@ -475,6 +475,7 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->equip = s.equip_type;
     out->flags = s.flags;
     out->charge_time = s.charge_time;
+    out->range = s.range;
     const LoadHead h = {s.effects, s.cond_mask, s.type, s.cast_type};
     const f32 formula = load_effects(d, &d->spel, &h, out);
     const int by_hand = (s.flags & OSK_SPEL_F_MANUAL_COST) != 0;
@@ -515,6 +516,7 @@ int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->equip = r.equip_type;
     out->flags = r.flags;
     out->charge_time = r.charge_time;
+    out->range = r.range;
     out->staff = OSK_MAGIC_BY_SCROLL;
     const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, out->cast_type};
     const f32 formula = load_effects(d, &d->scrl, &h, out);
@@ -567,6 +569,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
         if (!osk_rec_lookup_row(&d->mgef, fx->mgef, &m, sizeof m)) { fx->skipped = 1; continue; }
         fx->flags = m.flags;
         fx->archetype = osk_magic_archetype(fx->mgef, m.archetype);
+        fx->magnitude = osk_mgef_worth(m.flags, fx->archetype, fx->magnitude);
         fx->from_record = 1;
         fx->hit_shader = m.hit_shader;
         fx->enchant_shader = m.enchant_shader;
@@ -586,7 +589,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
         fx->assoc = m.assoc_item;
         fx->projectile = m.projectile;
         fx->casting_light = m.casting_light;
-        memcpy(fx->sounds, m.sounds, sizeof fx->sounds);
+        osk_le32_copy(fx->sounds, m.sounds, sizeof fx->sounds);
         /* conditioned effects (MGEF CTDA or the spell's per-effect CTDA): gated when kGate knows the conditions, else
          * skipped. Voice spells with others use them to pick a per-target variant of the same effect (Unrelenting Force 3:
          * two Stagger effects, both conditioned): the first effect of each archetype is kept. */
@@ -615,7 +618,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
             out->skill = fx->skill;
             out->min_skill = m.min_skill;
             out->fx = fx_family(&m);
-            memcpy(out->sounds, m.sounds, sizeof out->sounds);
+            osk_le32_copy(out->sounds, m.sounds, sizeof out->sounds);
             osk_magic_load_light(d, m.casting_light, &out->hand_light);
             if (m.archetype == OSK_MGEF_ARCH_LIGHT) osk_magic_load_light(d, m.assoc_item, &out->effect_light);
             art_of(d, &m, out);
@@ -631,7 +634,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
             out->skill = m.skill;
             out->min_skill = m.min_skill;
             out->fx = fx_family(&m);
-            memcpy(out->sounds, m.sounds, sizeof out->sounds);
+            osk_le32_copy(out->sounds, m.sounds, sizeof out->sounds);
             osk_magic_load_light(d, m.casting_light, &out->hand_light);
             if (m.archetype == OSK_MGEF_ARCH_LIGHT) osk_magic_load_light(d, m.assoc_item, &out->effect_light);
             art_of(d, &m, out);
@@ -674,7 +677,7 @@ u32 osk_magic_conditions(const OskMagicData *d, u32 form, u32 effect, OskRecCond
     OskRecEffectCond c[96];
     u32 n = 0;
     if (!d->efcd.ok || !osk_rec_lookup_row(&d->efcd, form, &r, sizeof r)) return 0;
-    const u32 k = osk_rec_lookup_list(&d->efcd, r.conds, sizeof c[0] / 4u, (u32 *)c, OSK_ARRAY_COUNT(c));
+    const u32 k = osk_rec_lookup_list_rows(&d->efcd, r.conds, c, sizeof c[0], OSK_ARRAY_COUNT(c));
     for (u32 i = 0; i < k && n < cap; i++) if (c[i].effect == effect) out[n++] = c[i].cond;
     return n;
 }
@@ -694,7 +697,7 @@ u32 osk_magic_resist_from_spells(OskMagicData *d, const u32 *spells, u32 n, f32 
             if (r < 0 || (m.flags & OSK_MGEF_F_DETRIMENTAL)) continue;
             f32 mag;
             memcpy(&mag, &e[j * 4 + 1], 4);
-            resist[r] += mag;
+            resist[r] += osk_mgef_worth(m.flags, m.archetype, mag);
             used++;
         }
     }

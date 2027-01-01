@@ -41,9 +41,10 @@ typedef struct OskDialogueConfig {
     void *user;
     /* Q3: scene lines (scene_line hook) show their subtitle and play their voice only when the speaker is loaded
      * (actor_position answers, when set) and within this distance of the listener (osk_dialogue_set_listener) in the
-     * same worldspace / interior. Other scene lines still run (fragments, timing) silently. Default 1500 units: an
-     * engine choice (Skyrim.esm has no subtitle distance GMST; fAIInDialogueModeWithPlayerDistance is 500). */
+     * same worldspace / interior. Other scene lines still run (fragments, timing) silently. Default 2800 units: an
+     * engine choice. */
     f32 scene_hearing_radius;
+    f32 subtitle_distance; /* how near a speaker outside a conversation gets a subtitle: fMaxSubtitleDistance, 1250 */
     /* The player took a line with a speech check (OSK_QSPEECH_*, osk_dialogue_check): kind, whether it works, with whom,
      * the INFO answering. The speech skill gain is the line's script (FavorDialogueScript); do not give it again.
      * What it leads to (bribed, gift, favour, investment, brawl) is OskQuestCallbacks.service. Optional. */
@@ -87,7 +88,8 @@ typedef struct OskDialogueView {
     u8 choice_script[OSK_DIALOGUE_MAX_CHOICES]; /* the line it leads to runs a script ("I'm ready." sets MQ301 120; "Not quite yet." does not) */
     u32 turn;                    /* counts up with every line and every list of choices */
     int selected;
-    /* subtitle of a scene line (shown while no conversation is active) */
+    /* subtitle of a line heard outside a conversation: scenes, remarks, warnings (shown while no conversation is active);
+     * the speaker's name goes before it */
     const char *subtitle_speaker, *subtitle;
     /* OSK_INFO_F_* of the line being said: CAN_MOVE (the player may walk while it plays), WALK_AWAY_INVIS, FORCE_SUBTITLE,
      * NO_LIP, SPENDS_FAVOR (a follower's favour is used up: the caller ends the favour state) */
@@ -132,6 +134,9 @@ int osk_dialogue_force_greet(u32 actor);
 void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell);
 void osk_dialogue_end(void);
 void osk_dialogue_leave(void); /* T-QUEST8: the player's way out (Cancel): a walk-away line first, if there is one */
+/* A conversation that ends in the middle of a line: the speaker finishes the sentence, and the line's script runs then.
+ * This runs it at once (before a save, which does not keep the sentence). */
+void osk_dialogue_settle(void);
 int osk_dialogue_active(void);
 /* A loading screen is coming or going (1), is up (2), is over (0): nobody begins to speak before it is over, and who was
  * cut short by it says that sentence again if he came along (osk_quest_hold_talk). */
@@ -157,19 +162,21 @@ u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap);
 #define OSK_DIALOGUE_BARK_US 200u
 int osk_dialogue_bark(u32 speaker, u32 subtype, int now);
 int osk_dialogue_speaking(u32 ref); /* a line of theirs is being heard */
+u32 osk_dialogue_line(u32 ref, u32 *subtype); /* ... which: its INFO and its topic's subtype, 0 none */
 /* The face `ref` makes: 1 and TRDT type (0..7) / value (0..100) of what they say now (conversation, scene, bark), 0 when
  * they say nothing. The same as the conditions GetDialogueEmotion / GetDialogueEmotionValue answer. */
 int osk_dialogue_emotion(u32 ref, int *type, int *value);
 /* Issue #4: a shout's words, the VoicePowers lines for the speaker's voice type and the shout (GetEquippedShout):
- * shout_begin as it draws breath ('VPSS', else 'VPSL': Alduin's "Yol"), shout_release as it lets the shout out ('VPES' /
- * 'VPEL': "Toor Shul"; by itself OSK_SHOUT_RELEASE_S after the beginning when nothing calls it). Heard at once and over
- * any scene, out to 9000 units. shout 0: the first shout in the speaker's spell list with words. Returns 1 when a line
+ * shout_begin as it draws breath (Alduin's "Yol"), shout_release the rest ("Toor Shul"; by itself OSK_SHOUT_RELEASE_S after
+ * the beginning when nothing calls it sooner). Whoever is not the player shouts all the words that have a spell (TESV.exe
+ * 0x548e70, 0x6eb6c0), which are three in every shout of theirs: the long lines 'VPSL' and 'VPEL', where the roars are. The
+ * short ones of the dragons are silent files or spoken words never meant to be heard (issue #247). Heard at once and over any scene, out to 9000 units. shout 0: the first shout in the speaker's spell list with words. Returns 1 when a line
  * started. */
 enum { OSK_SHOUT_BEGIN = 0, OSK_SHOUT_BEGIN_LONG, OSK_SHOUT_RELEASE, OSK_SHOUT_RELEASE_LONG };
-#define OSK_SHOUT_RELEASE_S 1.6f
+#define OSK_SHOUT_RELEASE_S 0.9f /* fShoutTime2 */
 int osk_dialogue_shout_begin(u32 speaker, u32 shout);
 int osk_dialogue_shout_release(u32 speaker);
-/* One VoicePowers topic (OSK_SHOUT_*, else its short / long twin) of `shout` for `speaker`, now and without a timer:
+/* One VoicePowers topic (OSK_SHOUT_*, for the player else its short / long twin) of `shout` for `speaker`, now and without a timer:
  * the player's own shout (issue #4): OSK_SHOUT_BEGIN_LONG "Fus..." as a held shout passes its second word, then on
  * release OSK_SHOUT_BEGIN "Fus!" (one word), OSK_SHOUT_RELEASE "Ro!" (two) or OSK_SHOUT_RELEASE_LONG "Ro...Da!" (three).
  * Returns 1 when a line started. */

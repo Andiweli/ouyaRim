@@ -1,4 +1,5 @@
 // osk-worldmap: what the map screen draws besides the distant land itself -> worldmap.osk (engine/world/world_map.c).
+// Skyrim's map; Solstheim's, with Dragonborn, under worldmap/<its form id>/.
 //
 //   osk-worldmap --data <Skyrim/Data> --paks DIR [--out worldmap.osk]
 //
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -36,7 +38,6 @@ using namespace oska;
 
 namespace {
 
-constexpr u32 kTamriel = 0x3c;
 constexpr int kLandTexels = 512;
 
 struct Image {
@@ -199,6 +200,152 @@ int fail(const char *what, const std::string &name) {
     return 1;
 }
 
+// A worldspace with a map of its own.
+struct MapOf {
+    const char *edid;   // as its terrain's files are named
+    const char *pak;    // where its world is
+    u32 local;          // its form id without the plugin's byte
+    bool dlc;
+    const char *bank;   // its clouds (WRLD MODL)
+};
+const MapOf kMaps[] = {
+    {"tamriel", "world_tamriel.osk", 0x3c, false, "meshes/sky/skyrimworldmapcloudbank.nif"},
+    {"dlc2solstheimworld", "worlds.osk", 0x800, true, "meshes/dlc02/sky/dlc2worldmapcloudbank_low.nif"},
+};
+constexpr const char *kCloudTex = "textures/sky/skyrimcloudsmap01.dds";
+
+int one_map(const MapOf &map, const BsaSet &bsa, PakReader &world, PakReader &meshes, PakReader &blocks, const Image &noise, osk::PakWriter &pak) {
+    std::vector<u8> w;
+    std::string err;
+    const auto it = [&](const std::vector<u8> &d) {
+        const auto *h = (const OskWorldHeader *)(const void *)d.data();
+        return d.size() >= sizeof *h && h->magic == OSK_WORLD_MAGIC && (h->world_form_id & 0xFFFFFFu) == map.local && ((h->world_form_id >> 24) != 0) == map.dlc;
+    };
+    for (const OskPakEntry &e : world.entries())
+        if (e.type == OSK_ASSET_WORLD && world.read(e.key, w) && it(w)) break;
+    if (!it(w)) return map.dlc ? 0 : fail("no such world", map.edid);
+    const auto *wh = (const OskWorldHeader *)(const void *)w.data();
+    char prefix[32] = "worldmap/";
+    if (map.dlc) std::snprintf(prefix, sizeof prefix, "worldmap/%08x/", wh->world_form_id);
+    const std::string of = prefix;
+    Height height;
+    u32 land = 0;
+    for (u32 i = 0; i < wh->lod_count; i++) {
+        const auto &e = ((const OskWorldLodEntry *)(const void *)(w.data() + wh->lod_offset))[i];
+        const bool terrain = e.kind == 0 && e.level == OSK_MAP_TERRAIN_LEVEL;
+        std::vector<u8> m;
+        if (!terrain && !(e.kind == 1 && e.level == OSK_MAP_OBJECT_LEVEL)) continue;
+        if (!blocks.read(e.mesh_key, m) && !meshes.read(e.mesh_key, m)) continue;
+        height.mesh(m, terrain ? (f32)e.grid_x * 4096.f : 0.f, terrain ? (f32)e.grid_y * 4096.f : 0.f);
+        char src[128], name[64];
+        std::snprintf(src, sizeof src, "textures/terrain/%s/%s.32.%d.%d.dds", map.edid, map.edid, e.grid_x, e.grid_y);
+        Image d;
+        if (!terrain || !load(bsa, src, d)) continue;
+        std::vector<u8> px((size_t)kLandTexels * kLandTexels * 4, 255);
+        for (int y = 0; y < kLandTexels; y++)
+            for (int x = 0; x < kLandTexels; x++) {
+                const f32 u = ((f32)x + 0.5f) / kLandTexels, v = ((f32)y + 0.5f) / kLandTexels;
+                // the block's own edge: no wrapping
+                const f32 eu = std::clamp(u, 0.5f / (f32)d.w, 1.f - 0.5f / (f32)d.w), ev = std::clamp(v, 0.5f / (f32)d.h, 1.f - 0.5f / (f32)d.h);
+                f32 c[3], n[3];
+                d.at(eu, ev, c);
+                noise.at(u * 3.f, v * 3.f, n);
+                map_colour(c, n[0]);
+                for (int k = 0; k < 3; k++) px[(size_t)(y * kLandTexels + x) * 4 + (size_t)k] = (u8)std::lround(std::clamp(c[k], 0.f, 1.f) * 255.f);
+            }
+        std::snprintf(name, sizeof name, "%sland.%d.%d.dds", prefix, e.grid_x, e.grid_y);
+        const std::vector<u8> t = bc1_texture(std::move(px), kLandTexels);
+        pak.add(osk_path_key(name), OSK_ASSET_TEXTURE, t.data(), t.size(), name);
+        auto *mh = (OskMeshHeader *)(void *)m.data();
+        auto *mats = (OskMaterial *)(void *)(m.data() + mh->material_offset);
+        for (u32 k = 0; k < mh->material_count; k++)
+            if (mats[k].shader_class == OSK_SHADER_LOD) mats[k].diffuse_key = osk_path_key(name);
+        name[std::strlen(name) - 4] = 0;
+        pak.add(osk_path_key(name), OSK_ASSET_MESH, m.data(), m.size(), name);
+        land++;
+    }
+    const std::vector<u8> ht = height.payload();
+    const std::string height_name = of + "height.dds", clouds = of + "clouds";
+    pak.add(osk_path_key(height_name.c_str()), OSK_ASSET_TEXTURE, ht.data(), ht.size(), height_name);
+
+    std::vector<u8> bytes;
+    NifFile nif;
+    const char *const bank = map.bank;
+    if (!bsa.extract(bank, bytes, &err) || !nif_parse(bytes.data(), bytes.size(), nif, err)) return fail(bank, err);
+    const NifGeom *const low = sheet(nif, "WorldMapCloudBank_Low:0");
+    const NifGeom *const s[3] = {low ? low : sheet(nif, "DLC2WorldMapCloudBank_Low:0"), sheet(nif, "WorldMapCloudBank_Mid"), sheet(nif, "WorldMapCloudBank_Top")};
+    if (!s[0] || !s[1] || !s[2]) return fail("not the cloud sheets", bank);
+    const auto over = [&](size_t k, const f32 *at) { // the sheet's point there, or its count
+        const size_t n = s[k]->pos.size() / 3;
+        size_t o = 0;
+        while (o < n && (std::fabs(s[k]->pos[o * 3] - at[0]) > 1.f || std::fabs(s[k]->pos[o * 3 + 1] - at[1]) > 1.f)) o++;
+        return o;
+    };
+    if (std::getenv("OSK_WORLDMAP_FIT")) // how each sheet's texture lies: least squares of u, v over x, y (mapcloud_v.cg)
+        for (const NifGeom *x : s) {
+            double A[3][3] = {}, B[3][2] = {};
+            for (size_t v = 0; v < x->pos.size() / 3; v++) {
+                const double q[3] = {x->pos[v * 3] * 1e-5, x->pos[v * 3 + 1] * 1e-5, 1.0};
+                for (int i = 0; i < 3; i++) {
+                    for (int j = 0; j < 3; j++) A[i][j] += q[i] * q[j];
+                    for (int j = 0; j < 2; j++) B[i][j] += q[i] * x->uv[v * 2 + (size_t)j];
+                }
+            }
+            for (int i = 0; i < 3; i++)
+                for (int r = 0; r < 3; r++) {
+                    if (r == i) continue;
+                    const double f = A[r][i] / A[i][i];
+                    for (int j = 0; j < 3; j++) A[r][j] -= f * A[i][j];
+                    for (int j = 0; j < 2; j++) B[r][j] -= f * B[i][j];
+                }
+            std::fprintf(stderr, "  %s:", x->name.c_str());
+            for (int j = 0; j < 2; j++) std::fprintf(stderr, " (%f %f %f)", B[0][j] / A[0][0], B[1][j] / A[1][1], B[2][j] / A[2][2]);
+            std::fprintf(stderr, " z %.0f\n", (double)x->pos[2]);
+        }
+    NifGeom g = *s[1];
+    const size_t nv = g.pos.size() / 3;
+    bool one = s[0]->pos.size() == s[1]->pos.size() && s[1]->pos.size() == s[2]->pos.size();
+    for (size_t v = 0; one && v < nv; v++) { // the same points in another order: drawn as one sheet
+        for (size_t k = 0; one && k < 3; k++) {
+            const size_t o = over(k, &g.pos[v * 3]);
+            if (o == nv) one = false;
+            else g.col[v * 4 + k] = s[k]->col[o * 4 + 3];
+        }
+        g.col[v * 4 + 3] = 1.f;
+    }
+    if (!one && !map.dlc) return fail("the sheets do not lie over each other", bank);
+    std::vector<NifGeom> sheets(1, g);
+    if (!one) { // each for itself, its opacity in its own channel
+        sheets.clear();
+        for (size_t k = 0; k < 3; k++) {
+            NifGeom x = *s[k];
+            for (size_t v = 0; v < x.pos.size() / 3; v++) {
+                const f32 a = x.col[v * 4 + 3];
+                for (size_t c = 0; c < 4; c++) x.col[v * 4 + c] = c == k ? a : c == 3 ? 1.f : 0.f;
+            }
+            sheets.push_back(std::move(x));
+        }
+    }
+    nif.geoms = std::move(sheets);
+    MeshOptions mo;
+    mo.lod_levels = 0;
+    mo.matanim = false;
+    MeshResult mr;
+    if (!build_mesh(nif, bank, mo, mr, err)) return fail(bank, err);
+    auto *mh = (OskMeshHeader *)(void *)mr.payload.data();
+    auto *cm = (OskMaterial *)(void *)(mr.payload.data() + mh->material_offset);
+    for (u32 k = 0; k < mh->material_count; k++) {
+        cm[k].shader_class = OSK_SHADER_MAP_CLOUD;
+        cm[k].diffuse_key = osk_path_key(OSK_MAP_CLOUDS ".dds");
+        cm[k].normal_key = osk_path_key(height_name.c_str());
+        cm[k].env_mask_key = 0;
+        cm[k].flags = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_NO_ZWRITE | OSK_MAT_EFFECT_LIT | OSK_MAT_VERTEX_COLOR;
+    }
+    pak.add(osk_path_key(clouds.c_str()), OSK_ASSET_MESH, mr.payload.data(), mr.payload.size(), clouds);
+    std::printf("%s: %u land blocks, clouds %u triangles\n", map.edid, land, mh->index_count / 3);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -215,98 +362,24 @@ int main(int argc, char **argv) {
     }
     BsaSet bsa;
     if (!bsa.open_data_dir(data, {"Meshes", "Textures"}, &err)) return fail("archives", err);
-    PakReader world, meshes, blocks;
-    if (!world.open(paks + "/world_tamriel.osk", &err) || !meshes.open(paks + "/meshes.osk", &err) ||
-        !blocks.open(paks + "/meshes_lodblk.osk", &err))
-        return fail("paks", err);
+    PakReader meshes, blocks;
+    if (!meshes.open(paks + "/meshes.osk", &err) || !blocks.open(paks + "/meshes_lodblk.osk", &err)) return fail("paks", err);
     osk::PakWriter pak;
     if (!pak.open(out)) return fail("cannot write", out);
-
-    std::vector<u8> w;
-    for (const OskPakEntry &e : world.entries())
-        if (e.type == OSK_ASSET_WORLD && world.read(e.key, w) && ((const OskWorldHeader *)(const void *)w.data())->magic == OSK_WORLD_MAGIC &&
-            ((const OskWorldHeader *)(const void *)w.data())->world_form_id == kTamriel)
-            break;
-    const auto *wh = (const OskWorldHeader *)(const void *)w.data();
-    if (w.size() < sizeof *wh || wh->world_form_id != kTamriel) return fail("no such world", "Tamriel");
     Image noise;
     if (!load(bsa, "textures/terrain/noise.dds", noise)) return fail("missing", "textures/terrain/noise.dds");
-    Height height;
-    u32 land = 0;
-    for (u32 i = 0; i < wh->lod_count; i++) {
-        const auto &e = ((const OskWorldLodEntry *)(const void *)(w.data() + wh->lod_offset))[i];
-        const bool terrain = e.kind == 0 && e.level == OSK_MAP_TERRAIN_LEVEL;
-        std::vector<u8> m;
-        if (!terrain && !(e.kind == 1 && e.level == OSK_MAP_OBJECT_LEVEL)) continue;
-        if (!blocks.read(e.mesh_key, m) && !meshes.read(e.mesh_key, m)) continue;
-        height.mesh(m, terrain ? (f32)e.grid_x * 4096.f : 0.f, terrain ? (f32)e.grid_y * 4096.f : 0.f);
-        char src[96], name[64];
-        std::snprintf(src, sizeof src, "textures/terrain/tamriel/tamriel.32.%d.%d.dds", e.grid_x, e.grid_y);
-        Image d;
-        if (!terrain || !load(bsa, src, d)) continue;
-        std::vector<u8> px((size_t)kLandTexels * kLandTexels * 4, 255);
-        for (int y = 0; y < kLandTexels; y++)
-            for (int x = 0; x < kLandTexels; x++) {
-                const f32 u = ((f32)x + 0.5f) / kLandTexels, v = ((f32)y + 0.5f) / kLandTexels;
-                // the block's own edge: no wrapping
-                const f32 eu = std::clamp(u, 0.5f / (f32)d.w, 1.f - 0.5f / (f32)d.w), ev = std::clamp(v, 0.5f / (f32)d.h, 1.f - 0.5f / (f32)d.h);
-                f32 c[3], n[3];
-                d.at(eu, ev, c);
-                noise.at(u * 3.f, v * 3.f, n);
-                map_colour(c, n[0]);
-                for (int k = 0; k < 3; k++) px[(size_t)(y * kLandTexels + x) * 4 + (size_t)k] = (u8)std::lround(std::clamp(c[k], 0.f, 1.f) * 255.f);
-            }
-        std::snprintf(name, sizeof name, OSK_MAP_LAND ".dds", e.grid_x, e.grid_y);
-        const std::vector<u8> t = bc1_texture(std::move(px), kLandTexels);
-        pak.add(osk_path_key(name), OSK_ASSET_TEXTURE, t.data(), t.size(), name);
-        auto *mh = (OskMeshHeader *)(void *)m.data();
-        auto *mats = (OskMaterial *)(void *)(m.data() + mh->material_offset);
-        for (u32 k = 0; k < mh->material_count; k++)
-            if (mats[k].shader_class == OSK_SHADER_LOD) mats[k].diffuse_key = osk_path_key(name);
-        name[std::strlen(name) - 4] = 0;
-        pak.add(osk_path_key(name), OSK_ASSET_MESH, m.data(), m.size(), name);
-        land++;
-    }
-    const std::vector<u8> ht = height.payload();
-    pak.add(osk_path_key(OSK_MAP_HEIGHT), OSK_ASSET_TEXTURE, ht.data(), ht.size(), OSK_MAP_HEIGHT);
-
-    std::vector<u8> bytes;
-    NifFile nif;
-    const char *const bank = "meshes/sky/skyrimworldmapcloudbank.nif", *const cloud_tex = "textures/sky/skyrimcloudsmap01.dds";
-    if (!bsa.extract(bank, bytes, &err) || !nif_parse(bytes.data(), bytes.size(), nif, err)) return fail(bank, err);
-    const NifGeom *const s[3] = {sheet(nif, "WorldMapCloudBank_Low:0"), sheet(nif, "WorldMapCloudBank_Mid"), sheet(nif, "WorldMapCloudBank_Top")};
-    if (!s[0] || !s[1] || !s[2] || s[0]->pos.size() != s[1]->pos.size() || s[1]->pos.size() != s[2]->pos.size())
-        return fail("not the cloud sheets", bank);
-    NifGeom g = *s[1];
-    const size_t nv = g.pos.size() / 3;
-    for (size_t v = 0; v < nv; v++) { // the same points in another order
-        for (size_t k = 0; k < 3; k++) {
-            size_t o = 0;
-            while (o < nv && (std::fabs(s[k]->pos[o * 3] - g.pos[v * 3]) > 1.f || std::fabs(s[k]->pos[o * 3 + 1] - g.pos[v * 3 + 1]) > 1.f)) o++;
-            if (o == nv) return fail("the sheets do not lie over each other", bank);
-            g.col[v * 4 + k] = s[k]->col[o * 4 + 3];
+    for (const MapOf &m : kMaps) {
+        PakReader world;
+        if (!world.open(paks + "/" + m.pak, &err)) {
+            if (m.dlc) continue;
+            return fail("paks", err);
         }
-        g.col[v * 4 + 3] = 1.f;
+        if (one_map(m, bsa, world, meshes, blocks, noise, pak)) return 1;
     }
-    nif.geoms.assign(1, g);
-    MeshOptions mo;
-    mo.lod_levels = 0;
-    mo.matanim = false;
-    MeshResult mr;
-    if (!build_mesh(nif, bank, mo, mr, err)) return fail(bank, err);
-    auto *mh = (OskMeshHeader *)(void *)mr.payload.data();
-    auto *cm = (OskMaterial *)(void *)(mr.payload.data() + mh->material_offset);
-    cm->shader_class = OSK_SHADER_MAP_CLOUD;
-    cm->diffuse_key = osk_path_key(OSK_MAP_CLOUDS ".dds");
-    cm->normal_key = osk_path_key(OSK_MAP_HEIGHT);
-    cm->env_mask_key = 0;
-    cm->flags = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_NO_ZWRITE | OSK_MAT_EFFECT_LIT | OSK_MAT_VERTEX_COLOR;
-    pak.add(osk_path_key(OSK_MAP_CLOUDS), OSK_ASSET_MESH, mr.payload.data(), mr.payload.size(), OSK_MAP_CLOUDS);
+    std::vector<u8> bytes;
     TexResult tr;
-    if (!bsa.extract(cloud_tex, bytes, &err) || !convert_dds(bytes.data(), bytes.size(), cloud_tex, TexOptions(), tr, err))
-        return fail(cloud_tex, err);
+    if (!bsa.extract(kCloudTex, bytes, &err) || !convert_dds(bytes.data(), bytes.size(), kCloudTex, TexOptions(), tr, err)) return fail(kCloudTex, err);
     pak.add(osk_path_key(OSK_MAP_CLOUDS ".dds"), OSK_ASSET_TEXTURE, tr.payload.data(), tr.payload.size(), OSK_MAP_CLOUDS ".dds");
     if (!pak.finish()) return fail("cannot write", out);
-    std::printf("%s: %u land blocks, clouds %u triangles\n", out.c_str(), land, mh->index_count / 3);
     return 0;
 }

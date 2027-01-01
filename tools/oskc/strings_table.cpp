@@ -2,6 +2,7 @@
 
 #include <osk/utf8.h>
 
+#include "bsa.h"
 #include "util.h"
 
 #include <cctype>
@@ -113,9 +114,16 @@ int StringTables::load_for_plugin(const std::string &data_dir, const std::string
     if (dot != std::string::npos) stem = stem.substr(0, dot);
     static const char *ext[3] = {"STRINGS", "DLSTRINGS", "ILSTRINGS"};
     int n = 0;
+    oska::BsaSet own;  // (the DLCs' tables are in their archives, all of the Special Edition's in that of the menus)
+    if (oska::special_edition(data_dir)) own.add(data_dir + "/Skyrim - Interface.bsa"), own.add(data_dir + "/Update.bsa");
+    for (const std::string &p : oska::plugin_archives(data_dir)) {
+        const std::string l = lower(p), want = "/" + lower(stem) + ".bsa";
+        if (l.size() > want.size() && !l.compare(l.size() - want.size(), want.size(), want)) own.add(p);
+    }
     for (int k = 0; k < 3; k++) {
         std::vector<u8> buf;
-        if (!oska::read_file_nocase(data_dir, "Strings/" + stem + "_" + lang + "." + ext[k], buf)) continue;
+        const std::string name = "Strings/" + stem + "_" + lang + "." + ext[k];
+        if (!oska::read_file_nocase(data_dir, name, buf) && !own.extract(name, buf)) continue;
         if (add_table(plugin_name, buf.data(), buf.size(), k == 0 ? 0 : 1)) n++;
     }
     if (n) to_utf8(tables_[lower(plugin_name)], lang);

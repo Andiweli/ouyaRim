@@ -1,5 +1,6 @@
 /* Records only the menus need (ui_records.osk, tools/oskc/main_uirec.cpp): OSKR tables like osk/records.h. Strings
- * are offsets into the pool 'STRU'. A condition is the plugin's 32-byte CTDA as 8 u32 (form ids resolved). */
+ * are offsets into the pool 'STRU'. A condition is the plugin's 32-byte CTDA as 8 u32 (form ids resolved; of
+ * GetVMQuestVariable the second parameter is the variable's name, a string). */
 #ifndef OSK_RECORDS_UI_H
 #define OSK_RECORDS_UI_H
 
@@ -71,6 +72,7 @@ typedef struct OskRecFurn { /* 'UFRN' */
     u32 keyword;            /* the KYWD of a workbench's recipes */
     u8 bench, skill;        /* OSK_BENCH_*, actor value */
     u8 sleep, pad;
+    OskRecList keywords;    /* entry = u32: all of them that recipes ask for (a Hearthfire workbench has one for each thing it makes) */
 } OskRecFurn;
 
 typedef struct OskRecVend { /* 'VEND', key = a FACT whose members trade */

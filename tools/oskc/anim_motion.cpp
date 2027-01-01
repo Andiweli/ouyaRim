@@ -123,6 +123,23 @@ static bool ends_with_hkx(const std::string &s) {
     return e == ".hkx";
 }
 
+// Is the clip generator named like the file (stem, lower case), be it with a blank and ".hkx" ("IdlePickaxe Wall.hkx") or
+// for the weapon in hand (1HM_SprintForwardSword, mt_sprintforwardsword)?
+static bool named_like(const std::string &name, const std::string &stem) {
+    std::string n;
+    for (char ch : name) n.push_back(ch == ' ' ? '_' : (char)std::tolower((unsigned char)ch));
+    if (ends_with_hkx(n)) n.resize(n.size() - 4);
+    if (n == stem) return true;
+    const size_t a = n.find('_'), b = stem.find('_');
+    return a != std::string::npos && b != std::string::npos && n.substr(a) == stem.substr(b);
+}
+// Steps, sounds, what the work yields: belongs to the clip, whichever node plays it.
+static bool is_done(const std::vector<AdTrigger> &t) {
+    for (auto &e : t)
+        if (!e.name.compare(0, 9, "SoundPlay") || !e.name.compare(0, 4, "Foot") || e.name == "AddToInventory") return true;
+    return false;
+}
+
 void behavior_clip_generators(const HkxPack &pk, std::vector<std::pair<std::string, std::string>> &out) {
     for (u32 o : pk.of_class("hkbClipGenerator")) {
         std::string name, anim;
@@ -146,6 +163,7 @@ bool ad_resolve_project(const HkxBsa &bsa, const std::vector<AdProject> &project
     if (!P) { if (err) *err = "project " + project_name + " not in animationdata"; return false; }
     std::map<std::string, const AdClip *> by_name;
     for (auto &c : P->clips) by_name.emplace(c.name, &c);
+    std::map<AnimBehaviorData *, const AdClip *> named;
     u32 behaviors = 0, generators = 0, unmatched = 0, with_motion = 0;
     for (auto &f : P->files) {
         std::string path = hkx_norm_path(project_dir + "/" + f);
@@ -197,8 +215,14 @@ bool ad_resolve_project(const HkxBsa &bsa, const std::vector<AdProject> &project
                 bd.motion = mo;
                 bd.triggers = cl->triggers;
             }
+            const std::string file = anim.substr(anim.rfind('/') + 1);
+            if (is_done(cl->triggers) && named_like(cl->name, file.substr(0, file.size() - 4))) named.emplace(&bd, cl);
         }
     }
+    // The node taken says nothing of what the clip does, another one of its name does: ore was mined at a wall or a table
+    // without a sound and without any ore, and he who ran with a sword drawn was not heard.
+    for (auto &kv : named)
+        if (kv.first->triggers.empty() && kv.first->clip_id == kv.second->id) kv.first->triggers = kv.second->triggers;
     for (auto &kv : out) with_motion += kv.second.motion != nullptr;
     if (report) {
         std::ostringstream r;

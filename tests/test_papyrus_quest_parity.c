@@ -1076,7 +1076,8 @@ static void test_natives(void) {
     CHECK(near(CALL("actor", "getactorvalue", ANNA, S("Health")).v.f, 200.f)); /* never over the maximum */
     /* a killed actor under StartDeferredKill dies at its end */
     CALL0("actor", "startdeferredkill", BORIS);
-    CHECK(!osk_quest_actor_killed(W.qs, BORIS, PLAYER) && !osk_quest_ref_dead(W.qs, BORIS) && (osk_quest_actor_state(W.qs, BORIS) & OSK_QAS_DEFERRED_DEAD));
+    osk_quest_actor_hit(W.qs, BORIS, PLAYER, 0); /* (who struck last did it, when nobody says) */
+    CHECK(!osk_quest_actor_killed(W.qs, BORIS, 0) && !osk_quest_ref_dead(W.qs, BORIS) && (osk_quest_actor_state(W.qs, BORIS) & OSK_QAS_DEFERRED_DEAD));
     CALL0("actor", "enddeferredkill", BORIS);
     CHECK(osk_quest_ref_dead(W.qs, BORIS) && CALL0("actor", "getkiller", BORIS).v.u == PLAYER);
     /* references */
@@ -1578,11 +1579,13 @@ static void make_town(void) {
     memset(&da, 0, sizeof da), da.open_s = 1.f, da.close_s = 2.f;
     const u32 one = 1;
     s_t.dran = table("DRAN", sizeof da, 1, dk, &da, NULL, 0), s_t.drop = table("DROP", 4, 1, dok, &one, NULL, 0);
-    static const u32 brk[] = {BASE_CRATE}; /* 100 points; stage 1 at half, stage 2 broken */
-    OskRecDest ds;
+    static const u32 brk[] = {BASE_CRATE, B_CHEST}; /* 100 points; stage 1 at half, stage 2 broken; an ore vein's: half gone, by no blow */
+    OskRecDest dst[2], ds;
     memset(&ds, 0, sizeof ds);
+    dst[1] = ds, dst[1].health = 100, dst[1].n = 1, dst[1].stage[0].pct = 50, dst[1].stage[0].flags = OSK_DESTF_CAP | OSK_DESTF_NO_EXTERNAL;
     ds.health = 100, ds.n = 3, ds.stage[0].pct = 100, ds.stage[1].pct = 50, ds.stage[1].index = 1, ds.stage[2].pct = 0, ds.stage[2].index = 2, ds.stage[2].flags = OSK_DESTF_DESTROY;
-    s_t.dest = table("DEST", sizeof ds, 1, brk, &ds, NULL, 0);
+    dst[0] = ds;
+    s_t.dest = table("DEST", sizeof ds, 2, brk, dst, NULL, 0);
     /* the quest, its scene */
     memset(&l, 0, sizeof l);
     static const u32 qk[] = {Q_LIFE, Q_OTHER};
@@ -1741,15 +1744,19 @@ static void town_forms_quests(void) {
     EXPECT(N0u("referencealias", "getreference", Q_LIFE) == ANNA && N0u("alias", "getowningquest", Q_LIFE) == Q_LIFE);
     N("referencealias", "forcerefto", Q_LIFE, O(BORIS));
     EXPECT(N0u("referencealias", "getreference", Q_LIFE) == BORIS && osk_quest_alias_ref(W.qs, Q_LIFE, 0) == BORIS);
-    CALL0("referencealias", "clear", Q_LIFE);
-    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == 0);
+    N("referencealias", "forcerefto", Q_LIFE, O(0)), CALL0("referencealias", "clear", Q_LIFE); /* neither empties one the quest cannot be without */
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == BORIS);
     s_self_aux = 2;
     EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == TOWN);
     N("locationalias", "forcelocationto", Q_LIFE, O(DEEP));
     EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == DEEP);
     CALL0("locationalias", "clear", Q_LIFE);
-    EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == 0);
-    s_self_aux = 3;
+    EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == DEEP);
+    s_self_aux = 3; /* an optional one */
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == 0);
+    N("referencealias", "forcerefto", Q_LIFE, O(ANNA));
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == ANNA);
+    CALL0("referencealias", "clear", Q_LIFE);
     EXPECT(N0u("referencealias", "getreference", Q_LIFE) == 0);
     s_self_aux = 0;
     /* a scene of two phases, two seconds each */
@@ -1890,7 +1897,9 @@ static void town_factions_places(void) {
     EXPECT(Nb("location", "hascommonparent", TOWN, O(DEEP), O(0)) && Nb("location", "hascommonparent", TOWN, O(DEEP), O(KW_LINK)) && !Nb("location", "hascommonparent", TOWN, O(DEEP), O(KW_TOWN)) && !Nb("location", "hascommonparent", TOWN, O(FAR), O(0)));
     EXPECT(Nb("location", "hasreftype", TOWN, O(RT_BOSS)) && !Nb("location", "hasreftype", DEEP, O(RT_BOSS)) && N0b("location", "isloaded", TOWN) && !N0b("location", "isloaded", FAR));
     EXPECT(N("location", "getreftypealivecount", TOWN, O(RT_BOSS)).v.i == 2 && N("location", "getreftypedeadcount", TOWN, O(RT_BOSS)).v.i == 0);
-    N("actor", "kill", BORIS, O(0));
+    N("actor", "kill", BORIS, O(0)); /* protected: only the player kills him (TESV.exe 0x6aadf0) */
+    EXPECT(!N0b("actor", "isdead", BORIS) && N("location", "getreftypedeadcount", TOWN, O(RT_BOSS)).v.i == 0);
+    N("actor", "kill", BORIS, O(PLAYER));
     EXPECT(N("location", "getreftypealivecount", TOWN, O(RT_BOSS)).v.i == 1 && N("location", "getreftypedeadcount", TOWN, O(RT_BOSS)).v.i == 1);
     /* cells */
     EXPECT(N0b("cell", "isinterior", CELL) && N0b("cell", "isattached", CELL) && !N0b("cell", "isattached", CELL2));
@@ -2054,6 +2063,14 @@ static void town_things(void) {
     EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 3 && is(203, 0, 0, CRATE, 1.f));
     CALL0("objectreference", "cleardestruction", CRATE);
     EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == -1 && is(203, 0, 0, CRATE, 0.f));
+    for (int i = 0; i < 9; i++) osk_quest_damage_object(W.qs, CHEST, 40.f, 1); /* blows do nothing to a vein, its script's own damage does */
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CHEST) == 0);
+    N("objectreference", "damageobject", CHEST, F(50.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CHEST) == 1);
+    CALL0("objectreference", "cleardestruction", CHEST);
+    osk_quest_damage_object(W.qs, CRATE, 60.f, 1); /* (a crate gives way to them) */
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 2);
+    CALL0("objectreference", "cleardestruction", CRATE);
     /* the map, a place to sit, a trap */
     N("objectreference", "addtomap", EXT, B(0));
     EXPECT(H.marker == 1 && H.a == EXT);
@@ -2224,8 +2241,15 @@ static void town_people(void) {
     EXPECT(cond(361, 0, 0, BORIS, 0, OSK_COND_GE, 2.9f, NULL) && cond(361, 0, 0, BORIS, 0, OSK_COND_LE, 3.1f, NULL));
     CALL0("actor", "resurrect", BORIS);
     EXPECT(!N0b("actor", "isdead", BORIS) && is(46, 0, 0, BORIS, 0.f));
+    N("actor", "killsilent", WOLF, O(0)); /* (invulnerable, see above) */
+    EXPECT(!N0b("actor", "isdead", WOLF));
+    N("actorbase", "setinvulnerable", NPC_WOLF, B(0));
     N("actor", "killsilent", WOLF, O(0));
     EXPECT(N0b("actor", "isdead", WOLF));
+    N("actorbase", "setessential", NPC_ANNA, B(1));
+    N("actor", "kill", ANNA, O(PLAYER));
+    N("actor", "kill", CHILD, O(PLAYER));
+    EXPECT(!N0b("actor", "isdead", ANNA) && !N0b("actor", "isdead", CHILD));
     /* the encounter's level when the game does not say: the player's 20 by fLeveledActorMult*: easy a third, ... */
     static const s32 enc[5] = {6, 13, 20, 25, 20};
     for (s32 i = 0; i < 5; i++) EXPECT(N("objectreference", "calculateencounterlevel", CRATE, I(i)).v.i == enc[i]);
@@ -2853,6 +2877,21 @@ static void test_live_events(void) {
     osk_dialogue_bark(ANNA, FCC("BUMP"), 1); /* what they say when they are bumped into */
     CHECK(is(274, 0, 0, ANNA, 1.f) && is(274, 0, 0, BORIS, 0.f));
     for (int i = 0; i < 200; i++) osk_dialogue_update(0.05f, &none);
+    CHECK(!osk_dialogue_view()->subtitle);
+    for (int i = 0; i < 3; i++) { /* a remark has its subtitle too: the nearest speaker's, and none from too far away */
+        f32 at[3], other[3];
+        u32 w = 0, c = 0;
+        CHECK(osk_quest_ref_position(W.qs, i == 1 ? BORIS : ANNA, at, &w, &c) && osk_quest_ref_position(W.qs, i == 1 ? ANNA : BORIS, other, &w, &c));
+        at[0] += (at[0] > other[0] ? 1.f : -1.f) * (i == 2 ? 1300.f : 20.f);
+        osk_dialogue_set_listener(at, w, c);
+        CHECK(osk_dialogue_bark(ANNA, FCC("HELO"), 1) && osk_dialogue_bark(BORIS, FCC("HELO"), 1));
+        for (int k = 0; k < 6; k++) osk_dialogue_update(0.05f, &none);
+        const OskDialogueView *v = osk_dialogue_view();
+        CHECK(osk_dialogue_speaking(ANNA) && osk_dialogue_speaking(BORIS));
+        CHECK(i == 2 ? !v->subtitle : v->subtitle && !strcmp(v->subtitle_speaker, osk_quest_ref_name(W.qs, i ? BORIS : ANNA)));
+        for (int k = 0; k < 200; k++) osk_dialogue_update(0.05f, &none);
+        CHECK(!v->subtitle || (osk_dialogue_view(), !v->subtitle));
+    }
     CHECK(osk_dialogue_begin(ANNA) && heard("AFAV"));
     osk_dialogue_end(), osk_dialogue_shutdown();
     world_close(&W);
@@ -3353,16 +3392,17 @@ static void town_work2(void) {
     EXPECT(P.lines == 2);
     world_close(&W);
     s_t.dial = s_t.info = NULL;
-    /* UseWeapon: fires at them for as long as it takes; whom a quest needs lives */
-    for (u32 i = 0; i < 3; i++) {
-        static const u32 at[] = {GUARD, ANNA /* essential */, PLAYER};
+    /* UseWeapon: at them until its blows are struck (one, where it does not say), or for a while where nobody is there to see. What
+     * they do is the game's: nobody dies of the package itself (Kematu's paralysis killed Saadia) */
+    for (u32 i = 0; i < 4; i++) {
+        static const u32 at[] = {GUARD, ANNA /* essential */, PLAYER, GUARD};
         s[0] = ref, s[0].proc = OSK_AIPROC_USE_WEAPON, s[0].a = at[i];
         at_work(4, s, 1, 0, 0);
         tick(2.f);
-        EXPECT(dir(BORIS).fires_at == at[i] && dir(BORIS).target == at[i] && !dir(BORIS).done && !N0b("actor", "isdead", GUARD));
-        tick(2.5f);
-        EXPECT(dir(BORIS).done && N0b("actor", "isdead", GUARD) == !i && !osk_quest_ref_dead(W.qs, at[i]) == (i > 0));
-        if (!i) EXPECT(osk_quest_ref_killer(GUARD) == BORIS);
+        EXPECT(dir(BORIS).fires_at == at[i] && dir(BORIS).target == at[i] && !dir(BORIS).done);
+        if (i == 3) osk_quest_ai_struck(W.qs, BORIS), tick(0.1f);
+        else tick(2.5f);
+        EXPECT(dir(BORIS).done && !dir(BORIS).fires_at && !osk_quest_ref_dead(W.qs, at[i]));
         world_close(&W);
     }
     /* UseMagic, Shout: the spell, once, after the wind-up; where it was aimed */

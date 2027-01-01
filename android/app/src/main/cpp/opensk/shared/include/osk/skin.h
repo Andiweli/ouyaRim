@@ -47,6 +47,7 @@
 #define OSK_SKIN_FORMAT_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SKIN_MAGIC OSK_FOURCC('O', 'S', 'K', 'W')
 #define OSK_SKIN_VERSION 1
@@ -84,5 +85,7 @@ typedef struct OskSkinSubmesh {
     u16 reserved;
 } OskSkinSubmesh;             /* 12 B */
 OSK_STATIC_ASSERT(sizeof(OskSkinSubmesh) == 12, "OskSkinSubmesh size");
+
+#include <osk/le_end.h>
 
 #endif

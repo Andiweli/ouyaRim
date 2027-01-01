@@ -254,10 +254,12 @@ static void gets_away() {
         IgV3 from{};
         f32 far = 0.f, ran = 0.f;
         int hunts = 0, over = -1, still = 0;
-        IgV3 was{};
+        IgV3 was{}, last{};
+        bool held = false;
         for (int f = 0; f < 30 * 130 && over < 0; f++) {
             if (f % 30 == 0) alone_with(h);
-            if (ran < 9000.f && f < 30 * 45) ig_hold(0, 1, 0.f, 1.f);
+            if (f % 30 == 0) held = ig_dist(ig_player(), last) < 60.f, last = ig_player();
+            if (ran < 9000.f && f < 30 * 45) ig_hold(0, 1, held ? 1.f : 0.f, held ? 0.f : 1.f); // round it, when it stands in the way
             else ig_idle(1);
             OskActorState s;
             if (!osk_actors_get_loaded(h, &s)) { over = f; break; }

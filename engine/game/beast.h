@@ -20,8 +20,11 @@ typedef enum OskBeastClip {
 } OskBeastClip;
 extern const char *const osk_beast_clip_name[OSK_BEAST_CLIPS]; /* below actors/werewolfbeast/animations, without .hkx */
 extern const f32 osk_beast_clip_len[OSK_BEAST_CLIPS];          /* seconds */
+#define OSK_BEAST_LATE OSK_BEAST_KILL_MAUL /* from this clip on they are only read when wanted (osk_actors_beast_want) */
 
-#define OSK_BEAST_LAYERS 12
+typedef enum OskBeastKind { OSK_BEAST_WEREWOLF = 0, OSK_BEAST_VLORD /* game/vlord.h */ } OskBeastKind;
+
+#define OSK_BEAST_LAYERS 16
 typedef struct OskBeastLayer { u8 clip, upper; f32 t, w; } OskBeastLayer;
 /* The shares of the layers with upper = 0 add up to 1. One with upper = 1 goes over them, from the spine up, with its share. */
 typedef struct OskBeastPose { u32 n; OskBeastLayer l[OSK_BEAST_LAYERS]; } OskBeastPose;
@@ -30,7 +33,8 @@ typedef struct OskBeastPose { u32 n; OskBeastLayer l[OSK_BEAST_LAYERS]; } OskBea
 
 typedef enum OskBeastState {
     OSK_BEAST_ST_STAND = 0, OSK_BEAST_ST_TURN, OSK_BEAST_ST_MOVE, OSK_BEAST_ST_SPRINT, OSK_BEAST_ST_JUMP, OSK_BEAST_ST_FALL, OSK_BEAST_ST_LAND,
-    OSK_BEAST_ST_SWIM, OSK_BEAST_ST_ATTACK, OSK_BEAST_ST_STAGGER, OSK_BEAST_ST_HOWL, OSK_BEAST_ST_FEED
+    OSK_BEAST_ST_SWIM, OSK_BEAST_ST_ATTACK, OSK_BEAST_ST_STAGGER, OSK_BEAST_ST_HOWL, OSK_BEAST_ST_FEED,
+    OSK_BEAST_ST_PAIR /* a clip for two, with whoever dies of it (osk_beast_pairs) */
 } OskBeastState;
 
 /* What the player's hands ask for. */
@@ -75,6 +79,7 @@ typedef struct OskBeast {
     f32 phase, speed, turn, vel[2];
     f32 fade, fade_s;       /* 0..1 from `from` to the state's own pose, in so many seconds */
     f32 cool;
+    f32 until;              /* OSK_BEAST_ST_PAIR: when the clip lets go */
     u32 rnd;
     OskBeastPose from, pose; /* pose: what osk_beast_step made */
 } OskBeast;
@@ -91,6 +96,8 @@ typedef void (*OskBeastEventFn)(void *user, u32 kind, const char *name); /* name
 
 void osk_beast_begin(OskBeast *b, u32 seed);
 void osk_beast_step(OskBeast *b, const OskBeastIn *in, f32 dt, OskBeastEventFn fn, void *user);
+/* It plays a clip for two from now on, for `until` seconds (either form). */
+void osk_beast_pairs(OskBeast *b, u32 clip, f32 until);
 int osk_beast_loops(u32 clip);
 /* Stands where it is while it does this; *ahead: what the clip carries it by, units/s. */
 int osk_beast_rooted(const OskBeast *b, f32 *ahead);

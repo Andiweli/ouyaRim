@@ -48,6 +48,26 @@ static OskGpuTexture texture(u32 side) {
     return t;
 }
 
+/* a colour table of an effect, 256 x 256: whole, or its levels from `first` on, as the streamer brings them */
+static OskGpuTexture table(u32 first) {
+    const u32 whole = mip_chain(256, 16, 9), bytes = mip_chain(256u >> first, 16, 9u - first);
+    void *cookie;
+    u8 *p = (u8 *)G->texture_alloc(G->user, 128u + bytes, &cookie);
+    CHECK(p);
+    memset(p, 0x55, 128u + bytes);
+    OskTextureHeader h;
+    memset(&h, 0, sizeof h);
+    h.magic = OSK_TEXTURE_MAGIC, h.version = OSK_TEXTURE_VERSION, h.width = h.height = 256, h.mip_count = 9;
+    h.format = OSK_TEX_UBC3, h.layout = OSK_TEX_LAYOUT_SWIZZLED, h.data_offset = 128, h.data_size = h.face_size = whole;
+    for (u32 i = 1; i < 9u && !first; i++) h.mip_offset[i] = mip_chain(256, 16, i);
+    memcpy(p, &h, sizeof h);
+    const OskGpuTexture t = G->texture_create(G->user, cookie, first);
+    CHECK(t);
+    return t;
+}
+static u64 s_table_key; /* what `mesh` gives its materials, 0 = none */
+static OskGpuTexture s_table;
+
 enum { BREAK_NOTHING, BREAK_INDEX, BREAK_UV };
 
 /* a box-like patch of n x n squares, 100 units a square, `subs` submeshes with a material each */
@@ -89,6 +109,7 @@ static OskGpuMesh mesh(u32 fmt, u32 n, u32 subs, u8 shader, u32 flags, OskGpuTex
         m->specular[0] = m->specular[1] = m->specular[2] = 0.5f, m->specular[3] = 30.0f;
         m->diffuse_key = 0x1234u + s;
         tex[s].diffuse = diffuse, tex[s].normal = normal;
+        m->env_mask_key = s_table_key, tex[s].env = s_table;
         for (u32 i = 0; i < nv; i++) {
             u8 *v = p + vo + (s * nv + i) * stride;
             const s16 pos[4] = {(s16)(i % (n + 1u) * 32767u / n), (s16)(i / (n + 1u) * 32767u / n), (s16)(s * 1000u), 0};
@@ -325,12 +346,16 @@ static void clean_run(void) {
 /* ---- live shadows ----------------------------------------------------------------------------------------------------------------- */
 
 /* Somebody runs, and the camera with him, so that the map is made anew all the time: with live shadows his is drawn in every
- * frame all the same. (Nothing that stands still throws one here: every caster drawn is his.) */
-static void live_run(void) {
+ * frame all the same, and in every second one while the governor is at its limit. (Nothing that stands still throws one here: every
+ * caster drawn is his.) */
+static void live_run(int busy) {
     renderer_start(0);
+    OskGfxConfig c = {0};
+    c.vblank_interval = 1, c.gov_budget_ms = busy ? 0.1f : 0.0f, c.gov_max_px = 42.0f;
+    osk_gfx_set_detail(&c);
     const OskGpuTexture t = texture(64);
     const OskGpuMesh person = mesh(OSK_VF_SKINNED, 9, 2, OSK_SHADER_LIT, 0, t, 0, 0);
-    u32 drawn[2] = {0, 0};
+    u32 drawn[2] = {0, 0}, last = 0;
     for (u32 f = 0; f < 600u; f++) {
         const int live = f < 200u || f >= 400u; /* the mode is changed on the way, and back */
         if (f % 200u == 0u) osk_gfx_set_shadows(1, live);
@@ -349,14 +374,50 @@ static void live_run(void) {
             s_list.shadow_has_static = (want & OSK_SH_WANT_STATIC) != 0;
         }
         render(&v);
+        const u32 n = osk_gfx_extra_stats()->shadow_draws, before = last;
+        last = n;
         if (f % 200u < 20u) continue;
-        const u32 n = osk_gfx_extra_stats()->shadow_draws;
+        CHECK((osk_gfx_extra_stats()->gov.cull_px > 12.0f) == busy);
         drawn[live] += n != 0;
-        if (live) CHECK(n);
+        if (live) CHECK(n || (busy && before));
     }
-    CHECK(drawn[1] == 360u && drawn[0] && drawn[0] < 90u);
+    CHECK(busy ? drawn[1] >= 180u && drawn[1] < 220u : drawn[1] == 360u);
+    CHECK(drawn[0] && drawn[0] < 90u);
     check_clean("live shadows");
     G->mesh_destroy(G->user, person);
+    G->texture_destroy(G->user, t);
+    osk_gfx_shutdown();
+}
+
+/* ---- colour tables that are not all there yet ------------------------------------------------------------------------------------- */
+
+int gfx_texture_alpha(OskGpuTexture h, u8 *a, u32 cap, u32 *w, u32 *hh); /* gfx_internal.h */
+/* The title's fog reads its table at 32 x 32. While it is being read there is less of it, and that is used as it is. */
+static void table_run(void) {
+    static const struct { u64 key; u32 first, side; } k[] = {
+        {0x7a6aa4dbf28fc561ull, 0, 32}, {0x7a6aa4dbf28fc561ull, 1, 32}, {0x7a6aa4dbf28fc561ull, 3, 32}, {0x7a6aa4dbf28fc561ull, 4, 16}, {0x5678u, 0, 256}, {0x5678u, 4, 16}};
+    renderer_start(0);
+    const OskGpuTexture t = texture(64);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) {
+        s_table_key = k[i].key, s_table = table(k[i].first);
+        const OskGpuMesh fog = mesh(OSK_VF_STATIC, 1, 1, OSK_SHADER_EFFECT, OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_NO_ZWRITE | OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA, t, 0, 0);
+        for (u32 f = 0; f < 3u; f++) {
+            osk_frame_next();
+            OskFrameView v;
+            view_make(&v, f, 1);
+            s_list = (OskDrawList){0};
+            add(fog, 0, OSK_PASS_TRANSLUCENT, 0, 100.0f, 0, 1.0f);
+            render(&v);
+        }
+        static u8 a[256 * 256];
+        u32 w = 0, h = 0;
+        CHECK(gfx_texture_alpha(s_table, a, sizeof a, &w, &h));
+        CHECK(w == k[i].side && h == k[i].side);
+        G->mesh_destroy(G->user, fog);
+        G->texture_destroy(G->user, s_table);
+    }
+    s_table_key = 0, s_table = 0;
+    check_clean("colour tables");
     G->texture_destroy(G->user, t);
     osk_gfx_shutdown();
 }
@@ -407,10 +468,12 @@ int main(void) {
     static u64 frame_mem[(8u << 20) / 8u];
     osk_frame_init(frame_mem, sizeof frame_mem);
     clean_run();
-    live_run();
+    live_run(0);
+    live_run(1);
     broken_run(GXC_INDEX_RANGE, BREAK_INDEX);
     broken_run(GXC_BAD_VERTEX, BREAK_UV);
     broken_run(GXC_BAD_UNIFORM, BREAK_NOTHING);
     leak_run();
+    table_run();
     return 0;
 }

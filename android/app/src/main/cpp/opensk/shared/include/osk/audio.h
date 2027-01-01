@@ -19,6 +19,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SOUND_MAGIC OSK_FOURCC('O', 'S', 'N', 'D')
 #define OSK_SOUND_VERSION 1
@@ -122,5 +123,7 @@ static inline u32 osk_sound_name_hash(const char *s) {
     }
     return h;
 }
+
+#include <osk/le_end.h>
 
 #endif

@@ -1,4 +1,5 @@
-/* made by amiga/pc/water_flow.py: water that flows along its own texture coordinates; @ = the type of water */
+/* Water that flows along its own texture coordinates: bit 8 ("Vertex UV") of the water flags in the original's
+ * BSWaterShaderProperty, found by reading "Skyrim - Meshes.bsa" and looking its models up in meshes.osk; @ = the type of water */
 0x04f86477eb4243c7ull, /* meshes/architecture/markarth/water/mrkwatersystemwarrens01@1ad25bae.nif */
 0x0e4ac3a7f5e58c54ull, /* meshes/water/tundrastreamstraight01waterb@5b12838e.nif */
 0x1c93886c676c095dull, /* meshes/water/watercreekdeep01@e7a1452f.nif */

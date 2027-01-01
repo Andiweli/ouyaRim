@@ -47,6 +47,9 @@ typedef struct Body {
     u8 touch;           /* lying on another body this frame */
     u8 layer;           /* SkyrimLayer (OSK_PHYS_LAYER_*) */
     u8 keyframed;       /* 1 = MOTION_KEYFRAMED/FIXED (ObjectReference.SetMotionType): immovable, never wakes */
+    u8 moves;           /* a piece of somebody (P.ball): nothing moves it, but it goes from px to x */
+    u32 on, on_part;    /* whom it lies on (OskPhysBall.who), 0 nobody */
+    f32 on_at[3];       /* where that piece of him was */
     f32 x[3], q[4], v[3], w[3];
     f32 px[3], pq[4];
     f32 fx[3], fq[4];   /* where it was when the frame began (rest is judged by the whole frame) */
@@ -125,6 +128,8 @@ static struct {
     TriCache cache[OSK_PHYS_AWAKE];
     u32 gathers, finds;       /* this frame */
     struct { u32 h; f32 at[3], to[3]; } pull; /* osk_phys_hold: at = the held point, in the body */
+    OskPhysBall ball[OSK_PHYS_BALLS], was[OSK_PHYS_BALLS]; /* people's heads and shoulders now, and a frame ago */
+    u32 nball, nwas, non;     /* (how many things lie on somebody) */
     u64 step_t0;              /* start timestamp of current osk_phys_step (for FIND_US budget) */
     const OskCollisionWorld *col;
     u32 frame_n;
@@ -321,7 +326,7 @@ static Body *new_slot(void) {
     Body *free_b = NULL, *sleeper = NULL;
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
         if (!P.b[i].used) { free_b = &P.b[i]; break; }
-        if (!P.b[i].awake && (!sleeper || P.b[i].age > sleeper->age)) sleeper = &P.b[i];
+        if (!P.b[i].awake && !P.b[i].on && (!sleeper || P.b[i].age > sleeper->age)) sleeper = &P.b[i];
     }
     Body *b = free_b ? free_b : sleeper; /* full: the longest asleep gives its slot up (it keeps its last pose
                                             through the caller, who owns where things lie) */
@@ -524,7 +529,55 @@ int osk_phys_hold(u32 h, const f32 at[3], const f32 to[3]) {
     }
     memcpy(P.pull.to, to, sizeof P.pull.to);
     wake(b);
+    b->age = b->still = 0.f; /* (it does not go to sleep in a hand) */
     return 1;
+}
+int osk_phys_held(f32 at[3]) {
+    const Body *b = P.pull.h ? body_of(P.pull.h) : NULL;
+    f32 R[9];
+    if (!b) return 0;
+    q_to_mat(b->q, R);
+    mv(R, P.pull.at, at);
+    for (int k = 0; k < 3; k++) at[k] += b->x[k];
+    return 1;
+}
+int osk_phys_ray_def(const OskPhysBody *def, const f32 world[12], const f32 from[3], const f32 dir[3], f32 len) {
+    const f32 *m = world, s2 = m[0] * m[0] + m[4] * m[4] + m[8] * m[8], r[3] = {from[0] - m[3], from[1] - m[7], from[2] - m[11]};
+    f32 o[3], d[3];
+    if (!(s2 > 0.f) || !def || !P.planes) return 0;
+    for (int k = 0; k < 3; k++) { /* into its own space (a uniform scale: the transpose over its square) */
+        o[k] = (m[k] * r[0] + m[4 + k] * r[1] + m[8 + k] * r[2]) / s2;
+        d[k] = (m[k] * dir[0] + m[4 + k] * dir[1] + m[8 + k] * dir[2]) / s2;
+    }
+    const f32 *pl = P.planes + def->plane_first * 4u;
+    for (u32 g = 0; g < def->plane_count;) {
+        const u32 first = def->pieces > 1 ? g + 1u : 0u, n = def->pieces > 1 ? (u32)pl[g * 4u + 3] : def->plane_count;
+        f32 in = 0.f, out = len;
+        if (!n || first + n > def->plane_count) break;
+        for (u32 i = first; i < first + n && in <= out; i++) {
+            const f32 *q = pl + i * 4u, h = q[3] - dot3(q, o), v = dot3(q, d);
+            if (fabsf(v) < 1e-9f) { if (h < 0.f) in = len + 1.f, out = 0.f; }
+            else if (v < 0.f) in = fmaxf(in, h / v);
+            else out = fminf(out, h / v);
+        }
+        if (in <= out) return 1;
+        g = first + n;
+    }
+    return 0;
+}
+int osk_phys_ray(const f32 from[3], const f32 dir[3], f32 len) {
+    for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
+        const Body *b = &P.b[i];
+        if (!b->used) continue;
+        const f32 c[3] = {b->x[0] - from[0], b->x[1] - from[1], b->x[2] - from[2]}, r = b->r + b->rr;
+        const f32 along = dot3(c, dir), t = along < 0.f ? 0.f : along > len ? len : along;
+        const f32 e[3] = {c[0] - dir[0] * t, c[1] - dir[1] * t, c[2] - dir[2] * t};
+        f32 w[12];
+        if (dot3(e, e) > r * r) continue;
+        if (b->sphere || !b->def) return 1;
+        if (osk_phys_matrix(handle_of(b), w) && osk_phys_ray_def(b->def, w, from, dir, len)) return 1;
+    }
+    return 0;
 }
 static void pull_step(Body *b, f32 h) { /* the held body's substep, before it moves */
     f32 R[9], r[3], p[3], v[3], d[3], dv[3], L[3], lb[3];
@@ -1005,11 +1058,11 @@ static void pair(Body *a, Body *b, f32 dt, f32 h) {
     const f32 *bp = b->def ? P.planes + b->def->plane_first * 4u : NULL;
     const u32 bn = b->def ? b->def->plane_count : 0u;
     /* a hollow shape's pieces: a corner (a ball) may touch several at once (a crate's floor and a wall) */
-    u32 pfirst[8], pcount[8], npc = 1u;
+    u32 pfirst[OSK_PHYS_MAX_PIECES], pcount[OSK_PHYS_MAX_PIECES], npc = 1u;
     pfirst[0] = 0u, pcount[0] = bn;
     if (b->def && b->def->pieces > 1) {
         npc = 0u;
-        for (u32 g = 0; g < bn && npc < 8u;) {
+        for (u32 g = 0; g < bn && npc < OSK_PHYS_MAX_PIECES;) {
             const u32 cnt = (u32)bp[g * 4u + 3];
             if (!cnt || g + 1u + cnt > bn) break;
             pfirst[npc] = g + 1u, pcount[npc++] = cnt;
@@ -1078,7 +1131,10 @@ static void pair(Body *a, Body *b, f32 dt, f32 h) {
         if (a_mob) q_to_mat(a->q, Ra);
         if (b_mob) q_to_mat(b->q, Rb);
         if (n[2] > 0.5f) a->touch = 1;
-        if (n[2] < -0.5f) b->touch = 1;
+        if (n[2] < -0.5f) {
+            b->touch = 1;
+            if (a->moves) b->on = a->on, b->on_part = a->on_part, memcpy(b->on_at, a->x, sizeof b->on_at);
+        }
         /* friction: a's touching point may slip over b's surface no further than mu * depth */
         {
             f32 Rpa[9], Rpb[9], ra0[3], p0a[3], pb0[3], li[3], sl[3];
@@ -1095,7 +1151,7 @@ static void pair(Body *a, Body *b, f32 dt, f32 h) {
                 mv(Rpa, a->c[i], ra0);
                 corner_world(a, Ra, i, r, p);
             }
-            const f32 *ax0 = a_mob ? a->px : a->x;
+            const f32 *ax0 = a_mob || a->moves ? a->px : a->x;
             for (int k = 0; k < 3; k++) p0a[k] = ax0[k] + ra0[k];
             /* the point of b under it, where that point of b was a substep ago */
             const f32 rel[3] = {p[0] - b->x[0], p[1] - b->x[1], p[2] - b->x[2]};
@@ -1139,7 +1195,7 @@ static void pair(Body *a, Body *b, f32 dt, f32 h) {
  * - A single velocity impulse is applied along the outward normal ONLY when the character approaches
  *   the body (no per-substep corner pinning, no velocity dragging, so objects never stick to the player). */
 static int shove(Body *b, const OskPhysChar *c, int apply) {
-    if (b->keyframed) return 0;
+    if (b->keyframed || (c->who && (b->on == c->who || (c->who == OSK_PHYS_PLAYER && P.pull.h && body_of(P.pull.h) == b)))) return 0;
     const f32 mass = b->im > 0.f ? 1.f / b->im : 1e9f;
     if (!layer_mass_char_pushable(b->layer, mass)) return 0;
     const f32 hspd2 = c->vel[0] * c->vel[0] + c->vel[1] * c->vel[1];
@@ -1363,6 +1419,51 @@ static void contacts(Body *b, f32 h, u32 pass) {
     }
 }
 
+/* People's heads and shoulders in substep s of n: what is loose rests on them, and they do not feel it. */
+static const OskPhysBall *ball_of(const OskPhysBall *l, u32 n, u32 who, u32 part) {
+    for (u32 i = 0; i < n; i++)
+        if (l[i].who == who && l[i].part == part) return &l[i];
+    return NULL;
+}
+static void people(f32 dt, f32 h, u32 s, u32 n) {
+    static Body m; /* (one corner, in its middle) */
+    m.used = m.sphere = m.keyframed = m.moves = m.nc = 1, m.q[3] = m.pq[3] = 1.f, m.fric = 0.5f, m.scale = 1.f;
+    for (u32 i = 0; i < P.nball; i++) {
+        const OskPhysBall *b = &P.ball[i], *was = ball_of(P.was, P.nwas, b->who, b->part);
+        const f32 t0 = (f32)s / (f32)n, t1 = (f32)(s + 1u) / (f32)n;
+        for (int k = 0; k < 3; k++) {
+            f32 from = was ? was->c[k] : b->c[k];
+            if (fabsf(b->c[k] - from) > 40.f) from = b->c[k]; /* (he was put somewhere else) */
+            m.px[k] = from + (b->c[k] - from) * t0, m.x[k] = from + (b->c[k] - from) * t1;
+        }
+        m.r = m.rr = b->r, m.on = b->who, m.on_part = b->part;
+        for (u32 j = 0; j < OSK_PHYS_SLOTS; j++) {
+            Body *a = &P.b[j];
+            if (!a->used || !a->awake || a->hold || !layers_collide(a->layer, OSK_PHYS_LAYER_CLUTTER)) continue;
+            const f32 d[3] = {a->x[0] - m.x[0], a->x[1] - m.x[1], a->x[2] - m.x[2]}, rr = a->r + m.r + 1.f;
+            if (dot3(d, d) <= rr * rr) pair(&m, a, dt, h);
+        }
+    }
+}
+void osk_phys_people(const OskPhysBall *b, u32 n) {
+    P.nball = b ? n < OSK_PHYS_BALLS ? n : OSK_PHYS_BALLS : 0u;
+    if (P.nball) memcpy(P.ball, b, P.nball * sizeof *b);
+}
+int osk_phys_near_people(const f32 c[3], f32 r) {
+    if (!P.st.awake && !P.non) return 0;
+    for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
+        const Body *b = &P.b[i];
+        if (!b->used || !(b->awake || b->on)) continue;
+        const f32 d[3] = {b->x[0] - c[0], b->x[1] - c[1], b->x[2] - c[2]}, rr = r + b->r;
+        if (dot3(d, d) < rr * rr) return 1;
+    }
+    return 0;
+}
+int osk_phys_on(u32 h) {
+    const Body *b = body_of(h);
+    return b && b->on;
+}
+
 static void solve_constraints(f32 h);
 static void step_traps(const OskPhysChar *chars, u32 nchar, f32 dt);
 
@@ -1377,6 +1478,14 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     P.col = col;
     if (dt <= 0.f || !col) return;
     if (dt > 0.1f) dt = 0.1f;
+    for (u32 i = 0; i < OSK_PHYS_SLOTS && P.non; i++) { /* whoever it slept on has moved, or is gone */
+        Body *b = &P.b[i];
+        if (!b->used || b->awake || !b->on) continue;
+        const OskPhysBall *p = ball_of(P.ball, P.nball, b->on, b->on_part);
+        if (p && fabsf(p->c[0] - b->on_at[0]) + fabsf(p->c[1] - b->on_at[1]) + fabsf(p->c[2] - b->on_at[2]) < 1.5f) continue;
+        b->on = 0;
+        wake(b);
+    }
     /* sleeping bodies a character walks into wake, then take a single velocity impulse this frame */
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
         Body *b = &P.b[i];
@@ -1402,6 +1511,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         n_awake++;
         memcpy(b->fx, b->x, sizeof b->fx), memcpy(b->fq, b->q, sizeof b->fq);
         b->touch = 0;
+        if (!P.nball) b->on = 0;
         /* the world does not move: planes found while it lies (nearly) where it is now still hold, for a few frames */
         const f32 dx = b->x[0] - b->cx[0], dy = b->x[1] - b->cx[1], dz = b->x[2] - b->cx[2];
         const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
@@ -1510,6 +1620,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
                 }
             }
         }
+        if (P.nball) people(dt, h, s, n);
         /* Pass 2: body-world static contacts for ALL awake bodies AFTER pair(), so no body ends a substep pushed
          * below the ground by another body. */
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
@@ -1611,7 +1722,9 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         if (!old) break;
         sleep_body(old);
     }
-    P.st.bodies = 0, P.st.awake = 0;
+    memcpy(P.was, P.ball, P.nball * sizeof P.ball[0]), P.nwas = P.nball, P.nball = 0;
+    P.st.bodies = 0, P.st.awake = 0, P.non = 0;
+    for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) P.non += P.b[i].used && P.b[i].on;
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) P.st.bodies += P.b[i].used, P.st.awake += P.b[i].used && P.b[i].awake;
     P.st.us = (f32)(osk_time_us() - t0);
 #ifdef OSK_PHYS_DEBUG

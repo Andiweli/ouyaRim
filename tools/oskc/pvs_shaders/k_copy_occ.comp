@@ -1,16 +1,46 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+// The triangles of a cluster that count on their face, one after the other in the face's part of the index buffer.
 #include "common.glsl"
 layout(local_size_x = 64) in;
+layout(push_constant) uniform PC { uint res; uint hiz; } pc;
 layout(std430, set = 0, binding = 0) readonly buffer BClusters { GpuCluster clusters[]; };
 layout(std430, set = 0, binding = 1) readonly buffer BIndices  { uint src_indices[]; };
-layout(std430, set = 0, binding = 2) readonly buffer BIndOcc   { DrawIndexedIndirect ind_occ[]; };
+layout(std430, set = 0, binding = 2) buffer BIndOcc            { DrawIndexedIndirect ind_occ[]; };
 layout(std430, set = 0, binding = 3) readonly buffer BWork     { WorkItem work[]; };
 layout(std430, set = 0, binding = 4) writeonly buffer BDst     { uint dst[]; };
+layout(std430, set = 0, binding = 5) readonly buffer BVerts    { vec4 verts[]; };
+layout(std430, set = 0, binding = 6) readonly buffer BSamples  { SampleIn samples[]; };
+layout(set = 0, binding = 7) uniform sampler2D depthTex;
+layout(set = 0, binding = 8, r32f) readonly uniform image2D hiz4;
+layout(set = 0, binding = 9, r32f) readonly uniform image2D hiz16;
+#include "hiz_util.glsl"
+#include "tri_util.glsl"
+shared uint kept;
+shared uint base;
 void main() {
     WorkItem w = work[gl_WorkGroupID.x];
-    GpuCluster cl = clusters[w.cid];
-    uint base = ind_occ[w.tile].firstIndex + w.dst_off;
-    for (uint k = gl_LocalInvocationID.x; k < cl.idx_count; k += 64u)
-        dst[base + k] = src_indices[cl.idx_first + k];
+    uint i0 = clusters[w.cid].idx_first, tris = clusters[w.cid].idx_count / 3u;
+    uint s = w.tile / 6u, f = w.tile % 6u;
+    vec3 eye = samples[s].eye;
+    if (gl_LocalInvocationID.x == 0u) kept = 0u;
+    barrier();
+    uvec3 mine[2];
+    uint at[2];
+    uint n = 0u;
+    for (uint t = gl_LocalInvocationID.x; t < tris && n < 2u; t += 64u) {
+        uvec3 v = uvec3(src_indices[i0 + t * 3u], src_indices[i0 + t * 3u + 1u], src_indices[i0 + t * 3u + 2u]);
+        if (!tri_counts(verts[v.x].xyz - eye, verts[v.y].xyz - eye, verts[v.z].xyz - eye, f, s, true, pc.hiz != 0u, 4.0 / 0.999)) continue;
+        mine[n] = v;
+        at[n++] = atomicAdd(kept, 1u);
+    }
+    barrier();
+    if (gl_LocalInvocationID.x == 0u && kept != 0u) base = ind_occ[w.tile].firstIndex + atomicAdd(ind_occ[w.tile].indexCount, kept * 3u);
+    barrier();
+    for (uint k = 0u; k < n; k++) {
+        uint o = base + at[k] * 3u;
+        dst[o] = mine[k].x;
+        dst[o + 1u] = mine[k].y;
+        dst[o + 2u] = mine[k].z;
+    }
 }

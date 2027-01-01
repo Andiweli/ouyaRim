@@ -1,10 +1,15 @@
 // osk-bsa: debug tool for BSA archives.
 //   osk-bsa info    <a.bsa> [b.bsa ...]
 //   osk-bsa list    [--prefix p] <a.bsa> [b.bsa ...]        (later archives override earlier ones)
-//   osk-bsa extract <path-in-archive> <out-file> <a.bsa> [b.bsa ...]
+//   osk-bsa extract <path-in-archive> <out-file> <a.bsa> [b.bsa ...]      (extract-as-stored: a Special Edition's file as it is)
 //   osk-bsa extract-prefix <prefix> <out-dir> <a.bsa> [b.bsa ...]
+//   osk-bsa writing <Skyrim/Data> [language]                (signs, books and maps of the player's own: what overrides Bethesda's)
 #include "bsa.h"
 #include "util.h"
+
+#include <osk/hash.h>
+
+#include <algorithm>
 
 #include <cstdio>
 #include <cstring>
@@ -16,7 +21,8 @@ static int usage() {
                  "usage: osk-bsa info <bsa>...\n"
                  "       osk-bsa list [--prefix p] <bsa>...\n"
                  "       osk-bsa extract <path> <out-file> <bsa>...\n"
-                 "       osk-bsa extract-prefix <prefix> <out-dir> <bsa>...\n");
+                 "       osk-bsa extract-prefix <prefix> <out-dir> <bsa>...\n"
+                 "       osk-bsa writing <Skyrim/Data> [language]\n");
     return 2;
 }
 
@@ -26,10 +32,30 @@ int main(int argc, char **argv) {
     int i = 2;
     std::string prefix, a1, a2;
     if (cmd == "list" && i + 1 < argc && !std::strcmp(argv[i], "--prefix")) { prefix = argv[i + 1]; i += 2; }
-    if (cmd == "extract" || cmd == "extract-prefix") {
+    if (cmd == "extract" || cmd == "extract-as-stored" || cmd == "extract-prefix") {
         if (argc < 5) return usage();
         a1 = argv[i++];
         a2 = argv[i++];
+    }
+    if (cmd == "writing") {
+        BsaSet set;
+        std::string err;
+        if (!set.open_data_dir(argv[2], {"Textures", "Meshes"}, &err, {}, argc > 3 ? argv[3] : "")) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        std::vector<std::string> plugins = plugin_archives(argv[2]); // the DLCs' own signs are nobody's translation
+        if (special_edition(argv[2]))
+            for (const char *n : {"/Skyrim - Textures.bsa", "/Skyrim - Meshes.bsa", "/Update.bsa"})
+                for (const std::string &p : archive_files(argv[2] + std::string(n))) plugins.push_back(p);
+        for (auto &p : set.list()) {
+            if (!carries_writing(p)) continue;
+            const BsaArchive *a = nullptr;
+            const BsaFile *f = set.find(p, &a);
+            if (std::find(plugins.begin(), plugins.end(), a->path()) != plugins.end()) continue;
+            std::vector<u8> d;
+            if (!a->extract(*f, d, &err)) std::fprintf(stderr, "warning: %s\n", err.c_str());
+            const std::string at = a->path(), n = norm_path(at.substr(at.find_last_of("/\\") + 1));
+            if (n != "skyrim - textures.bsa" && n != "skyrim - meshes.bsa" && n != "update.bsa") std::printf("%016llx %s %s\n", (unsigned long long)osk_fnv1a64(d.data(), d.size(), 0xCBF29CE484222325ull), p.c_str(), at.c_str());
+        }
+        return 0;
     }
     BsaSet set;
     for (; i < argc; i++) {
@@ -55,10 +81,12 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    if (cmd == "extract") {
+    if (cmd == "extract" || cmd == "extract-as-stored") {
         std::vector<u8> d;
-        std::string err;
-        if (!set.extract(a1, d, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        std::string err = "not found";
+        const BsaArchive *a = nullptr;
+        const BsaFile *f = set.find(a1, &a);
+        if (!f || !a->extract(*f, d, &err, cmd != "extract")) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
         if (!write_file(a2, d.data(), d.size())) { std::fprintf(stderr, "error: cannot write %s\n", a2.c_str()); return 1; }
         std::printf("%s: %zu bytes\n", a2.c_str(), d.size());
         return 0;

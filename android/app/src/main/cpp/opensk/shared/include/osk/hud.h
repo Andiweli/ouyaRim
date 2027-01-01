@@ -11,6 +11,7 @@
 #define OSK_SHARED_HUD_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -103,5 +104,7 @@ typedef struct OskHudGlyph {
 #ifdef __cplusplus
 }
 #endif
+
+#include <osk/le_end.h>
 
 #endif

@@ -13,7 +13,7 @@
 
 typedef struct OskPropAmbush {
     const char *actor; /* folder of its skeleton */
-    u32 furniture;     /* Skyrim.esm FURN */
+    u32 furniture;     /* FURN, in load order (Skyrim 00, Dawnguard 02, Dragonborn 04) */
     const char *in, *out;
     f32 out_s;
     const f32 (*way)[5];
@@ -37,6 +37,13 @@ static const f32 kWay_specialidle_sitslouched2exit[][5] = {{0.f, 0.f, 0.f, 0.f, 
 static const f32 kWay_specialidle_sitslouchedexit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.97f, 0.f, 2.75f, 0.f, 0.f}, {2.53f, 0.f, 47.92f, 0.f, 0.f}, {3.f, 0.f, 49.62f, 0.f, 0.f}};
 static const f32 kWay_verticalportexit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.07f, 0.f, 21.23f, -5.72f, 0.f}, {0.2f, 0.f, 104.64f, -27.73f, 0.f}, {0.33f, 0.f, 132.7f, -33.f, 0.f}, {0.43f, 0.f, 161.2f, -0.55f, 0.f}, {0.53f, 0.f, 204.26f, -4.73f, 0.f}, {0.67f, 0.f, 209.74f, -51.43f, 0.f}, {0.77f, 0.f, 215.22f, -124.52f, 0.f}};
 static const f32 kWay_webidleexit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {2.47f, 0.f, 0.f, 0.f, 0.f}, {2.53f, 0.f, 7.51f, 0.f, 0.f}, {2.63f, 0.f, 26.81f, 0.f, 0.f}, {2.67f, 0.f, 28.95f, 0.f, 0.f}};
+/* Dawnguard, Dragonborn */
+static const f32 kWay_hunter_podexit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.03f, 0.f, 10.36f, -1.46f, 0.f}, {0.07f, 0.f, 37.15f, -5.61f, 0.f}, {0.1f, 0.f, 73.98f, -12.08f, 0.f}, {0.17f, 0.f, 152.14f, -30.56f, 0.f}, {0.2f, 0.f, 180.65f, -41.85f, 0.f}, {0.27f, 0.f, 224.12f, -71.45f, 0.f}, {0.4f, 0.f, 304.26f, -146.52f, 0.f}, {0.47f, 0.f, 336.8f, -178.46f, 0.f}, {0.5f, 0.f, 350.28f, -190.09f, 0.f}, {0.53f, 0.f, 361.56f, -197.68f, 0.f}, {0.6f, 0.f, 377.71f, -200.4f, 0.f}, {0.8f, 0.f, 414.17f, -200.4f, 0.f}, {1.03f, 0.f, 441.89f, -200.4f, 0.f}, {1.27f, 0.f, 455.77f, -200.4f, 0.f}, {1.43f, 0.f, 458.46f, -200.4f, 0.f}};
+static const f32 kWay_hunter_ambush_vert[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {1.57f, 0.f, 2.13f, 0.f, 0.f}, {1.93f, 0.f, 15.12f, 0.f, 0.f}, {2.23f, 0.f, 39.68f, 0.f, 0.f}, {2.6f, 0.f, 87.85f, 0.f, 0.f}, {3.27f, 0.f, 188.72f, 0.f, 0.f}, {3.57f, 0.f, 222.59f, 0.f, 0.f}, {3.8f, 0.f, 237.38f, 0.f, 0.f}, {3.93f, 0.f, 239.84f, 0.f, 0.f}};
+static const f32 kWay_ambushdigout[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.2f, 0.f, 6.81f, 0.f, 0.f}, {0.47f, 0.f, 25.67f, 0.4f, 0.f}, {0.63f, 0.f, 34.67f, 0.f, 0.f}, {0.87f, 0.f, 64.85f, 0.f, 0.f}, {1.23f, 0.f, 120.63f, 0.f, 0.f}, {1.43f, 0.f, 136.83f, 0.f, 0.f}, {1.67f, 0.f, 140.57f, 0.f, 0.f}};
+static const f32 kWay_mt_ambush_tree_exit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.03f, 0.f, 3.41f, 0.f, 0.f}, {0.07f, 0.f, 12.67f, 0.f, 0.f}, {0.13f, 0.f, 42.85f, 0.f, 0.f}, {0.23f, 0.f, 95.7f, 0.f, 0.f}, {0.3f, 0.f, 122.65f, 0.f, 0.f}, {0.4f, 0.f, 146.33f, 0.f, 0.f}, {0.53f, 0.f, 153.26f, 0.f, 0.f}, {1.f, 0.f, 153.48f, 0.f, 0.f}};
+static const f32 kWay_mt_ambush_bush_exit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.07f, 0.f, 7.45f, 0.f, 0.f}, {0.17f, 0.f, 37.82f, 0.f, 0.f}, {0.3f, 0.f, 84.84f, 0.f, 0.f}, {0.37f, 0.f, 98.55f, 0.f, 0.f}, {1.f, 0.f, 100.55f, 0.f, 0.f}};
+static const f32 kWay_statueexit[][5] = {{0.f, 0.f, 0.f, 0.f, 0.f}, {0.23f, -6.09f, -1.68f, 0.f, 0.f}, {0.33f, -10.28f, 5.45f, 0.f, 0.f}, {0.53f, -13.57f, 37.32f, 0.f, 0.f}, {0.7f, -12.4f, 52.09f, 0.f, 0.f}, {0.97f, -23.8f, 75.35f, 0.f, 0.f}, {1.27f, -26.12f, 82.08f, 0.f, 0.f}, {1.43f, -25.33f, 72.78f, 0.f, 0.f}, {1.57f, -24.19f, 62.73f, 0.f, 0.f}};
 #define OSK_AMB_WAY(w) w, sizeof w / sizeof w[0]
 static const OskPropAmbush kOskPropAmbush[] = {
     {"draugr", 0x00038A49u, "alcove_idle", "alcove_wake", 3.f, OSK_AMB_WAY(kWay_alcove_wake), 0.f}, /* CreatureAlcoveMarker: upright */
@@ -61,6 +68,18 @@ static const OskPropAmbush kOskPropAmbush[] = {
     {"wisp", 0x000EF957u, "ambushidle", "ambush", 5.f, NULL, 0, 0.f}, /* WispAmbush */
     {"character", 0x00046EDEu, "idlecoffin_idle", "idlecoffin_exit", 5.f, OSK_AMB_WAY(kWay_idlecoffin_exit), 0.f},
     {"character", 0x00045D99u, "webidlebreathing", "webidleexit", 2.6667f, OSK_AMB_WAY(kWay_webidleexit), 0.f}, /* WebFurnitureMarker */
+    /* Dawnguard, Dragonborn */
+    {"draugr", 0x0200825Du, NULL, "dlc01/special_groundemerge", 6.f, NULL, 0, 0.f}, /* DLC1GroundAmbush01: a skeleton digs itself out */
+    {"draugr", 0x04034F98u, NULL, "dlc01/special_groundemerge", 6.f, NULL, 0, 0.f}, /* .. Dragonborn's own */
+    {"dlc01/chaurusflyer", 0x000BCF21u, "ambush_podidle", "ambush_podexit", 1.4333f, OSK_AMB_WAY(kWay_hunter_podexit), 0.f}, /* FalmerWallPod01 */
+    {"dlc01/chaurusflyer", 0x00033DCFu, "ambush_vert_idle", "ambush_vert", 3.4333f, OSK_AMB_WAY(kWay_hunter_ambush_vert), 0.f}, /* IceWraithVAMarker01 */
+    {"dlc01/vampirebrute", 0x020176D5u, "statueidle", "statueexit", 1.5667f, OSK_AMB_WAY(kWay_statueexit), 0.f}, /* GargoyleAmbushMarker */
+    {"dlc02/riekling", 0x0401D8C6u, "mt_ambush_bush_idle", "mt_ambush_bush_exit", 1.f, OSK_AMB_WAY(kWay_mt_ambush_bush_exit), 0.f}, /* DLC2InvRieklingBushAmbush */
+    {"dlc02/riekling", 0x0401D8C7u, "mt_ambush_ground_idle", "mt_ambush_ground_exit", 1.f, NULL, 0, 0.f}, /* DLC2InvRieklingGroundAmbush */
+    {"dlc02/riekling", 0x0401E8B5u, "mt_ambush_tree_idle", "mt_ambush_tree_exit", 1.f, OSK_AMB_WAY(kWay_mt_ambush_tree_exit), 0.f}, /* DLC2InvRieklingTreeAmbush */
+    {"dlc02/scrib", 0x04024FB9u, "ambushidle", "ambushdigout", 1.6667f, OSK_AMB_WAY(kWay_ambushdigout), 0.f}, /* DLC2ScribGroundAmbush01 */
+    {"dlc02/benthiclurker", 0x0402A8DDu, NULL, "ambush", 1.9667f, NULL, 0, 0.f}, /* DLC2BenthicLurkerAmbushFurniture: under the water it is the first pose */
+    {"dlc02/dwarvenballistacenturion", 0x04033650u, "ambush_idle", "ambush_getup", 1.1333f, NULL, 0, 0.f}, /* DLC2BallistaGroundAmbush01 */
 };
 
 /* Clips of the same waits that no row starts itself: the drop between the idle and the way out of a ceiling pod or web

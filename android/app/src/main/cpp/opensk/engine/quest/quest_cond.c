@@ -35,19 +35,19 @@ void osk_q2_lcrt_build(OskQuestSys *qs) {
     const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
     u32 n = 0;
     for (u32 i = 0; i < h->count; i++) {
-        const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
+        const OskLeU32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
         for (u32 k = 0; k < rows[i].refs.count && n < qs->nlcrt; k++, n++) {
-            qs->lcrt[2 * n] = e[2 * k];
-            qs->lcrt[2 * n + 1] = e[2 * k + 1];
+            qs->lcrt[2 * n] = e[2 * k].v;
+            qs->lcrt[2 * n + 1] = e[2 * k + 1].v;
         }
     }
     const OskRecTableHeader *oh = (const OskRecTableHeader *)qs->t.xlrt; /* what only the reference itself says */
     const OskRecRefType *own = oh ? (const OskRecRefType *)((const u8 *)oh + oh->rows_offset) : NULL;
     for (u32 i = 0; own && i < oh->count; i++) {
-        const u32 *e = osk_rec_list(oh, own[i].refs, 1);
+        const OskLeU32 *e = osk_rec_list(oh, own[i].refs, 1);
         for (u32 k = 0; k < own[i].refs.count && n < qs->nlcrt; k++, n++) {
             qs->lcrt[2 * n] = ((const u32 *)((const u8 *)oh + oh->keys_offset))[i];
-            qs->lcrt[2 * n + 1] = e[k];
+            qs->lcrt[2 * n + 1] = e[k].v;
         }
     }
     qsort(qs->lcrt, n, 8, cmp_pair);
@@ -156,6 +156,12 @@ const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
     return "";
 }
 
+const char *osk_quest_ref_short_name(const OskQuestSys *qs, u32 ref) {
+    const OskRecNpc *n = osk_quest_display_name(qs, ref)[0] ? NULL : npc_of(qs, ref);
+    const char *s = n && n->short_name ? osk_q_str(qs, n->short_name) : "";
+    return s[0] ? s : osk_quest_ref_name(qs, ref);
+}
+
 static int is_lctn(const OskQuestSys *qs, u32 f);
 /* Where a reference is; a location (a location alias's) is where it is itself. */
 static u32 ref_location(const OskQuestSys *qs, u32 ref) {
@@ -184,26 +190,27 @@ u32 osk_q_loc_up_kw(const OskQuestSys *qs, u32 loc, u32 kw) {
     for (int d = 0; loc && d < 16; d++) {
         const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
         if (!l) return 0;
-        const u32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1);
-        for (u32 i = 0; i < l->keywords.count; i++) if (k[i] == kw) return loc;
+        const OskLeU32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1);
+        for (u32 i = 0; i < l->keywords.count; i++) if (k[i].v == kw) return loc;
         loc = l->parent;
     }
     return 0;
 }
 
 /* ---- T-QUEST3: form lists ---- */
-const u32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count) {
+const OskLeU32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count) {
     const OskRecFlst *fl = qs->t.flst && list ? (const OskRecFlst *)osk_rec_find(qs->t.flst, list) : NULL;
     *count = fl ? fl->forms.count : 0;
-    return fl ? (const u32 *)osk_rec_list(qs->t.flst, fl->forms, 1) : NULL;
+    return fl ? osk_rec_list(qs->t.flst, fl->forms, 1) : NULL;
 }
 int osk_q_is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
 /* idx-th form of the list, those a script added (AddForm) after its own; 0 past the end */
 u32 osk_q_flst_at(OskQuestSys *qs, u32 list, s32 idx) {
     u32 n = 0;
-    const u32 *e = osk_q_flst_entries(qs, list, &n), *cnt;
+    const OskLeU32 *e = osk_q_flst_entries(qs, list, &n);
+    const u32 *cnt;
     if (idx < 0) return 0;
-    if (e && (u32)idx < n) return e[idx];
+    if (e && (u32)idx < n) return e[idx].v;
     idx -= (s32)n;
     cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0);
     for (u32 i = 0, added = cnt ? *cnt : 0; i < added; i++) {
@@ -221,10 +228,10 @@ s32 osk_q_list_count(OskQuestSys *qs, u32 who, u32 item) {
 }
 static int in_list_d(OskQuestSys *qs, u32 list, u32 form, u32 base, int depth) {
     u32 n = 0;
-    const u32 *e = osk_q_flst_entries(qs, list, &n);
+    const OskLeU32 *e = osk_q_flst_entries(qs, list, &n);
     for (u32 i = 0; i < n; i++) {
-        if (e[i] == form || (base && e[i] == base)) return 1;
-        if (depth < 4 && osk_rec_find(qs->t.flst, e[i]) && in_list_d(qs, e[i], form, base, depth + 1)) return 1;
+        if (e[i].v == form || (base && e[i].v == base)) return 1;
+        if (depth < 4 && osk_rec_find(qs->t.flst, e[i].v) && in_list_d(qs, e[i].v, form, base, depth + 1)) return 1;
     }
     const u32 *cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0); /* FormList.AddForm */
     if (cnt && *cnt) {
@@ -243,16 +250,16 @@ int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form) {
 
 int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw) {
     const OskRecList *l = qs->t.rakw && race ? (const OskRecList *)osk_rec_find(qs->t.rakw, race) : NULL;
-    const u32 *k = l ? osk_rec_list(qs->t.rakw, *l, 1) : NULL;
-    for (u32 i = 0; k && i < l->count; i++) if (k[i] == kw) return 1;
+    const OskLeU32 *k = l ? osk_rec_list(qs->t.rakw, *l, 1) : NULL;
+    for (u32 i = 0; k && i < l->count; i++) if (k[i].v == kw) return 1;
     return 0;
 }
 int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
     /* T-QUEST8: the race's keywords (ActorTypeNPC / Animal / Undead ...) count as the actor's */
     for (int d = 0; n && d < 8; d++) {
         if (!(n->template_form && (n->template_flags & OSK_TPL_TRAITS)) && osk_q_race_has_keyword(qs, n->race, kw)) return 1;
-        const u32 *k = osk_rec_list(qs->t.npc, n->keywords, 1);
-        for (u32 i = 0; i < n->keywords.count; i++) if (k[i] == kw) return 1;
+        const OskLeU32 *k = osk_rec_list(qs->t.npc, n->keywords, 1);
+        for (u32 i = 0; i < n->keywords.count; i++) if (k[i].v == kw) return 1;
         if (!n->template_form) break;
         n = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
     }
@@ -288,8 +295,8 @@ static f32 dist3(const f32 a[3], const f32 b[3]) {
 
 static int location_has_keyword(const OskQuestSys *qs, u32 loc, u32 kw) {
     const OskRecLctn *l = loc && qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
-    const u32 *k = l ? osk_rec_list(qs->t.lctn, l->keywords, 1) : NULL;
-    for (u32 i = 0; k && i < l->keywords.count; i++) if (k[i] == kw) return 1;
+    const OskLeU32 *k = l ? osk_rec_list(qs->t.lctn, l->keywords, 1) : NULL;
+    for (u32 i = 0; k && i < l->keywords.count; i++) if (k[i].v == kw) return 1;
     return 0;
 }
 /* Package data (run on package data / "use package data" parameters): data input `index` (UNAM) of the package whose
@@ -313,8 +320,8 @@ static u32 pkg_ref(const OskQuestSys *qs, u32 actor, u32 index) {
         if (in->sub == OSK_AITGT_ALIAS) return quest ? osk_quest_alias_ref(qs, quest, in->a) : 0;
         if (in->sub == OSK_AITGT_LINKED_REF) {
             const OskRecRefLoc *l = osk_q_refl(qs, actor);
-            const u32 *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
-            for (u32 i = 0; e && i < l->linked.count; i++) if (e[2 * i] == in->a) return e[2 * i + 1];
+            const OskLeU32 *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
+            for (u32 i = 0; e && i < l->linked.count; i++) if (e[2 * i].v == in->a) return e[2 * i + 1].v;
             return 0;
         }
         return in->a;
@@ -322,7 +329,7 @@ static u32 pkg_ref(const OskQuestSys *qs, u32 actor, u32 index) {
     default: return in->a;
     }
 }
-static int is_child(OskQuestSys *qs, u32 ref) { /* the race says so (DATA 0x4); without race records, the voice */
+int osk_q_is_child(OskQuestSys *qs, u32 ref) { /* the race says so (DATA 0x4); without race records, the voice */
     const OskRecRace *r = qs->t.race ? (const OskRecRace *)osk_rec_find(qs->t.race, osk_q_race_of(qs, ref)) : NULL;
     if (r) return (r->flags & 4u) != 0;
     switch (osk_quest_voice_type(qs, ref)) { case 0x13ae8u: case 0x13ae9u: return 1; default: return 0; } /* MaleChild, FemaleChild */
@@ -332,7 +339,7 @@ static int is_child(OskQuestSys *qs, u32 ref) { /* the race says so (DATA 0x4); 
 enum {
     CF_GET_POS = 6, CF_GET_ANGLE = 8, CF_GET_STARTING_POS = 10, CF_GET_STARTING_ANGLE = 11, CF_GET_SECONDS_PASSED = 12,
     CF_GET_SCALE = 24, CF_IS_TURNING = 26, CF_GET_LINE_OF_SIGHT = 27, CF_GET_CLOTHING_VALUE = 41, CF_SAME_FACTION = 42, CF_SAME_RACE = 43,
-    CF_SAME_SEX = 44, CF_FACTION_RANK_DIFFERENCE = 60, CF_GET_ATTACKED = 63, CF_GET_LOCK_LEVEL = 65, CF_GET_IS_ALERTED = 91,
+    CF_SAME_SEX = 44, CF_FACTION_RANK_DIFFERENCE = 60, CF_GET_ATTACKED = 63, CF_GET_LOCK_LEVEL = 65, CF_GET_QUEST_VARIABLE = 79, CF_GET_IS_ALERTED = 91,
     CF_PLAYER_CONTROLS_DISABLED = 98, CF_GET_HEADING_ANGLE = 99, CF_IS_TORCH_OUT = 102, CF_IS_SHIELD_OUT = 103,
     CF_GET_WEAPON_ANIM_TYPE = 108, CF_IS_WEAPON_SKILL_TYPE = 109, CF_GET_CURRENT_AI_PACKAGE = 110, CF_IS_INTIMIDATED = 116,
     CF_IS_GREETING_PLAYER = 123, CF_HAS_BEEN_EATEN = 127, CF_GET_STAMINA_PERCENT = 128, CF_SAME_FACTION_PC = 133, CF_SAME_RACE_PC = 134,
@@ -366,7 +373,7 @@ enum {
     CF_EP_TEMPERING_ITEM_IS_ENCHANTED = 659, CF_EP_TEMPERING_ITEM_HAS_KEYWORD = 660, CF_IS_ATTACKING = 672, CF_IS_POWER_ATTACKING = 673,
     CF_EP_MAGIC_SPELL_HAS_KEYWORD = 693, CF_EP_MAGIC_SPELL_HAS_SKILL = 696, CF_IS_STAGGERED = 701, CF_IS_RECOILING = 702, CF_IS_PATHING = 704,
     CF_GET_COMBAT_GROUP_MEMBER_COUNT = 709, CF_SPELL_HAS_CASTING_PERK = 713, CF_IS_BEING_RIDDEN = 714,
-    CF_GET_KNOCK_STATE_ENUM = 725, CF_IS_ON_FLYING_MOUNT = 730,
+    CF_GET_KNOCK_STATE_ENUM = 725, CF_IS_ON_FLYING_MOUNT = 730, CF_CAN_FLY_HERE = 731, CF_IS_FLYING_MOUNT_PATROL_QUEUED = 732, CF_IS_FLYING_MOUNT_FAST_TRAVELLING = 733,
     CF_GET_ALARMED = 61, CF_GET_WALK_SPEED = 142, CF_GET_TRESPASS_WARNING_LEVEL = 144, CF_GET_VAMPIRE_FEED = 226, CF_GET_CANNIBAL = 227,
     CF_GET_PAIRED_ANIMATION = 313, CF_IS_PLAYER_MOVING_INTO_NEW_SPACE = 358, CF_IS_PC_1ST_PERSON = 391, CF_GET_VELOCITY = 446,
     CF_GET_DAYS_IN_JAIL = 499, CF_EP_MAKING_POISON = 500, CF_EP_EFFECT_HAS_KEYWORD = 501, CF_GET_MOVEMENT_DIRECTION = 589,
@@ -395,14 +402,15 @@ static int ck_form_type(u32 fourcc) {
     static const char k[][5] = {"ACTI", "ARMO", "BOOK", "CONT", "DOOR", "INGR", "LIGH", "MISC", "STAT", "GRAS", "TREE", "----", "WEAP",
                                 "NPC_", "LVLN", "SPEL", "ENCH", "ALCH", "LVLI", "KEYM", "AMMO", "FLOR", "FURN", "SOUN", "LTEX", "CSTY",
                                 "LSCR", "LVSP", "ANIO", "WATR", "IDLM", "EFSH", "PROJ", "TACT", "EXPL", "TXST", "DEBR"};
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) if (!memcmp(k[i], &fourcc, 4)) return (int)i;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) if (osk_le32_at(k[i], 0) == fourcc) return (int)i;
     return -1;
 }
 static u32 base_type(const OskQuestSys *qs, u32 subj) {
     if (!subj) return 0;
     if (subj == OSK_PLAYER_REF) return OSK_FOURCC('N', 'P', 'C', '_');
-    const u32 base = osk_q_ref_base(qs, subj), t = osk_q_fdir(qs, base ? base : subj);
+    const u32 base = osk_q_ref_base(qs, subj), t = osk_q_base_type(qs, base ? base : subj);
     if (t) return t;
+    if (qs->t.door && osk_rec_find(qs->t.door, subj)) return OSK_FOURCC('D', 'O', 'O', 'R'); /* (data without 'BTYP') */
     return osk_q_traits_npc(qs, subj) ? OSK_FOURCC('N', 'P', 'C', '_') : 0;
 }
 static int is_actor(const OskQuestSys *qs, u32 ref) {
@@ -436,9 +444,9 @@ static u32 class_of(OskQuestSys *qs, u32 ref) {
 static int same_faction(OskQuestSys *qs, u32 a, u32 b) {
     const OskRecNpc *n = a == OSK_PLAYER_REF ? (qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, 7u) : NULL)
                                              : osk_q_actor_npc_part(qs, a, OSK_TPL_FACTIONS);
-    const u32 *e = n ? osk_q_list(qs->t.npc, n->factions, 2) : NULL;
+    const OskLeU32 *e = n ? osk_q_list(qs->t.npc, n->factions, 2) : NULL;
     for (u32 i = 0; e && i < n->factions.count; i++)
-        if (osk_q_faction_rank(qs, a, e[2 * i]) >= 0 && osk_q_faction_rank(qs, b, e[2 * i]) >= 0) return 1;
+        if (osk_q_faction_rank(qs, a, e[2 * i].v) >= 0 && osk_q_faction_rank(qs, b, e[2 * i].v) >= 0) return 1;
     return 0;
 }
 static int same_space(const OskQuestSys *qs, u32 a, u32 b, f32 pa[3], f32 ra[3], f32 pb[3]) {
@@ -486,7 +494,7 @@ static f32 numeric_input(const OskRecPkaiInput *in) {
     if (!in) return 0.f;
     if (in->kind == OSK_AIIN_BOOL) return (f32)(in->a != 0);
     if (in->kind == OSK_AIIN_INT) return (f32)(s32)in->a;
-    if (in->kind == OSK_AIIN_FLOAT || in->kind == OSK_AIIN_OBJECT_LIST) memcpy(&f, &in->a, 4);
+    if (in->kind == OSK_AIIN_FLOAT || in->kind == OSK_AIIN_OBJECT_LIST) f = osk_bits_f32(in->a);
     return f;
 }
 /* The subject is inside a package's location input (its radius; "in cell", "at package location" ...). */
@@ -501,8 +509,8 @@ static int in_package_location(OskQuestSys *qs, u32 subj, u32 actor, u32 index) 
     case OSK_PLOC_NEAR_SELF: at = actor; break;
     case OSK_PLOC_NEAR_LINKED_REF: {
         const OskRecRefLoc *l = osk_q_refl(qs, actor);
-        const u32 *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
-        for (u32 i = 0; e && i < l->linked.count && !at; i++) if (e[2 * i] == in->a) at = e[2 * i + 1];
+        const OskLeU32 *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
+        for (u32 i = 0; e && i < l->linked.count && !at; i++) if (e[2 * i].v == in->a) at = e[2 * i + 1].v;
         break;
     }
     case OSK_PLOC_ALIAS_REF: case OSK_PLOC_ALIAS_LOC: at = quest ? osk_quest_alias_ref(qs, quest, in->a) : 0; break;
@@ -511,7 +519,7 @@ static int in_package_location(OskQuestSys *qs, u32 subj, u32 actor, u32 index) 
         f32 p[3];
         u32 w = 0, c = 0;
         if (!l || !osk_q_ref_loc(qs, subj, p, NULL, &w, &c) || (l->cell ? l->cell != c : c || (w && l->world && w != l->world))) return 0;
-        return in->b <= 0 || dist3(p, l->pos) <= (f32)in->b;
+        return in->b <= 0 || dist3(p, OSK_F3(l->pos)) <= (f32)in->b;
     }
     }
     if (is_lctn(qs, at)) return loc_is_or_child(qs, ref_location(qs, subj), at);
@@ -523,7 +531,13 @@ static const char *cond_str(const OskQuestSys *qs, const OskRecCond *c) {
     if (c->str & OSK_AI_STR) return osk_q_aist(qs, c->str & ~OSK_AI_STR);
     return c->str ? osk_quest_strd(qs, c->str) : "";
 }
-static u32 hand_spell(OskQuestSys *qs, u32 actor, u32 source) { /* casting source 0 left, 1 right, 2 voice, 3 instant */
+u32 osk_q_hand_spell(OskQuestSys *qs, u32 actor, u32 source) { /* casting source 0 left, 1 right, 2 voice, 3 instant */
+    f32 v = 0.f;
+    if (actor == OSK_PLAYER_REF && source <= 2u && qs->cb.query && qs->cb.query(qs->cb.user, OSK_QASK_HAND_SPELL, actor, source, 0, NULL, &v)) { /* (what he has there himself) */
+        u32 f;
+        memcpy(&f, &v, sizeof f);
+        return f;
+    }
     if (source == 2) {
         const u32 sh = osk_quest_equipped_shout(qs, actor);
         if (sh) return sh;
@@ -568,9 +582,9 @@ static u32 combat_group(OskQuestSys *qs, u32 subj) {
     return n;
 }
 static int magic_has_keyword(OskQuestSys *qs, u32 form, u32 kw) {
-    const u32 *k = NULL;
+    const OskLeU32 *k = NULL;
     u32 n = 0;
-    if (form && kw && osk_q_form_keywords_magic(qs, form, &k, &n)) for (u32 i = 0; i < n; i++) if (k[i] == kw) return 1;
+    if (form && kw && osk_q_form_keywords_magic(qs, form, &k, &n)) for (u32 i = 0; i < n; i++) if (k[i].v == kw) return 1;
     return 0;
 }
 static f32 turn360(f32 rad) { const f32 d = fmodf(rad * 57.29578f, 360.f); return d < 0.f ? d + 360.f : d; }
@@ -618,7 +632,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_GET_STARTING_POS: case CF_GET_STARTING_ANGLE: {
         const OskRecRefLoc *l = osk_q_refl(qs, subj);
-        RET(!l ? 0.f : func == CF_GET_STARTING_POS ? axis_of(l->pos, p1) : axis_of(l->rot, p1) * 57.29578f);
+        RET(!l ? 0.f : func == CF_GET_STARTING_POS ? axis_of(OSK_F3(l->pos), p1) : axis_of(OSK_F3(l->rot), p1) * 57.29578f);
     }
     case CF_GET_SCALE: RET(subj ? osk_quest_ref_scale(qs, subj) : 0.f);
     case CF_GET_LINE_OF_SIGHT: RET(osk_q_los(qs, subj, RP(p1)));
@@ -703,7 +717,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_GET_PC_EXPELLED: RET(osk_q_faction_stat(qs, p1, OSK_QC_EXPELLED) != 0);
     case CF_GET_PC_FACTION_MURDER: RET(osk_q_faction_stat(qs, p1, OSK_QC_MURDER) != 0);
-    case CF_GET_PC_ENEMY_OF_FACTION: RET(p1 && osk_q_faction_reaction(qs, p1, OSK_PLAYER_FACTION) == 1);
+    case CF_GET_PC_ENEMY_OF_FACTION: RET(p1 && (osk_q_is_player_enemy(qs, p1) || osk_q_faction_reaction(qs, p1, OSK_PLAYER_FACTION) == 1));
     case CF_GET_PC_FACTION_ATTACK: RET(osk_q_faction_stat(qs, p1, OSK_QC_ATTACK) != 0);
     case CF_GET_DEFAULT_OPEN: RET(subj && qs->t.drop && osk_rec_find(qs->t.drop, subj) != NULL);
     case CF_GET_IS_CLASS_DEFAULT: RET(p1 && class_of(qs, OSK_PLAYER_REF) == p1);
@@ -795,17 +809,17 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_GET_PLAYER_TEAMMATE_COUNT: {
         u32 n = 0, a;
-        for (u32 i = 0; i < qs->kv_cap; i++) n += qs->kv[i].kind && osk_q_kv_slot_a0(&qs->kv[i], KV_TEAMMATE, &a) && qs->kv[i].val;
+        for (u32 i = osk_q_kv_next(qs, 0, KV_TEAMMATE); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_TEAMMATE)) n += qs->kv[i].kind && osk_q_kv_slot_a0(&qs->kv[i], KV_TEAMMATE, &a) && qs->kv[i].val;
         RET(n);
     }
     case CF_GET_ACTOR_CRIME_PLAYER_ENEMY: {
         const u32 f = is_actor(qs, subj) ? osk_q_crime_faction(qs, subj) : 0;
-        RET(f && osk_q_bounty(qs, f, 0) + osk_q_bounty(qs, f, 1) > 0);
+        RET(f && (osk_q_is_player_enemy(qs, f) || osk_q_bounty(qs, f, 0) + osk_q_bounty(qs, f, 1) > 0));
     }
     case CF_IS_PLAYER_GRABBED_REF: { const u32 o = RP(p1); RET(o && ask_form(qs, OSK_QASK_GRABBED_REF, 0, 0) == o); }
     case CF_GET_KEYWORD_ITEM_COUNT: {
         s32 n = 0;
-        for (u32 i = 0; subj && i < qs->kv_cap; i++) {
+        for (u32 i = osk_q_kv_next(qs, 0, KV_ITEM); subj && i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_ITEM)) {
             u32 item = 0;
             if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_ITEM, subj, &item) && (s32)qs->kv[i].val > 0 && osk_q_item_has_keyword(qs, item, p1) > 0)
                 n += (s32)qs->kv[i].val;
@@ -829,9 +843,9 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
         const s32 all = osk_q_faction_stat(qs, f, OSK_QC_INFAMY), vi = osk_q_faction_stat(qs, f, OSK_QC_INFAMY_VIOLENT);
         RET(func == CF_GET_INFAMY ? all + vi : func == CF_GET_INFAMY_VIOLENT ? vi : all);
     }
-    case CF_HAS_EQUIPPED_SPELL: RET(subj && hand_spell(qs, subj, p1) != 0);
-    case CF_GET_CURRENT_DELIVERY_TYPE: { const OskQuestSpellRow *r = spell_info(qs, subj ? hand_spell(qs, subj, p1) : 0); RET(r ? r->delivery : 0); }
-    case CF_IS_CURRENT_SPELL: RET(subj && p1 && hand_spell(qs, subj, p2) == p1);
+    case CF_HAS_EQUIPPED_SPELL: RET(subj && osk_q_hand_spell(qs, subj, p1) != 0);
+    case CF_GET_CURRENT_DELIVERY_TYPE: { const OskQuestSpellRow *r = spell_info(qs, subj ? osk_q_hand_spell(qs, subj, p1) : 0); RET(r ? r->delivery : 0); }
+    case CF_IS_CURRENT_SPELL: RET(subj && p1 && osk_q_hand_spell(qs, subj, p2) == p1);
     case CF_IS_CLOSER_TO_A_THAN_B: {
         f32 p[3], a[3], b[3];
         const u32 ra = RP(p1), rb = RP(p2);
@@ -846,6 +860,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_GET_EQUIPPED_ITEM_TYPE: RET(is_actor(qs, subj) ? osk_q_equipped_type(qs, subj, (int)p1) : 0);
     case CF_IS_WARD_STATE: RET((subj && osk_quest_ward_up(qs, subj) ? 1u : 0u) == p1); /* 0 none, 1 absorbing, 2 broken */
+    case CF_GET_QUEST_VARIABLE: RET(0); /* TESV.exe 0x504620: 0 whatever it is asked (Winterhold's children at play, two lines of Jorleif's) */
     case CF_GET_KEYWORD_DATA_FOR_ALIAS: {
         const u32 l = alias_of(qs, quest, p1), *k = l ? osk_q_kv(qs, KV_LOCKW, is_lctn(qs, l) ? l : ref_location(qs, l), p2, 0) : NULL;
         RET(k ? *(const f32 *)k : 0.f);
@@ -993,27 +1008,22 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
         for (u32 i = 0; i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && !ref_dead(qs, qs->ai_ref[i]) && osk_q_ref_loaded(qs, qs->ai_ref[i]) && !osk_quest_ref_disabled(qs, qs->ai_ref[i]);
         RET(n);
     }
-    case CF_GET_CURRENT_CASTING_TYPE: { OskRecSpel s; RET(subj && spell_row(qs, hand_spell(qs, subj, p1), &s) ? s.cast_type : 0); } /* 1 fire and forget, 2 concentration */
+    case CF_GET_CURRENT_CASTING_TYPE: { OskRecSpel s; RET(subj && spell_row(qs, osk_q_hand_spell(qs, subj, p1), &s) ? s.cast_type : 0); } /* 1 fire and forget, 2 concentration */
     case CF_SPELL_HAS_CASTING_PERK: { /* the perk that halves the cost of the spell: the subject, or what it has in hand */
         OskRecSpel s;
-        RET(p1 && (spell_row(qs, subj, &s) || spell_row(qs, hand_spell(qs, subj, 1), &s)) && s.half_cost_perk == p1);
+        RET(p1 && (spell_row(qs, subj, &s) || spell_row(qs, osk_q_hand_spell(qs, subj, 1), &s)) && s.half_cost_perk == p1);
     }
     case CF_EP_MAGIC_SPELL_HAS_KEYWORD: { /* the entry point's spell: of itself or of its effects */
-        const u32 *k = NULL;
+        const OskLeU32 *k = NULL;
         u32 n = 0, has = 0, fx[16];
-        if (subj && osk_q_form_keywords_magic(qs, subj, &k, &n)) for (u32 i = 0; i < n; i++) has |= k[i] == p1;
+        if (subj && osk_q_form_keywords_magic(qs, subj, &k, &n)) for (u32 i = 0; i < n; i++) has |= k[i].v == p1;
         const u32 nfx = subj && !has ? osk_q_magic_effects(qs, subj, fx, 16) : 0;
         for (u32 e = 0; e < nfx && !has; e++)
-            if (osk_q_form_keywords_magic(qs, fx[e], &k, &n)) for (u32 i = 0; i < n; i++) has |= k[i] == p1;
+            if (osk_q_form_keywords_magic(qs, fx[e], &k, &n)) for (u32 i = 0; i < n; i++) has |= k[i].v == p1;
         RET(has);
     }
-    case CF_EP_MAGIC_SPELL_HAS_SKILL: { /* actor value p1 (Destruction ...) */
-        u32 fx[16], has = 0;
-        const u32 n = subj ? osk_q_magic_effects(qs, subj, fx, 16) : 0;
-        OskRecMgef m;
-        for (u32 i = 0; i < n; i++) has |= qs->cb.form_row(qs->cb.user, OSK_FOURCC('M', 'G', 'E', 'F'), fx[i], &m, sizeof m) && (u32)m.skill == p1;
-        RET(has);
-    }
+    case CF_EP_MAGIC_SPELL_HAS_SKILL: /* actor value p1 (Destruction ...): its costliest effect's (TESV.exe 0x5057f0) */
+        RET((ctx->entry && ctx->entry->has_school ? ctx->entry->school : osk_q_magic_school(qs, subj)) == p1);
     case CF_EP_TEMPERING_ITEM_IS_ENCHANTED: { /* the item on the bench: what its record says */
         const u32 b = osk_q_ref_base(qs, subj), f = b ? b : subj, t = osk_q_fdir(qs, f);
         OskRecWeap w;
@@ -1037,17 +1047,23 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case OSK_CF_GET_ARRESTING_ACTOR: RET(osk_q_live(qs, subj, OSK_QLIVE_ARRESTING) != NULL);
     case CF_IS_PATHING: { const AiActor *a = ai_of(qs, subj); RET(a && (a->moving || a->walking)); }
     case CF_IS_BEING_RIDDEN: {
-        u32 n = 0;
+        u32 n = subj && subj == qs->pmount.ref;
         for (u32 i = 0; subj && i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && qs->ai[i].mount == subj;
         RET(n != 0);
     }
+    case CF_CAN_FLY_HERE: {
+        u32 w = 0, cl = 0;
+        RET(subj && osk_q_ref_loc(qs, subj, NULL, NULL, &w, &cl) && !cl && osk_quest_can_fly_here(qs, w));
+    }
+    case CF_IS_FLYING_MOUNT_PATROL_QUEUED: case CF_IS_FLYING_MOUNT_FAST_TRAVELLING: RET(0);
     case CF_IS_ON_FLYING_MOUNT: {
+        if (subj == OSK_PLAYER_REF) RET(qs->pmount.flies);
         const AiActor *a = ai_of(qs, subj), *m = a && a->mount ? ai_of(qs, a->mount) : NULL;
         RET(m && m->fly != 0);
     }
     case OSK_CF_GET_DISEASE: {
         u32 sp = 0, n = 0;
-        for (u32 i = 0; subj && i < qs->kv_cap && !n; i++) {
+        for (u32 i = osk_q_kv_next(qs, 0, KV_SPELL); subj && i < qs->kv_cap && !n; i = osk_q_kv_next(qs, i + 1, KV_SPELL)) {
             const OskQuestSpellRow *r = qs->kv[i].kind && qs->kv[i].val && osk_q_kv_slot_ab(&qs->kv[i], KV_SPELL, subj, &sp) ? spell_info(qs, sp) : NULL;
             n = r && r->type == OSK_SPEL_DISEASE;
         }
@@ -1070,9 +1086,10 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     switch (c->func) {
     case OSK_CF_IS_LINKED_TO: {
         const OskRecRefLoc *l = osk_q_refl(qs, subj);
-        const u32 to = use_alias ? alias_of(qs, quest, p1) : (c->flags & OSK_COND_F_USE_PACKDATA) ? pkg_ref(qs, ctx ? ctx->subject : subj, p1) : p1, *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
+        const u32 to = use_alias ? alias_of(qs, quest, p1) : (c->flags & OSK_COND_F_USE_PACKDATA) ? pkg_ref(qs, ctx ? ctx->subject : subj, p1) : p1;
+        const OskLeU32 *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
         *v = 0.f;
-        for (u32 i = 0; e && to && i < l->linked.count; i++) if (e[2 * i] == p2 && e[2 * i + 1] == to) *v = 1.f;
+        for (u32 i = 0; e && to && i < l->linked.count; i++) if (e[2 * i].v == p2 && e[2 * i + 1].v == to) *v = 1.f;
         return 1;
     }
     case OSK_CF_GET_KEYWORD_DATA_FOR_CURRENT_LOCATION: {
@@ -1175,7 +1192,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_IS_PLAYERS_LAST_RIDDEN_MOUNT: *v = (f32)(subj && osk_q_x(qs, 0, OSK_QX_LAST_HORSE) == subj); return 1;
     case OSK_CF_IS_RIDING_MOUNT: {
         const AiActor *a = ai_of(qs, subj);
-        *v = (f32)(a && a->mount != 0);
+        *v = (f32)((a && a->mount != 0) || (subj == OSK_PLAYER_REF && qs->pmount.ref));
         return 1;
     }
     case OSK_CF_IS_COMMANDED_ACTOR: {
@@ -1192,10 +1209,11 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_SPELL_HAS_KEYWORD: { /* (casting source, keyword) */
-        const u32 sp = subj ? hand_spell(qs, subj, p1) : 0, *k = NULL;
+        const u32 sp = subj ? osk_q_hand_spell(qs, subj, p1) : 0;
+        const OskLeU32 *k = NULL;
         u32 n = 0;
         *v = 0.f;
-        if (sp && osk_q_form_keywords_magic(qs, sp, &k, &n)) for (u32 i = 0; i < n; i++) if (k[i] == p2) *v = 1.f;
+        if (sp && osk_q_form_keywords_magic(qs, sp, &k, &n)) for (u32 i = 0; i < n; i++) if (k[i].v == p2) *v = 1.f;
         return 1;
     }
     default: return parity_value(qs, c, subj, ctx, v);
@@ -1203,6 +1221,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
 }
 
 /* Returns 1 and sets *v when the function is known. */
+static const char *s_vm_name; /* osk_quest_cond_ctda's */
 static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskCondCtx *ctx, f32 *v) {
     u32 quest = ctx ? ctx->quest : 0;
     u32 p1 = c->param1, p2 = c->param2;
@@ -1266,7 +1285,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_DISABLED: *v = (f32)(subj && osk_quest_ref_disabled(qs, subj)); return 1;
     case OSK_CF_GET_DEAD_COUNT: { u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, p1, 0); *v = k ? (f32)*k : 0.f; return 1; }
     case OSK_CF_GET_IN_CELL: { u32 cell = 0; osk_q_ref_loc(qs, subj, NULL, NULL, NULL, &cell); *v = (f32)(cell && cell == p1); return 1; }
-    case OSK_CF_GET_IN_WORLDSPACE: { u32 w = 0; osk_q_ref_loc(qs, subj, NULL, NULL, &w, NULL); *v = (f32)(w && w == p1); return 1; }
+    case OSK_CF_GET_IN_WORLDSPACE: { u32 w = 0; osk_q_ref_loc(qs, subj, NULL, NULL, &w, NULL); *v = (f32)(w && (w == p1 || (is_flst(qs, p1) && osk_q_form_in_list(qs, p1, w)))); return 1; } /* (or a list of them) */
     case OSK_CF_IS_IN_INTERIOR: { u32 cell = 0; osk_q_ref_loc(qs, subj, NULL, NULL, NULL, &cell); *v = (f32)(cell != 0); return 1; }
     case OSK_CF_GET_IN_CURRENT_LOC: *v = (f32)loc_is_or_child(qs, ref_location(qs, subj), p1); return 1;
     case OSK_CF_GET_IN_CURRENT_LOC_ALIAS: {
@@ -1307,11 +1326,11 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_HAS_MAGIC_EFFECT: *v = (f32)(subj && osk_q_effect_on(qs, subj, p1, 0)); return 1; /* T-QUEST6 */
     case OSK_CF_HAS_MAGIC_EFFECT_KEYWORD: *v = (f32)(subj && osk_q_effect_on(qs, subj, 0, p1)); return 1;
     case OSK_CF_HAS_KEYWORD: {
-        const u32 *mk = NULL; /* T-QUEST6: run on a magic effect / spell (event data) */
+        const OskLeU32 *mk = NULL; /* T-QUEST6: run on a magic effect / spell (event data) */
         u32 mn = 0;
         if (subj && osk_q_form_keywords_magic(qs, subj, &mk, &mn)) {
             *v = 0.f;
-            for (u32 i = 0; i < mn; i++) if (mk[i] == p1) *v = 1.f;
+            for (u32 i = 0; i < mn; i++) if (mk[i].v == p1) *v = 1.f;
             return 1;
         }
         if (!subj) { *v = 0.f; return 1; }
@@ -1321,7 +1340,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_HAS_LINKED_REF: {
         const OskRecRefLoc *l = osk_q_refl(qs, subj);
         int has = 0;
-        if (l) { const u32 *e = osk_rec_list(qs->t.refl, l->linked, 2); for (u32 i = 0; i < l->linked.count; i++) has |= e[2 * i] == p1; }
+        if (l) { const OskLeU32 *e = osk_rec_list(qs->t.refl, l->linked, 2); for (u32 i = 0; i < l->linked.count; i++) has |= e[2 * i].v == p1; }
         *v = (f32)has;
         return 1;
     }
@@ -1344,16 +1363,16 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         if (qs->t.lctn && c->func == OSK_CF_LOCATION_HAS_REF_TYPE) { /* a location, or the one a reference is in */
             const u32 loc = is_lctn(qs, subj) ? subj : ref_location(qs, subj);
             const OskRecLctn *l = loc ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
-            const u32 *e = l ? osk_rec_list(qs->t.lctn, l->refs, 2) : NULL;
+            const OskLeU32 *e = l ? osk_rec_list(qs->t.lctn, l->refs, 2) : NULL;
             for (u32 k = 0; l && k < l->refs.count && !has; k++) /* (one that is there, lives and is free) */
-                has = e[2 * k] == p1 && !osk_q_reserved(qs, e[2 * k + 1]) && !osk_quest_ref_disabled(qs, e[2 * k + 1]) && !ref_dead(qs, e[2 * k + 1]);
+                has = e[2 * k].v == p1 && !osk_q_reserved(qs, e[2 * k + 1].v) && !osk_quest_ref_disabled(qs, e[2 * k + 1].v) && !ref_dead(qs, e[2 * k + 1].v);
         } else if (qs->t.lctn) {
             const OskRecTableHeader *h = hdr(qs->t.lctn);
             const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
             for (u32 i = 0; i < h->count && !has; i++) {
-                const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
+                const OskLeU32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
                 for (u32 k = 0; k < rows[i].refs.count; k++)
-                    if (e[2 * k] == p1 && e[2 * k + 1] == subj) { has = 1; break; }
+                    if (e[2 * k].v == p1 && e[2 * k + 1].v == subj) { has = 1; break; }
             }
         }
         *v = (f32)has;
@@ -1449,7 +1468,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
             if (osk_q_fdir(qs, m) == OSK_FOURCC('L', 'C', 'T', 'N')) {
                 const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, m) : NULL;
                 int has = 0;
-                if (l) { const u32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1); for (u32 i = 0; i < l->keywords.count; i++) has |= k[i] == p2; }
+                if (l) { const OskLeU32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1); for (u32 i = 0; i < l->keywords.count; i++) has |= k[i].v == p2; }
                 *v = (f32)has;
                 return 1;
             }
@@ -1462,8 +1481,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_VM_SCRIPT_VARIABLE: /* T-QUEST7: a variable of a script on reference p1 (the Blackreach lock's isOpen_var) */
     case OSK_CF_GET_VM_QUEST_VARIABLE: {
         const u32 obj = c->func == OSK_CF_GET_VM_SCRIPT_VARIABLE ? RP(p1) : p1;
-        const char *name = NULL;
-        if (c->str & OSK_AI_STR) { /* a package condition (quest_ai.osk) */
+        const char *name = s_vm_name;
+        if (name) {
+        } else if (c->str & OSK_AI_STR) { /* a package condition (quest_ai.osk) */
             const u32 o = c->str & ~OSK_AI_STR;
             if (qs->t.aist && o < hdr(qs->t.aist)->count) name = (const char *)qs->t.aist + hdr(qs->t.aist)->rows_offset + o;
         } else if (c->str && qs->t.strd) name = (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str;
@@ -1474,7 +1494,10 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         const void *tab = (c->str & OSK_AI_STR) ? qs->t.aist : qs->t.strd;
         const u32 slot = (c->str * 2654435761u) >> 26;
         u32 id1, id2;
-        if (s_vmvar[slot].vm == qs->vm && s_vmvar[slot].tab == tab && s_vmvar[slot].str == c->str) {
+        if (s_vm_name) {
+            id1 = osk_script_name(qs->vm, name);
+            id2 = name[0] == ':' && name[1] == ':' ? osk_script_name(qs->vm, name + 2) : OSK_SCR_NONE;
+        } else if (s_vmvar[slot].vm == qs->vm && s_vmvar[slot].tab == tab && s_vmvar[slot].str == c->str) {
             id1 = s_vmvar[slot].id1;
             id2 = s_vmvar[slot].id2;
         } else {
@@ -1504,7 +1527,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_IS_IN_COMBAT: *v = (f32)(fights(qs, subj) != 0); return 1; /* T-QUEST8 */
     case OSK_CF_GET_LOCKED: *v = (f32)(subj && osk_q_ref_is_locked(qs, subj)); return 1; /* T-QUEST8 */
-    case OSK_CF_IS_CHILD: *v = (f32)(subj && is_child(qs, subj)); return 1;
+    case OSK_CF_IS_CHILD: *v = (f32)(subj && osk_q_is_child(qs, subj)); return 1;
     default: return more_value(qs, c, subj, ctx, v);
     }
 #undef RP
@@ -1531,7 +1554,7 @@ static int eval_one(OskQuestSys *qs, const OskRecCond *c, const OskCondCtx *ctx)
     case OSK_COND_RUN_ALIAS: subj = c->param3 >= 0 ? osk_quest_alias_ref(qs, quest, (u32)c->param3) : 0; break;
     case OSK_COND_RUN_LINKED_REF: {
         const OskRecRefLoc *l = ctx ? osk_q_refl(qs, ctx->subject) : NULL;
-        if (l && l->linked.count) subj = osk_rec_list(qs->t.refl, l->linked, 2)[1];
+        if (l && l->linked.count) subj = osk_rec_list(qs->t.refl, l->linked, 2)[1].v;
         break;
     }
     case OSK_COND_RUN_EVENT_DATA: subj = ctx && ctx->event ? event_member(ctx->event, (u32)c->param3) : 0; break;
@@ -1565,6 +1588,29 @@ static int eval_one(OskQuestSys *qs, const OskRecCond *c, const OskCondCtx *ctx)
     }
 }
 
+#ifndef __vita__
+/* OSK_COND_TRACE=3000c36: the first condition that fails, for everything asked on behalf of this quest, or about this person */
+static void cond_trace(OskQuestSys *qs, const OskRecCond *c, u32 at, const OskCondCtx *ctx) {
+    static u32 q = 1;
+    if (q == 1) { const char *e = getenv("OSK_COND_TRACE"); q = e ? (u32)strtoul(e, NULL, 16) : 0; }
+    if (!q || !ctx || (ctx->quest != q && ctx->subject != q)) return;
+    f32 v = 0.f;
+    const int known = func_value(qs, c, ctx->subject, ctx, &v);
+    OSK_LOGI("COND %08x subject %08x: condition %u fails: function %u (%08x %08x) run on %u/%d gives %g for the subject%s, wanted %u %g", (unsigned)q, (unsigned)ctx->subject, (unsigned)at,
+             (unsigned)c->func, (unsigned)c->param1, (unsigned)c->param2, (unsigned)c->run_on, (int)c->param3, (double)v, known ? "" : " (unknown)", (unsigned)c->op, (double)c->value.f);
+}
+#endif
+int osk_quest_cond_ctda(OskQuestSys *qs, const u32 c[8], const char *name) {
+    const OskCondCtx ctx = {.subject = OSK_PLAYER_REF, .strict = 1};
+    OskRecCond r;
+    memset(&r, 0, sizeof r);
+    r.op = (u8)(c[0] >> 5 & 7u), r.flags = (u8)(c[0] & 0x1Fu), r.func = (u16)c[2];
+    r.value.glob = c[1], r.param1 = c[3], r.param2 = c[4], r.run_on = (u8)c[5], r.reference = c[6], r.param3 = (s32)c[7];
+    s_vm_name = name;
+    const int ok = eval_one(qs, &r, &ctx);
+    s_vm_name = NULL;
+    return ok;
+}
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx) {
     if (!ref.count || !qs->conds) return 1;
     if (ref.first + ref.count > qs->ncond) return 1;
@@ -1581,7 +1627,13 @@ int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const 
         group = in_group ? (group || r) : r;
         in_group = 1;
         if (!(c[i].flags & OSK_COND_F_OR)) {  /* closes the group */
-            if (!group) { all = 0; break; }
+            if (!group) {
+                all = 0;
+#ifndef __vita__
+                cond_trace(qs, &c[i], i, ctx);
+#endif
+                break;
+            }
             in_group = 0;
         }
     }
@@ -1801,13 +1853,12 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         for (u32 i = 0; i < qc->aliases.count; i++) if (ac[i].alias_id == a->id && ac[i].kind == a->kind) { mine = &ac[i]; break; }
         if (!mine) return 1;
         sc->mine = mine;
-        /* fill from the story event that started the quest */
+        /* from the story event that started the quest: what the event names or nobody (TESV.exe 0x570df0, 0x574020, case 3). It was
+         * looked for in the whole game when the event named nobody: a thing taken that is no person's sent the hired thugs of anyone */
         if (mine->event_data && qs->cur_event) {
-            u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
-            if (f) {
-                if (osk_q2_alias_free(qs, a, f, 0) && osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
-                return 1;
-            }
+            const u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
+            if (f && osk_q2_alias_free(qs, a, f, 0) && osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
+            return 1;
         }
         if (!mine->cond.count) return 1;
         if (mine->cond.first + mine->cond.count <= qs->ncond) { /* an AND-level condition that ignores the subject and
@@ -1839,7 +1890,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
                 if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == sc->key) fc = &qs->fill_cache[k];
             if (fc) { /* same search earlier in this start: first candidate no alias took yet */
                 u32 found = 0;
-                for (u32 k = 0; k < fc->n && !found; k++) if (!alias_already_used(qs, qi, fc->cand[k])) found = fc->cand[k];
+                for (u32 k = 0; k < fc->n && !found; k++) if ((a->flags & OSK_QALIAS_F_ALLOW_REUSE) || !alias_already_used(qs, qi, fc->cand[k])) found = fc->cand[k];
                 if (found || fc->full) return fill_end(qs, quest, a, sc, t0, found, out);
                 /* every cached candidate used and the list was capped: full scan, no new cache entry */
             }
@@ -1881,6 +1932,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     const int allow_dead = (mine->flags & 0x10) != 0, allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
+    const int reuse = (a->flags & OSK_QALIAS_F_ALLOW_REUSE) != 0;
     const int in_loaded = (mine->flags & 0x20u) != 0; /* "In Loaded Area" */
     u32 rt_first = 0, rt_n = 0; /* reftype: index range of the type (static data: a suspended scan keeps only cursor) */
     if (sc->reftype) {
@@ -1922,7 +1974,8 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         if (!allow_dead && (r->flags & OSK_REFL_ACTOR) && ref_dead(qs, f)) continue;
         if (!osk_q2_alias_free(qs, a, f, 0)) continue;
         if (in_loaded && !osk_q_ref_loaded(qs, f)) continue; /* (people about him, not a child of another town) */
-        if (used_all) {
+        if (reuse) { /* (the Pale's steward is its Jarl: BYOHHousePale) */
+        } else if (used_all) {
             u32 k = 0;
             while (k < nused && used[k] != f) k++;
             if (k < nused) continue;
@@ -1941,7 +1994,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         if (sc->closest) { /* (where they are now, not where they were placed) */
             f32 p[3];
             u32 w = 0, c = 0;
-            if (!osk_q_ref_loc(qs, f, p, NULL, &w, &c)) memcpy(p, r->pos, 12), w = r->world, c = r->cell;
+            if (!osk_q_ref_loc(qs, f, p, NULL, &w, &c)) osk_le32_copy(p, r->pos, 12), w = r->world, c = r->cell;
             d = dist3(p, qs->player_pos) + (c != qs->player_cell || (!c && w != qs->player_world) ? 1e9f : 0.f);
         }
         if (sc->write_cache) { /* keep the 32 first matches for the next identical alias of this start */
@@ -1990,8 +2043,8 @@ int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell) {
     const OskRecNpc *n = qs && ref && ref != OSK_PLAYER_REF ? osk_q_actor_npc_part(qs, ref, OSK_TPL_SPELL_LIST) : NULL;
     if (!n && qs && ref && ref != OSK_PLAYER_REF) n = npc_of(qs, ref);
     if (!n) return 0;
-    const u32 *sp = osk_rec_list(qs->t.npc, n->spells, 1);
+    const OskLeU32 *sp = osk_rec_list(qs->t.npc, n->spells, 1);
     for (u32 i = 0; i < n->spells.count; i++)
-        if (sp[i] == spell) return 1;
+        if (sp[i].v == spell) return 1;
     return 0;
 }

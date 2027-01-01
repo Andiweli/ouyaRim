@@ -70,9 +70,9 @@
 #define SHO_HOWL_SCENT 0x000CE218u
 static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES, SHO_FIRE_BREATH, SHO_CALL_DRAGON,
                               SHO_HOWL_FEAR, SHO_HOWL_WOLVES, SHO_HOWL_SCENT};
-#define MAX_SHOUTS 35
+#define MAX_SHOUTS 64 /* (the game and its DLCs have 50 with words and a name that are not the dragons') */
 static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
-#define MAX_SPELLS 128
+#define MAX_SPELLS 192
 #define MAX_POWERS 16
 #define MAX_ABILITIES 32
 #define ABILITY_AV_MAX OSK_AV_NAMED_COUNT
@@ -168,6 +168,7 @@ static struct {
     const OskCollisionWorld *col;
     /* input */
     u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
+    u32 lent[2]; /* a spell a script put in that hand without his knowing it */
     u8 howls, howl_held, howl_asked, howl_go; /* app_magic_howls */
     u8 shout_long_said;      /* issue #4: the held shout's "Fus..." was said */
     f32 sq_t;
@@ -216,6 +217,9 @@ static struct {
     struct { u32 spell, mgef; f32 mag; } ab_fx[64];
     u32 ab_fx_n, ab_kw[64], ab_kw_n;
     int ab_gated;           /* an ability goes by what is worn or had (app_magic_abilities_refresh) */
+    struct { u32 spell, mgef; u8 effect, on; } ab_asked[24]; /* effects of abilities whose conditions the data has: asked every second (app_magic_abilities_tick) */
+    u32 ab_asked_n;
+    f32 ab_hurts[3];        /* health, magicka, stamina an ability eats a second (Apocrypha's water) */
     int (*cond_fn)(const OskRecCond *c, u32 n, u32 subject, u32 target);
     u32 affliction[5];       /* powers granted by the vampire stage: sight, servant, seduction, embrace, drain */
     u8 vampire;              /* undead for Necromage */
@@ -249,7 +253,7 @@ static void regen_from_spells(const u32 *forms, u32 k, f32 out[APP_MAGIC_REGEN_A
             for (int a = 0; a < APP_MAGIC_REGEN_AVS; a++)
                 if (m.actor_value == kRegenAv[a]) {
                     f32 mag = 0.f;
-                    memcpy(&mag, &e[j * 4 + 1], 4);
+                    memcpy(&mag, &e[j * 4 + 1], 4), mag = osk_mgef_worth(m.flags, m.archetype, mag);
                     out[a] += (m.flags & OSK_MGEF_F_DETRIMENTAL) ? -mag : mag;
                 }
         }
@@ -902,12 +906,20 @@ static void power_equip(u32 form) {
     osk_magic_set_shout(&M.m, &M.power, 1);
 }
 static void shout_equip(int event) { shout_equip_i(M.cur_shout >= 0 ? M.cur_shout : 0, event); }
+/* A dragon soul for the next word of it, as the menu's button does (the test player). */
+int app_magic_unlock_shout(u32 form) {
+    for (int i = 0; i < MAX_SHOUTS; i++)
+        if (M.shout_ok[i] && M.shouts[i].form_id == form) return M.unlock_shout ? M.unlock_shout(form, M.shout_woops[i]) : 0;
+    return 0;
+}
 int app_magic_equip_shout(u32 form) {
     for (int i = 0; i < MAX_SHOUTS; i++)
         if (M.shout_ok[i] && M.shouts[i].form_id == form) {
             if (M.cur_shout != i) shout_equip_i(i, 1);
             return M.cur_shout == i;
         }
+    for (u32 i = 0; i < M.power_n; i++)
+        if (M.powers[i] == form) return (power_equip(form), power_on()); /* (a power does as well) */
     return 0;
 }
 static void h_skill(void *user, s16 skill_av, f32 base_xp) {
@@ -961,6 +973,22 @@ static int ability_holds(u32 spell, u32 effect) {
     }
     return known;
 }
+/* Abilities other code of ours has: the vampires in the sun (app_vampire), what goes by chance or by a blow, the beasts' own. */
+static const u32 kAbilityElsewhere[] = {
+    0x0C1E8Bu, 0x0ED09Au, 0x0ED09Bu, 0x0ED09Cu, 0x02012D15u, 0x06C0F4u, 0x108A3Fu, 0x108A40u, 0x108A42u, 0x10CAAFu, 0x02011BB0u, 0x02012CCCu, 0x0A1A3Eu, 0x020071E2u, 0x0201462Au,
+};
+/* What the data itself asks of an effect of an ability: 1 it holds, 0 it does not, -1 nothing is known of it. */
+static int ability_asks(u32 spell, u32 effect) {
+    OskRecCond c[48];
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kAbilityCond); i++) if (kAbilityCond[i].spell == spell && kAbilityCond[i].effect == effect) return -1;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kAbilityElsewhere); i++) if (kAbilityElsewhere[i] == spell) return -1;
+    const u32 n = M.cond_fn ? osk_magic_conditions(&M.data, spell, effect, c, OSK_ARRAY_COUNT(c)) : 0u;
+    return n ? M.cond_fn(c, n, 0x14u, 0x14u) != 0 : -1;
+}
+static int ability_effect_holds(u32 spell, u32 effect) {
+    const int asks = ability_asks(spell, effect);
+    return asks >= 0 ? asks : ability_holds(spell, effect);
+}
 static void recompute_player_abilities(void) {
     memset(M.player_res, 0, sizeof M.player_res);
     memset(M.ability_av, 0, sizeof M.ability_av);
@@ -968,6 +996,8 @@ static void recompute_player_abilities(void) {
     memset(M.shared_res, 0, sizeof M.shared_res);
     M.ab_fx_n = M.ab_kw_n = 0;
     M.ab_gated = 0;
+    M.ab_asked_n = 0;
+    memset(M.ab_hurts, 0, sizeof M.ab_hurts);
     if (M.data.ok && M.ability_n) {
         /* stones, shrines, the base diseases and the vampire / werewolf abilities act through OskBlessings too: their share
          * is kept apart (app_magic_av_bonus_own) */
@@ -992,17 +1022,26 @@ static void recompute_player_abilities(void) {
                 }
                 if (M.ab_kw_n < OSK_ARRAY_COUNT(M.ab_kw))
                     M.ab_kw_n += osk_rec_lookup_list(&M.data.mgef, m.keywords, 1, M.ab_kw + M.ab_kw_n, OSK_ARRAY_COUNT(M.ab_kw) - M.ab_kw_n);
+                int asks = -1;
+                if (s.cond_mask >> j & 1u && (asks = ability_asks(M.abilities[i], j)) >= 0 && M.ab_asked_n < OSK_ARRAY_COUNT(M.ab_asked)) {
+                    M.ab_asked[M.ab_asked_n].spell = M.abilities[i], M.ab_asked[M.ab_asked_n].mgef = e[j * 4];
+                    M.ab_asked[M.ab_asked_n].effect = (u8)j, M.ab_asked[M.ab_asked_n++].on = (u8)asks;
+                }
                 if (m.conditions) continue;
                 if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
                 if (m.actor_value < 0 || m.actor_value >= ABILITY_AV_MAX) continue;
                 f32 mag = 0.f;
-                memcpy(&mag, &e[j * 4 + 1], 4);
+                memcpy(&mag, &e[j * 4 + 1], 4), mag = osk_mgef_worth(m.flags, m.archetype, mag);
                 if (m.flags & OSK_MGEF_F_DETRIMENTAL) mag = -mag;
                 if (s.cond_mask >> j & 1u) {
                     M.ab_gated = 1;
-                    if (!ability_holds(M.abilities[i], j)) continue;
+                    if (asks >= 0 ? !asks : !ability_holds(M.abilities[i], j)) continue;
                     const int r = osk_magic_resist_index(m.actor_value);
                     if (r >= 0 && mag > 0.f) M.player_res[r] += mag;
+                }
+                if (asks > 0 && mag < 0.f && m.archetype == OSK_MGEF_ARCH_VALUE_MOD && !(m.flags & OSK_MGEF_F_RECOVER) && m.actor_value >= 24 && m.actor_value <= 26) {
+                    M.ab_hurts[m.actor_value - 24] -= mag; /* (it does not come back: so much a second) */
+                    continue;
                 }
                 M.ability_av[m.actor_value] += mag;
                 if (shared) M.shared_av[m.actor_value] += mag;
@@ -1490,7 +1529,9 @@ void app_magic_init(const AppMagicInit *in) {
         for (u32 j = 0; j < M.shout_n; j++) if (M.shouts[j].form_id == fid) { dup = 1; break; }
         if (dup) continue;
         OskRecShou sr;
-        if (osk_magic_load_shout(&M.data, fid, &M.shouts[M.shout_n]) && M.shouts[M.shout_n].word_count > 0 && M.shouts[M.shout_n].name[0]) {
+        if (osk_magic_load_shout(&M.data, fid, &M.shouts[M.shout_n]) && M.shouts[M.shout_n].word_count > 0 && M.shouts[M.shout_n].name[0] &&
+            strncmp(M.shouts[M.shout_n].words[0], "DragonFire", 10)) { /* (those are the dragons' own words, of no wall: with the DLCs over fifty shouts) */
+            if (M.shout_n + 1u == MAX_SHOUTS) OSK_LOGW("magic: %d shouts, the rest is left out", MAX_SHOUTS);
             M.shout_ok[M.shout_n] = 1;
             if (osk_rec_lookup_row(&M.data.shou, fid, &sr, sizeof sr))
                 memcpy(M.shout_woops[M.shout_n], sr.words, sizeof M.shout_woops[M.shout_n]);
@@ -1551,6 +1592,23 @@ void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*co
     M.cond_fn = cond;
 }
 void app_magic_abilities_refresh(void) { if (M.ok && M.ab_gated) recompute_player_abilities(); }
+/* Now and then: whether what the effects of his abilities ask still holds. 1 = one began or ended; told: (MGEF, on) of each. */
+int app_magic_abilities_tick(void (*told)(u32 mgef, int on)) {
+    int changed = 0;
+    for (u32 i = 0; M.ok && i < M.ab_asked_n; i++) {
+        const int on = ability_asks(M.ab_asked[i].spell, M.ab_asked[i].effect) > 0;
+        changed |= on != M.ab_asked[i].on;
+        M.ab_asked[i].on = (u8)on;
+    }
+    for (u32 i = 0; M.ok && i < M.ab_asked_n; i++) { /* (two effects may be one kind) */
+        int any = 0, first = 1;
+        for (u32 k = 0; k < M.ab_asked_n; k++) if (M.ab_asked[k].mgef == M.ab_asked[i].mgef) any |= M.ab_asked[k].on, first &= k >= i;
+        if (first) told(M.ab_asked[i].mgef, any);
+    }
+    if (changed) recompute_player_abilities();
+    return changed;
+}
+const f32 *app_magic_abilities_hurt(void) { return M.ab_hurts[0] + M.ab_hurts[1] + M.ab_hurts[2] > 0.f ? M.ab_hurts : NULL; }
 static u32 effect_perk(u32 mgef) { /* MGEF DATA perk */
     static struct { u32 mgef, perk; } c[64];
     const u32 k = (mgef ^ mgef >> 7) & 63u;
@@ -1674,7 +1732,7 @@ void app_magic_sync_afflictions(const OskBlessings *b) {
     M.bless_res[OSK_MAGIC_RES_FIRE] = bo.fire_resist_pct, M.bless_res[OSK_MAGIC_RES_SHOCK] = bo.shock_resist_pct;
     M.bless_res[OSK_MAGIC_RES_FROST] = bo.frost_resist_pct, M.bless_res[OSK_MAGIC_RES_MAGIC] = bo.magic_resist_pct;
     M.bless_known = 1;
-    if ((b->vampire_stage && !b->scripted) || b->lord_active) { /* (else the scripts give and take the powers) */
+    if ((b->vampire_stage || b->lord_active) && !b->scripted) { /* (else the scripts give and take the powers) */
         want[0] = bo.vampire_sight_form, want[1] = bo.vampire_servant_form, want[2] = bo.vampire_seduction_form;
         want[3] = bo.vampire_embrace_form, want[4] = bo.vampire_drain_form;
     }
@@ -1723,7 +1781,7 @@ static int effect_listed(u32 mgef) {
 static int ability_effect_on(u32 spell, const OskRecSpel *s, u32 effect, u32 mgef) {
     OskRecCond c[48];
     OskRecMgef m;
-    if (s->cond_mask >> effect & 1u && !ability_holds(spell, effect)) return 0;
+    if (s->cond_mask >> effect & 1u && !ability_effect_holds(spell, effect)) return 0;
     if (!osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m) || !m.conditions || !M.cond_fn) return 1;
     const u32 n = osk_magic_conditions(&M.data, mgef, 0u, c, OSK_ARRAY_COUNT(c));
     return !n || M.cond_fn(c, n, 0x14u, 0x14u);
@@ -1792,7 +1850,8 @@ static void spell_select(u32 form, int left) {
             }
             return;
         }
-    const int i = spell_index(form), hand = left ? 0 : 1;
+    const int i = spell_index(form), e = i >= 0 ? (int)M.spells[i].equip : 0;
+    const int hand = e == OSK_EQUP_LEFT_HAND ? 0 : e == OSK_EQUP_RIGHT_HAND ? 1 : left ? 0 : 1; /* (a vampire lord's go into one hand only) */
     if (i >= 0) equip(hand, M.equipped[hand] == i ? -1 : i);
 }
 
@@ -1838,11 +1897,16 @@ int app_magic_hold(u32 form, int slot, int on) {
     }
     if (!on) {
         const int i = M.equipped[slot];
+        const u32 lent = M.lent[slot];
         if (i >= 0 && (!form || M.spells[i].form_id == form)) equip(slot, -1);
+        if (lent && (!form || form == lent)) M.lent[slot] = 0, app_magic_unlearn(lent);
         return 1;
     }
+    int known = 0;
+    for (u32 k = 0; k < M.spell_n && !known; k++) known = M.spells[k].form_id == form;
     const int i = spell_index(form);
     if (i < 0) return 0;
+    if (!known) M.lent[slot] = form; /* (EquipSpell gives him what he never learnt for as long as he holds it) */
     if (M.equipped[slot] != i) equip(slot, i);
     return M.equipped[slot] == i;
 }
@@ -1889,7 +1953,7 @@ static u32 spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit, i
     static OskMagicSpell s; /* (big; the effects it leaves keep no pointer to it) */
     if (!M.ok || !spell || !osk_magic_load_spell(&M.data, spell, &s)) return 0;
     for (u32 i = 0; i < s.effect_count; i++)
-        if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE) return 0;
+        if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || (s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE && !osk_actors_is_dead(target))) return 0; /* (Soul Tear's script raises whom it killed) */
     return script_apply(caster, &s, target, hit, silent);
 }
 u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 0); }
@@ -1906,7 +1970,7 @@ static void item_spell(OskMagicSpell *s, u32 item, const u32 *e, u32 n, u32 cond
         if (!osk_rec_lookup_row(&M.data.mgef, e[i * 4], &m, sizeof m)) continue;
         fx->mgef = e[i * 4], fx->flags = m.flags, fx->area = e[i * 4 + 2], fx->duration = (f32)e[i * 4 + 3];
         memcpy(&fx->magnitude, &e[i * 4 + 1], 4);
-        fx->archetype = osk_magic_archetype(fx->mgef, m.archetype), fx->cast_type = m.cast_type, fx->delivery = m.delivery, fx->from_record = 1;
+        fx->archetype = osk_magic_archetype(fx->mgef, m.archetype), fx->magnitude = osk_mgef_worth(m.flags, fx->archetype, fx->magnitude), fx->cast_type = m.cast_type, fx->delivery = m.delivery, fx->from_record = 1;
         fx->av = (s16)m.actor_value, fx->second_av = (s16)m.second_av, fx->resist_av = (s16)m.resist_av, fx->skill = -1;
         fx->second_av_weight = m.second_av_weight, fx->taper_weight = m.taper_weight, fx->taper_curve = fmaxf(0.f, m.taper_curve), fx->taper_duration = m.taper_duration;
         fx->assoc = m.assoc_item, fx->hit_shader = m.hit_shader, fx->base_cost = m.base_cost;
@@ -2033,7 +2097,7 @@ void app_magic_hand_taken(int hand) {
     if (held >= 0) equip(hand, -1), M.taken[hand] = M.spells[held].form_id;
     else if (!M.item[hand] || M.item_ench[hand]) M.taken[hand] = 0; /* (another scroll: the spell from before stays) */
 }
-u32 app_magic_held(int hand) { return M.ok && hand >= 0 && hand < OSK_MAGIC_HANDS && M.equipped[hand] >= 0 ? M.spells[M.equipped[hand]].form_id : 0u; }
+u32 app_magic_held(int hand) { return hand == OSK_APP_HAND_VOICE ? (M.ok ? voice_form() : 0u) : M.ok && hand >= 0 && hand < OSK_MAGIC_HANDS && M.equipped[hand] >= 0 ? M.spells[M.equipped[hand]].form_id : 0u; }
 void app_magic_weapon_taken(void) { app_magic_hand_taken(1); }
 u32 app_magic_bound(u32 *spell, u32 *hands) {
     const OskMagicActive *best = NULL;
@@ -2871,6 +2935,7 @@ f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, OskCombatSt
         const f32 hb = av->base[OSK_AV_HEALTH] > 0.f ? av->base[OSK_AV_HEALTH] : 1.f;
         osk_actors_set_combat_vitals(ref, av->cur[OSK_AV_HEALTH] / hb, av->cur[OSK_AV_MAGICKA], av->base[OSK_AV_MAGICKA], 0u);
     }
+    for (u32 i = 0; i < b->n; i++) stand->spell_best = fmaxf(stand->spell_best, b->sp[i].score);
     u32 kinds = 0;
     for (u32 i = 0; i < s_npc_active_n; i++)
         if (s_npc_active[i].ref == ref) kinds = s_npc_active[i].kinds;
@@ -2994,12 +3059,22 @@ int app_magic_breath(u32 ref, u32 shout, u32 target, f32 dt, const f32 at[3], co
     const OskMagicSpell *s = sh ? npc_spell(sh->spells[0].form_id, 0) : NULL;
     return s && osk_magic_apply_spell_from(&M.m, s, ref, target, dt, at, dir, first) > 0;
 }
+const u32 *app_magic_shout_sounds(u32 shout) {
+    const OskMagicShout *sh = npc_shout(shout);
+    return sh ? sh->spells[0].sounds : NULL;
+}
 int app_magic_npc_shout(u32 ref, u32 shout, const f32 from[3], const f32 dir[3]) {
     const OskMagicShout *sh = npc_shout(shout);
     const OskMagicSpell *s = sh ? npc_spell(sh->spells[0].form_id, 0) : NULL; /* (kept while it flies) */
     if (!s) return 0;
     if (cast_trace()) OSK_LOGI("magic: %08x shouts %08x \"%s\"", (unsigned)ref, (unsigned)shout, s->name);
     return osk_magic_npc_cast(&M.m, s, ref, OSK_MAGIC_HAND_LEFT, 15.f, from, dir, 0.f);
+}
+void app_magic_count_use(u32 spell) {
+    static OskMagicSpell s;
+    if (!M.ok || !spell || (s.form_id != spell && !osk_magic_load_spell(&M.data, spell, &s)) || s.type == OSK_SPEL_VOICE) return;
+    osk_stat_used(OSK_STAT_FAV_SPELL, spell);
+    if (s.skill > 0) osk_stat_used(OSK_STAT_FAV_SCHOOL, (u32)s.skill);
 }
 f32 app_magic_spell_damage(u32 spell) {
     static OskMagicSpell s;
@@ -3010,6 +3085,16 @@ f32 app_magic_spell_damage(u32 spell) {
         if (!e->skipped && (e->flags & OSK_MGEF_F_HOSTILE) && (e->flags & OSK_MGEF_F_DETRIMENTAL) && e->av == 24) most = fmaxf(most, e->magnitude);
     }
     return most;
+}
+f32 app_magic_summon_time(u32 form) {
+    const OskMagicSpell *s = M.ok && form ? npc_spell(form, 0) : NULL;
+    if (!s) {
+        const OskMagicShout *sh = npc_shout(form);
+        s = sh ? npc_spell(sh->spells[0].form_id, 0) : NULL;
+    }
+    for (u32 k = 0; s && k < s->effect_count; k++)
+        if (s->effects[k].archetype == OSK_MGEF_ARCH_SUMMON) return s->effects[k].duration;
+    return 0.f;
 }
 /* What an NPC casts, seen: the casting art in its hand (at a staff's tip) from the first of the clip to the end, a held
  * stream's model along it, a ward or a heal round the body, the impact where the stream lands. As the player's, art_frame. */
@@ -3356,7 +3441,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     if (osk_quest_app_sys()) /* a spell on its way through a volume that shots set off (TG07's ramp) */
         for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
             const OskMagicProjectile *p = &M.m.proj[i];
-            if (flew[i] || p->live) osk_quest_shot_passes(osk_quest_app_sys(), flew[i] ? was[i] : p->origin, p->pos);
+            if (flew[i] || p->live) osk_quest_shot_passes(osk_quest_app_sys(), flew[i] ? was[i] : p->origin, p->pos, p->spell ? p->spell->form_id : 0u);
         }
     cloaks_frame(in.dt);
     item_charge_frame(1, in.dt);

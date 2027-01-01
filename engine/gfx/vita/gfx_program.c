@@ -1006,6 +1006,8 @@ int gfx_program_plv(int idx) {
         const char *v2 = strstr(p->vname, "_pl2_v"), *f2 = strstr(p->fname, "_pl2_f");
         int t = -1;
         if (!p->abi) {
+        } else if (!strcmp(p->vname, "litnm_skin_eye_v")) { /* eyes have no per-pixel lit program: always this one */
+            t = twin_get("litnm_skin_eye_plv_v", p->fname, p->layout, p->blend);
         } else if (v2 && !strcmp(p->fname, "litnm_pl2_fast_nosh_f")) {
             snprintf(vs, sizeof vs, "%.*s_plv_v", (int)(v2 - p->vname), p->vname);
             t = twin_get(vs, "litnm_fast_nosh_f", p->layout, p->blend);
@@ -1351,9 +1353,11 @@ int gfx_program_water(int idx, int mode) {
     s16 *tab = s_water[mode];
     if (!tab[idx]) {
         int t = -1;
-        if (p->abi && !strcmp(p->vname, "water_v") && !strcmp(p->fname, "water_f")) {
-            if (mode == 0) t = twin_get("water_v", "water_noglint_f", p->layout, p->blend);
-            else if (mode == 1) t = twin_get("water_far_v", "water_far_f", p->layout, GFX_BLEND_NONE);
+        const int flow = p->abi && !strcmp(p->vname, "water_flow_v");
+        if (p->abi && (flow || !strcmp(p->vname, "water_v")) && !strcmp(p->fname, "water_f")) {
+            if (mode == 0) t = twin_get(p->vname, "water_noglint_f", p->layout, p->blend);
+            else if (mode == 1) t = flow ? -1 : /* 8200 units away a stream keeps its program */
+                                               twin_get("water_far_v", "water_far_f", p->layout, GFX_BLEND_NONE);
             else t = twin_get("water_far_noglint_v", "water_far_noglint_f", p->layout, GFX_BLEND_NONE);
         }
         tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
@@ -1436,7 +1440,7 @@ int gfx_program_snow(int idx) {
             {"lit_v", "lit_snow_v"}, {"lit_pl1_v", "lit_snow_pl1_v"}, {"lit_pl4_v", "lit_snow_pl4_v"},
             {"litnm_v", "litnm_snow_v"}, {"litnm_spec_v", "litnm_snow_v"}, {"litnm_pl1_v", "litnm_snow_pl1_v"},
             {"litnm_pl2_v", "litnm_snow_pl2_v"}, {"litnm_plv_v", "litnm_snow_plv_v"},
-            {"litnm_spec_pl2_v", "litnm_snow_pl2_v"}, {"litnm_spec_plv_v", "litnm_snow_plv_v"},
+            {"litnm_spec_pl1_v", "litnm_snow_pl1_v"}, {"litnm_spec_pl2_v", "litnm_snow_pl2_v"}, {"litnm_spec_plv_v", "litnm_snow_plv_v"},
         };
         static const char *const kf[][2] = {
             {"lit_f", "lit_snow_f"}, {"lit_at_f", "lit_snow_at_f"},
@@ -1444,8 +1448,9 @@ int gfx_program_snow(int idx) {
             {"litnm_spec_f", "litnm_snow_f"}, {"litnm_spec_fast_f", "litnm_snow_fast_f"},
             {"litnm_pl1_f", "litnm_snow_pl1_f"}, {"litnm_pl1_fast_f", "litnm_snow_pl1_fast_f"},
             {"litnm_pl2_f", "litnm_snow_pl2_f"}, {"litnm_pl2_fast_f", "litnm_snow_pl2_fast_f"},
+            {"litnm_spec_pl1_f", "litnm_snow_pl1_f"}, {"litnm_spec_pl1_fast_f", "litnm_snow_pl1_fast_f"},
             {"litnm_spec_pl2_f", "litnm_snow_pl2_f"}, {"litnm_spec_pl2_fast_f", "litnm_snow_pl2_fast_f"},
-        };
+        }; /* (tests/check_snow_twins.py: every program the switches above can choose is in here) */
         const char *vs = NULL, *fs = NULL;
         if (p->abi && p->blend == GFX_BLEND_NONE) {
             for (unsigned i = 0; i < OSK_ARRAY_COUNT(kv); i++)
@@ -1680,6 +1685,8 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"treelod_v", "lit_nosh_f", 1, 0},
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
+    {"water_flow_v", "water_f", 1, 1},
+    {"water_flow_v", "water_f", 2, 1},
     {"precip_v", "precip_f", 1, 3}, /* gfx_weather.c, same: not on the first rain */
 };
 
@@ -1738,7 +1745,7 @@ static void programs_prewarm(void) {
         if (pi >= 0) made++;
         if (pi >= 0 && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
         if (pi >= 0 && (!strcmp(k_prewarm[i].vs, "lodmsn_v") || !strcmp(k_prewarm[i].vs, "treelod_v"))) gfx_program_nosm(pi);
-        if (pi >= 0 && !strcmp(k_prewarm[i].vs, "water_v")) {
+        if (pi >= 0 && !strncmp(k_prewarm[i].vs, "water", 5)) {
             for (int wm = 0; wm < 3; wm++) if (gfx_program_water(pi, wm) >= 0) made++;
         }
         if (pi >= 0) { /* T-ALPHA: depth / colour twins of alpha-tested programs, lit twins of normal-mapped ones */

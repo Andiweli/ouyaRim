@@ -142,6 +142,11 @@ static void slot_bind(Slot *s) {
         s->state = SLOT_FAILED;
         return;
     }
+#if OSK_BIG_ENDIAN /* once: a slot is bound once after its read */
+    osk_le32_copy(s->data + h->verts_offset, s->data + h->verts_offset, h->vert_count * 12u);
+    osk_le32_copy(s->data + h->grid_tris_offset, s->data + h->grid_tris_offset, h->grid_tri_count * 4u);
+    if (h->grid_w) osk_le32_copy(s->data + h->grid_offset, s->data + h->grid_offset, ((u32)h->grid_w * h->grid_h + 1u) * 4u);
+#endif
     {
         const OskNavTri *t = (const OskNavTri *)(s->data + h->tris_offset);
         for (u32 i = 0; i < h->tri_count; i++)
@@ -887,6 +892,11 @@ void osk_nav_default_config(OskNavConfig *c) {
     c->max_cells = 32;
     c->ext_radius = 2;
     c->expansions_per_frame = 1024;
+#if defined(__vita__)
+    c->us_per_frame = 2000; /* (1024 places looked at with doors shut and tables in the way: 20 ms) */
+#elif defined(OSK_DEVICE)
+    c->us_per_frame = 4000; /* (half as many frames a second) */
+#endif
     c->max_expansions = 4000;
     c->agent_radius = 24.f;
     c->loads_per_update = 2;
@@ -988,9 +998,9 @@ u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
     u32 goal = 0, start[3], starts = 0, hn = 0;
     f32 gd = 1e30f, sd[3];
     for (u32 i = 0; i < n; i++) {
-        const f32 d = route_dist(nd[i].pos, to);
+        const f32 d = route_dist(OSK_F3(nd[i].pos), to);
         if (d < gd) gd = d, goal = i;
-        const f32 s = route_dist(nd[i].pos, from);
+        const f32 s = route_dist(OSK_F3(nd[i].pos), from);
         u32 k = starts < 3 ? starts++ : 3;
         for (; k && sd[k - 1] > s; k--)
             if (k < 3) sd[k] = sd[k - 1], start[k] = start[k - 1];
@@ -1006,20 +1016,20 @@ u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
         for (u32 k = 0; k < starts; k++) { /* it may have to go round to the nearest one */
             g[start[k]] = 1.5f * sd[k];
             prev[start[k]] = (u16)start[k];
-            route_push(q, &hn, g[start[k]] + 0.8f * dist3(nd[start[k]].pos, to), start[k]);
+            route_push(q, &hn, g[start[k]] + 0.8f * dist3(OSK_F3(nd[start[k]].pos), to), start[k]);
         }
         int found = 0;
         while (hn && !found) {
             const RouteHeap t = route_pop(q, &hn);
             if (t.node == goal) { found = 1; break; }
-            if (t.f > g[t.node] + 0.8f * dist3(nd[t.node].pos, to) + 1.f) continue;
+            if (t.f > g[t.node] + 0.8f * dist3(OSK_F3(nd[t.node].pos), to) + 1.f) continue;
             for (u32 l = 0; l < nd[t.node].link_count; l++) {
                 const OskNavRouteLink *k = &ln[nd[t.node].link_first + l];
                 const f32 c = g[t.node] + 8.f * (f32)k->cost;
                 if (k->node >= n || c >= g[k->node] - 0.01f || hn >= h->link_count + 4u) continue;
                 g[k->node] = c;
                 prev[k->node] = (u16)t.node;
-                route_push(q, &hn, c + 0.8f * dist3(nd[k->node].pos, to), k->node);
+                route_push(q, &hn, c + 0.8f * dist3(OSK_F3(nd[k->node].pos), to), k->node);
             }
         }
         if (found) {
@@ -1029,10 +1039,10 @@ u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
             if (len > 1) {
                 u32 b = goal;
                 while (prev[b] != a) b = prev[b];
-                if (dist3(from, nd[b].pos) < dist3(nd[a].pos, nd[b].pos)) skip = 1;
+                if (dist3(from, OSK_F3(nd[b].pos)) < dist3(OSK_F3(nd[a].pos), OSK_F3(nd[b].pos))) skip = 1;
             }
             for (u32 i = len, c = goal; i-- > skip; c = prev[c])
-                if (i - skip < max) memcpy(pts[i - skip], nd[c].pos, sizeof pts[0]);
+                if (i - skip < max) osk_le32_copy(pts[i - skip], nd[c].pos, sizeof pts[0]);
             out = len - skip < max ? len - skip : max;
             if (out < max) memcpy(pts[out++], to, sizeof pts[0]);
         }
@@ -1128,8 +1138,11 @@ void osk_nav_update(const f32 focus[3]) {
     u64 t0 = osk_time_us();
     N.updates++;
     stream_cells(focus);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_NAV_TRACE") != NULL;
     u32 used = 0;
     while (used < N.cfg.expansions_per_frame) {
+        if (used && N.cfg.us_per_frame && osk_time_us() - t0 >= N.cfg.us_per_frame) break; /* the rest next time */
         if (!N.search_active) { /* start the next queued ticket */
             Ticket *t = NULL;
             u32 ti = 0;
@@ -1151,6 +1164,7 @@ void osk_nav_update(const f32 focus[3]) {
                 memcpy(t->to, snap, 12);
                 has_g = 1;
             }
+            used++; /* (finding the two ends takes its time as well) */
             if (!has_s || !has_g) { t->state = TK_FAILED; N.stats.queries_failed++; continue; }
             t->from[2] = zs;
             t->to[2] = zg;
@@ -1166,16 +1180,18 @@ void osk_nav_update(const f32 focus[3]) {
             search_begin(s, t->from, g, t->to);
         }
         Ticket *t = &N.tickets[N.search_ticket];
-        int r = search_step(N.cfg.expansions_per_frame - used, &used);
-        if (r == 0) break;
+        const u32 most = N.cfg.us_per_frame ? 48u : N.cfg.expansions_per_frame, left = used < N.cfg.expansions_per_frame ? N.cfg.expansions_per_frame - used : 1u;
+        int r = search_step(left < most ? left : most, &used);
+        if (r == 0) continue;
         if (t->state != TK_RUNNING) continue; /* cancelled meanwhile */
+        if (trace) OSK_LOGI("nav: %s after %u places, for %08x%s, (%.0f %.0f %.0f) to (%.0f %.0f %.0f)", r > 0 ? "way" : "none", (unsigned)N.search_expansions, (unsigned)t->who, N.search_cuts ? " round tables" : "", (double)t->from[0], (double)t->from[1], (double)t->from[2], (double)t->to[0], (double)t->to[1], (double)t->to[2]);
         if (r > 0) {
             u32 s = N.corridor[0], g = N.corridor[N.corridor_len - 1];
             if (!t->hunt && !N.search_bars) cache_put(s, g, N.corridor, N.corridor_len);
             ticket_finish(t, N.corridor, N.corridor_len);
         } else if (N.search_cuts) {
             t->uncut = 1, t->state = TK_QUEUED;
-            if (getenv("OSK_NAV_TRACE")) {
+            if (trace) {
                 u32 best = 0;
                 for (u32 i = 1; i < N.node_count; i++) if (dist3(N.nodes[i].pos, t->to) < dist3(N.nodes[best].pos, t->to)) best = i;
                 OSK_LOGI("nav: no way round the %u cuts from (%.0f %.0f %.0f) to (%.0f %.0f %.0f): %u places, as far as (%.0f %.0f)", N.cut_n, (double)t->from[0], (double)t->from[1], (double)t->from[2],
@@ -1428,7 +1444,7 @@ u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView 
             /* the live state (Enable()/Disable() by a script, enable parents) wins over the converter's flag */
             const int st = s_ref_state_fn && f->ref ? s_ref_state_fn(s_ref_state_user, f->ref) : -1;
             if (st == 1 || (st != 0 && (f->flags & OSK_FURNF_DISABLED))) continue;
-            if (kind_mask && !(kind_mask & (1u << f->kind))) continue;
+            if (!((kind_mask ? kind_mask : ~(1u << OSK_FURN_MARKER)) & (1u << f->kind))) continue;
             f32 dx = f->pos[0] - p[0], dy = f->pos[1] - p[1], dz = f->pos[2] - p[2];
             if (dx * dx + dy * dy > r2 || fabsf(dz) > 384.f) continue;
             out[n].furn = f;
@@ -1438,6 +1454,13 @@ u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView 
         }
     }
     return n;
+}
+
+const OskNavFurn *osk_nav_furniture_ref(u32 ref) {
+    for (u32 si = 0; N.ok && ref && si < N.cfg.max_cells; si++)
+        for (u32 i = 0; N.slots[si].state == SLOT_READY && i < N.slots[si].h->furn_count; i++)
+            if (N.slots[si].furn[i].ref == ref) return &N.slots[si].furn[i];
+    return NULL;
 }
 
 const OskNavStats *osk_nav_stats(void) { return &N.stats; }

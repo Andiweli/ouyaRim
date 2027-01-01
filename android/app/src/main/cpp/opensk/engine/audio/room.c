@@ -1,9 +1,11 @@
 #include "audio/room.h"
+#include "audio/audio.h"
 
 #include <math.h>
 #include <string.h>
 
 #define RATE 24000.f
+#define TWO (OSK_AUDIO_RATE == 48000u) /* one step of the room for two samples, else for one */
 /* 25 to 37 ms, no two with a common divisor */
 static const u16 k_len[OSK_ROOM_LINES] = {607, 647, 691, 739, 773, 811, 853, 881};
 static const u16 k_ap[5] = {113, 239, 307, 127, 149};
@@ -64,12 +66,12 @@ int osk_room_run(OskRoom *m, const OskRoomShape *s, s32 *l, s32 *r, u32 n, const
     const int cross = oe != ed || ol != ld;
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 5; k++) tap[c][k] = (u32)(k_tap_ms[c][k] * (RATE * .001f));
-    const u32 pairs = (n + 1u) / 2u;
+    const u32 pairs = TWO ? (n + 1u) / 2u : n;
     const f32 step = 1.f / (f32)pairs, ka = m->k, hf = m->hf, df = m->diff, out = m->norm, thin = m->air;
     f32 most = 0.f, mix = 0.f, shelf = m->shelf;
     u32 w = m->w;
     for (u32 p = 0; p < pairs; p++, w++) {
-        const u32 i = p * 2u, j = i + 1u < n ? i + 1u : i;
+        const u32 i = TWO ? p * 2u : p, j = TWO && i + 1u < n ? i + 1u : i;
         f32 x = .25f * ((f32)l[i] + (f32)l[j] + (f32)r[i] + (f32)r[j]);
         mix += step;
         shelf += ka * (x - shelf);
@@ -103,7 +105,8 @@ int osk_room_run(OskRoom *m, const OskRoomShape *s, s32 *l, s32 *r, u32 n, const
         for (u32 k = 0; k < OSK_ROOM_LINES; k++) m->line[k][w & (OSK_ROOM_LINE - 1u)] = in * (k & 1u ? -1.f : 1.f) + v[k] - sum;
         const f32 lw = late[0] + (late[1] - late[0]) * mix, ew = early[0] + (early[1] - early[0]) * mix;
         const f32 ol0 = a * out * lw + e[0] * ew, or0 = b * out * lw + e[1] * ew;
-        l[i] += (s32)(.5f * (m->last[0] + ol0)), r[i] += (s32)(.5f * (m->last[1] + or0));
+        if (TWO) l[i] += (s32)(.5f * (m->last[0] + ol0)), r[i] += (s32)(.5f * (m->last[1] + or0));
+        else l[i] += (s32)ol0, r[i] += (s32)or0;
         if (j != i) l[j] += (s32)ol0, r[j] += (s32)or0;
         m->last[0] = ol0, m->last[1] = or0;
         const f32 sz = fabsf(a) + fabsf(b) + fabsf(sum) + fabsf(e[0]) + fabsf(x) + fabsf(in);

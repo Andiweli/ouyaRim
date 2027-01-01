@@ -235,7 +235,7 @@ static void talk_tick(f32 dt) {
     if (t->turn == V.turn) return;
     V.turn = t->turn;
     if (t->speaking) {
-        SwfVal v = swfm_str(t->line);
+        SwfVal v = swfm_str(osk_ui_settings()->subtitles_dialogue ? t->line : "");
         swf_delegate(W.p, "ShowDialogueText", 1, &v);
         size_line(osk_ui_dialogue_font_scale());
         swf_delegate(W.p, "NotifyVoiceReady", 0, NULL);

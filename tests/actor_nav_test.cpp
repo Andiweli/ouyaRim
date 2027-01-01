@@ -383,6 +383,19 @@ static void synthetic() {
         osk_nav_update(nullptr);
         CHECK(osk_nav_poll(tk2, out, OSK_NAV_MAX_PATH, &m) == 1 && osk_nav_stats()->cache_hits == 1);
         std::printf("synthetic: ticket finished after %d updates of 4 expansions, cache hit on repeat\n", frames);
+        // the same way under a time limit instead: some at a time, and the same way in the end
+        cfg.expansions_per_frame = 1024, cfg.us_per_frame = 1;
+        osk_nav_shutdown();
+        CHECK(osk_nav_init(&cfg) == OSK_OK);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        tk2 = osk_nav_request(a, b);
+        frames = 0;
+        while ((r = osk_nav_poll(tk2, out, OSK_NAV_MAX_PATH, &m)) == 0 && frames < 1000) { osk_nav_update(nullptr); frames++; }
+        CHECK(r == 1 && m == n);
+        cfg.expansions_per_frame = 4, cfg.us_per_frame = 0;
+        osk_nav_shutdown();
+        CHECK(osk_nav_init(&cfg) == OSK_OK);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
         // cancelling the ticket being searched frees the search: the next request still completes
         f32 c[3] = {50, 850, 0}, d[3] = {950, 50, 0};
         u32 tk3 = osk_nav_request(c, d);

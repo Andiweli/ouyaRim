@@ -541,6 +541,7 @@ private:
             r.u16_();
             u32 idx = r.u32_();
             if (t == "NiLODNode") idx = 0;  // highest detail
+            else if (opt_.picked && nch == 2) idx = 1, out_.switched = true;
             if (idx < ch.size()) ch = {ch[idx]};
             else ch.clear();
         }

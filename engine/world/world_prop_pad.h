@@ -1,5 +1,5 @@
 /* Models that are a trigger themselves: pressure plates, bear traps, tripwires, strings of bones, trapped pedestals, the
- * College's rupture, flocks and gas. Their
+ * College's rupture, flocks and gas, the weapon racks of a player's home. Their
  * NIFs have the volume as a Havok phantom (bhkSPCollisionObject, layer L_TRIGGER), where a placed trigger box has an XPRM; the
  * boxes here are those phantoms' (osk-collision writes them as #phantom entries). The scripts hear OnTriggerEnter and
  * OnTriggerLeave of it like of any other volume.
@@ -13,8 +13,9 @@
 #include <osk/hash.h>
 #include <osk/types.h>
 
-enum { OSK_PROP_PAD_THINGS = 1 /* it goes by what lies on it */, OSK_PROP_PAD_JAWS = 2 /* "Trigger01" shuts it on who stands in it */,
-       OSK_PROP_PAD_SPIKES = 3 /* hurts who comes down on it */, OSK_PROP_PAD_FLAMES = 4 /* hurts in its arms (osk_prop_pad_arm) while "Trans01" turns them */ };
+enum { OSK_PROP_PAD_THINGS = 1 /* it goes by what lies on it */, OSK_PROP_PAD_RACK = 2 /* ... by what a script hung on it (MoveToNode), and nobody who stands there */,
+       OSK_PROP_PAD_JAWS = 3 /* "Trigger01" shuts it on who stands in it */,
+       OSK_PROP_PAD_SPIKES = 4 /* hurts who comes down on it */, OSK_PROP_PAD_FLAMES = 5 /* hurts in its arms (osk_prop_pad_arm) while "Trans01" turns them */ };
 typedef struct OskPropPad {
     const char *model;
     f32 min[3], max[3]; /* in the model's space */
@@ -22,6 +23,13 @@ typedef struct OskPropPad {
 } OskPropPad;
 static const OskPropPad kOskPropPad[] = {
     {"clutter/magicanomalyspawner/magicanomalyspawner.nif", {-1500.0f, -1500.0f, 0.0f}, {1500.0f, 1500.0f, 500.0f}, 0},
+    {"clutter/weaponrack/wrdaggercase01.nif", {-28.6f, -7.3f, 3.0f}, {28.6f, 6.5f, 10.8f}, OSK_PROP_PAD_RACK},
+    {"clutter/weaponrack/wrdisplaycase01.nif", {-57.3f, -27.1f, 49.3f}, {57.1f, 21.8f, 74.0f}, OSK_PROP_PAD_RACK},
+    {"clutter/weaponrack/wrplaque01.nif", {-43.7f, 2.0f, -20.2f}, {43.7f, 9.4f, 20.2f}, OSK_PROP_PAD_RACK},
+    {"clutter/weaponrack/wrplaqueleft01.nif", {19.5f, 0.0f, 21.3f}, {42.9f, 9.4f, 44.7f}, OSK_PROP_PAD_RACK},
+    {"clutter/weaponrack/wrplaqueright01.nif", {-42.9f, 0.0f, 21.3f}, {-19.5f, 9.4f, 44.7f}, OSK_PROP_PAD_RACK},
+    {"clutter/weaponrack/wrplaqueshield01.nif", {-4.0f, 0.0f, -24.2f}, {4.0f, 9.4f, -16.2f}, OSK_PROP_PAD_RACK},
+    {"clutter/weaponrack/wrsingle01.nif", {-10.0f, 2.0f, 24.0f}, {10.0f, 9.4f, 132.0f}, OSK_PROP_PAD_RACK},
     {"effects/fxbatgroup.nif", {-589.4f, -1329.5f, -663.4f}, {413.3f, 1275.8f, 332.5f}, 0},
     {"effects/fxbirdflockfleepine.nif", {-1714.1f, -1716.7f, -488.1f}, {1803.2f, 1688.9f, 5073.9f}, 0},
     {"effects/fxcobwebroundwall01.nif", {-105.4f, -15.3f, -4.0f}, {105.4f, 15.3f, 215.4f}, 0},
@@ -48,6 +56,25 @@ static const OskPropPad kOskPropPad[] = {
     {"traps/skypressureplate04/trappressureplateskyhaven04.nif", {-30.0f, -30.0f, 0.0f}, {30.0f, 30.0f, 14.0f}, 0},
     {"traps/skypressureplate05/trappressureplateskyhaven05.nif", {-30.0f, -30.0f, 0.0f}, {30.0f, 30.0f, 14.0f}, 0},
     {"traps/tripwire/traptripwire01.nif", {-81.0f, -3.0f, 13.0f}, {81.0f, 3.0f, 19.0f}, 0},
+    /* the DLCs' (osk-collision --dump MODEL.nif says the volumes) */
+    {"actors/dlc02/spider_poison/characterassets/expspiderfiredead.nif", {-121.3f, -125.1f, -125.0f}, {128.7f, 124.9f, 125.0f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspiderfrostdead.nif", {-121.3f, -125.1f, -125.0f}, {128.7f, 124.9f, 125.0f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspideroilgastrap.nif", {-64.0f, -64.0f, 0.0f}, {64.0f, 64.0f, 14.0f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspiderpoisondead.nif", {-121.3f, -125.1f, -125.0f}, {128.7f, 124.9f, 125.0f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspidersackfire.nif", {-300.0f, -300.0f, -47.7f}, {300.0f, 300.0f, 210.5f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspidersackfrost.nif", {-300.0f, -300.0f, -47.7f}, {300.0f, 300.0f, 210.5f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspidersackpoison.nif", {-300.0f, -300.0f, -47.7f}, {300.0f, 300.0f, 210.5f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspidersackshock.nif", {-300.0f, -300.0f, -47.7f}, {300.0f, 300.0f, 210.5f}, 0},
+    {"actors/dlc02/spider_poison/characterassets/expspidershockdead.nif", {-121.3f, -125.1f, -125.0f}, {128.7f, 124.9f, 125.0f}, 0},
+    {"dlc01/critters/ancestormothstaticcloud.nif", {-89.9f, -61.7f, 0.0f}, {118.4f, 113.7f, 156.3f}, 0},
+    {"dlc01/effects/fxbatgroupdlc1.nif", {-46.4f, -1404.1f, -365.3f}, {956.3f, 1201.2f, 630.6f}, 0},
+    {"dlc01/plants/caveworm/cavewormlarge.nif", {-254.4f, -255.1f, -256.4f}, {257.6f, 256.9f, 255.6f}, 0},
+    {"dlc01/plants/cavewormgroup/caveworm3group.nif", {-254.4f, -255.1f, -256.4f}, {257.6f, 256.9f, 255.6f}, 0},
+    {"dlc01/plants/cavewormsmall/cavewormsmall.nif", {-254.9f, -255.3f, -255.7f}, {257.1f, 256.7f, 256.3f}, 0},
+    {"dlc01/traps/hangingspiketrap/hangingspiketrap01.nif", {-16.0f, -8.0f, -207.8f}, {16.0f, 8.0f, 0.2f}, 0},
+    {"dlc01/traps/planttrap/poisonplant01.nif", {-128.2f, -225.0f, -127.4f}, {127.8f, 31.0f, 128.6f}, 0},
+    {"dlc02/traps/apotentacletrap/apotentacletrap01.nif", {-128.0f, -384.0f, 0.0f}, {128.0f, 64.0f, 256.0f}, 0},
+    {"dlc02/traps/rieklingwalltrap.nif", {-188.7f, -10.5f, 0.0f}, {0.0f, 45.4f, 256.0f}, 0},
 };
 #define OSK_PROP_PADS (sizeof kOskPropPad / sizeof kOskPropPad[0])
 

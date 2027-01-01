@@ -10,6 +10,7 @@
 // (XTEL) are, and refs with an enable parent (XESP) or a script (VMAD on ref or base) and bases other than STAT / load
 // DOOR are vetoed. Rebuild whenever meshes.osk or a world pak changes (the runtime checks cell payload sizes and ref
 // form ids and ignores stale cells). The output is written to <out>.tmp and renamed into place when complete.
+#include "util.h"
 #include "plugin_list.h"
 #include "esm_reader.h"
 #include "occluder_build.h"
@@ -113,7 +114,7 @@ int main(int argc, char **argv) {
     std::vector<std::string> worlds;
     std::string meshes_path, out, data_dir, report, plugins = "Skyrim.esm,Update.esm";
     int cx0 = -32768, cy0 = -32768, cx1 = 32767, cy1 = 32767;
-    int jobs_n = (int)std::max(1u, std::thread::hardware_concurrency());
+    int jobs_n = (int)oska::default_threads();
     bool verbose = false;
     occb::Params prm;
     occb::default_params(&prm);

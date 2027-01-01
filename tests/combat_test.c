@@ -738,6 +738,32 @@ static void bench(void) {
 
 /* how many blows a friend takes for a slip, and that he forgets them (TG08B: Brynjolf, struck six times in ten minutes) */
 /* A ghost (Actor.SetGhost: Nazir and his attacker until the player is there, DB10) loses no health to anything, but magicka. */
+/* Actor.StartDeferredKill: down to nothing, and there he stays without dying of it, or mending */
+static void test_deferred_kill(void) {
+    OskCombatGmst g;
+    OskActorValues v;
+    osk_combat_gmst_defaults(&g);
+    osk_av_init(&v, 100.f, 100.f, 100.f);
+    v.rate[OSK_AV_HEALTH] = 10.f;
+    v.essential = 4;
+    CHECK(!osk_av_damage(&v, OSK_AV_HEALTH, 500.f, &g) && v.cur[OSK_AV_HEALTH] == 0.f);
+    CHECK(!osk_av_damage_script(&v, OSK_AV_HEALTH, 5.f, &g) && osk_av_regen_per_sec(&v, OSK_AV_HEALTH, 0, &g) == 0.f);
+    CHECK(osk_av_damage(&v, OSK_AV_STAMINA, 500.f, &g));
+    v.cur[OSK_AV_HEALTH] = 1.f;
+    CHECK(osk_av_regen_per_sec(&v, OSK_AV_HEALTH, 0, &g) > 0.f);
+}
+/* a Hold Position package while he fights: within its sphere he is free, never past its edge, and back in when he is out of it */
+static void test_hold(void) {
+    const f32 c[3] = {0.f, 0.f, 0.f}, in[3] = {100.f, 0.f, 0.f}, edge[3] = {240.f, 0.f, 0.f}, out[3] = {300.f, 0.f, 0.f}, far_[3] = {2000.f, 0.f, 0.f}, inner[3] = {180.f, 0.f, 0.f};
+    u8 back = 0;
+    CHECK(osk_combat_hold(c, 256.f, in, in, &back) == OSK_AREA_FREE);
+    CHECK(osk_combat_hold(c, 256.f, in, far_, &back) == OSK_AREA_FREE); /* to the edge */
+    CHECK(osk_combat_hold(c, 256.f, edge, far_, &back) == OSK_AREA_HOLDS);
+    CHECK(osk_combat_hold(c, 256.f, edge, in, &back) == OSK_AREA_FREE);
+    CHECK(osk_combat_hold(c, 256.f, out, in, &back) == OSK_AREA_BACK && back);
+    CHECK(osk_combat_hold(c, 256.f, edge, in, &back) == OSK_AREA_BACK); /* (not to and fro over the line) */
+    CHECK(osk_combat_hold(c, 256.f, inner, in, &back) == OSK_AREA_FREE && !back);
+}
 static void test_ghost_unhurt(void) {
     OskCombatGmst g;
     OskActorValues v;
@@ -789,6 +815,18 @@ static void test_arm_pick(void) { /* a guard: iron sword 7, hunting bow 7 with i
     const f32 brute[2] = {s[0], 0.f}; /* a style that has no use for bows */
     CHECK(!osk_combat_arm_pick(brute, 141.f, 60.f, 2000.f, 0));
 }
+static void test_flees(void) {
+    const OskNerveGmst g = {{1000.f, 0.375f, 0.15f, 0.0375f, 0.f}, -0.25f, 1.f};
+    CHECK(osk_combat_strength(10.f, 50.f, 0.5f) == 1000.f);
+    CHECK(osk_combat_flees(0, 1.f, 1e6f, 1.f, 1e9f, &g));    /* a coward always, on sight */
+    CHECK(!osk_combat_flees(1, 0.f, 1.f, 1e6f, 1e9f, &g));   /* nobody else before it is hurt */
+    CHECK(osk_combat_flees(1, -0.25f, 1e6f, 1.f, 1e9f, &g)); /* (but one nearly as timid) */
+    CHECK(!osk_combat_flees(1, 0.f, 40.f, 100.f, 1.f, &g));  /* a horse among a few bandits stands */
+    CHECK(osk_combat_flees(1, 0.f, 37.f, 100.f, 1.f, &g));   /* and runs when it has had enough */
+    CHECK(!osk_combat_flees(2, 0.f, 16.f, 100.f, 1.f, &g) && osk_combat_flees(2, 0.f, 14.f, 100.f, 1.f, &g));
+    CHECK(!osk_combat_flees(4, 0.f, 0.001f, 1e6f, 1.f, &g)); /* the foolhardy never */
+}
+
 static void test_stands_off(void) { /* who has a spell and a blade, or claws */
     OskCombatStand s = {23.5f, 18.f, 2000.f, 600.f, 141.f, 0.5f, 0.5f, 0, 1};
     CHECK(!osk_combat_stands_off(&s)); /* a spider: near enough to run in and bite */
@@ -873,6 +911,8 @@ int main(void) {
     test_threat();
     test_friend_slips();
     test_ghost_unhurt();
+    test_deferred_kill();
+    test_hold();
     test_gmst();
     test_formulas();
     test_skill_factors();
@@ -888,6 +928,7 @@ int main(void) {
     test_registry();
     test_arm_pick();
     test_stands_off();
+    test_flees();
     bench();
     printf("combat ok\n");
     return 0;

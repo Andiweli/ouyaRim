@@ -134,6 +134,7 @@ int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]);
 /* `ref` breathes on the player for `dt` seconds: the spell of the shout's first word (a dragon's three are the same),
  * with its damage a second, what it drains, slows and is resisted by. first: the breath has just reached the player. */
 int app_magic_breath(u32 ref, u32 shout, u32 target, f32 dt, const f32 at[3], const f32 dir[3], int first); /* target: 0 the player */
+const u32 *app_magic_shout_sounds(u32 shout); /* its spell's (OSK_MGEF_SND_*), NULL unknown */
 int app_magic_npc_shout(u32 ref, u32 shout, const f32 from[3], const f32 dir[3]); /* lets go a shout that flies (a dragon's ball of fire) */
 void app_magic_init(const AppMagicInit *init);
 void app_magic_shutdown(void);
@@ -141,6 +142,7 @@ int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes
 int app_magic_learn(u32 spell);   /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
 int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: removes a known spell */
 int app_magic_equip_spell(int hand, u32 spell); /* a spell he knows into a hand (0 left, 1 right); 0: the weapon again (tests: the side-quest run) */
+int app_magic_unlock_shout(u32 shout); /* a dragon soul for its next word; 0 = none to unlock, or no soul */
 int app_magic_equip_shout(u32 shout); /* into the voice slot when the player can shout it (tests: the main-quest run); 1 = it is there */
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
 void app_magic_new_game(u32 race); /* resets known/equipped spells to NPC_ Player + race starting spells */
@@ -182,6 +184,10 @@ void app_magic_set_perks(const struct OskPerkOwner *o);
 void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(const OskRecCond *c, u32 n, u32 subject, u32 target));
 /* The worn armour or the perks changed: which of the player's abilities count now. */
 void app_magic_abilities_refresh(void);
+/* Once a second: do the conditions of his abilities' effects still hold (in the water, under the rain, in a place)? told
+ * hears each effect that has some; 1 = something changed. _hurt: health, magicka and stamina they eat a second, or NULL. */
+int app_magic_abilities_tick(void (*told)(u32 mgef, int on));
+const f32 *app_magic_abilities_hurt(void);
 /* The perks that effects at work on somebody bring (MGEF DATA perk: Berserker Rage, Dragonhide, the Blades' blessing). */
 u32 app_magic_effect_perks(u32 ref, u32 *out, u32 cap);
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
@@ -268,7 +274,9 @@ u64 app_magic_effect_art(u32 mgef); /* what an effect shows where it strikes (hi
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
 u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over it, 0 = none */
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
+void app_magic_count_use(u32 spell); /* the player cast it: the statistics' favorite spell and school (TESV.exe 0x8a6070) */
 f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
+f32 app_magic_summon_time(u32 form); /* how many seconds whom a spell or shout conjures stays, 0 it does not say */
 int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */
 u32 app_magic_streams(void); /* the spell that streams from the player's hand (flames, sparks), 0 none */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */

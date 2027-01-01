@@ -27,6 +27,7 @@
 
 #include <osk/records.h>
 #include <osk/records_dialogue.h>
+#include <osk/le_begin.h>
 
 /* ---------------- RELA / RELX / ASTP ---------------- */
 enum { /* RELA DATA rank as stored; the rank the scripts and conditions use is 4 - stored (Lover 4 .. Archnemesis -4) */
@@ -416,5 +417,7 @@ OSK_PARITY_ASSERT_(OskRecFacx, 104);
 OSK_PARITY_ASSERT_(OskRecDiseEffect, 48);
 OSK_PARITY_ASSERT_(OskRecDise, 40);
 #undef OSK_PARITY_ASSERT_
+
+#include <osk/le_end.h>
 
 #endif

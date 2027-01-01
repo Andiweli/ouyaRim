@@ -7,7 +7,11 @@
 #include <string.h>
 
 #define MASK (OSK_JOBS_QUEUE_SIZE - 1u)
+#ifdef __m68k__
+#define CACHE_LINE 8 /* one processor; the object format allows no more */
+#else
 #define CACHE_LINE 64
+#endif
 
 typedef struct Cell {
     atomic_uint seq;

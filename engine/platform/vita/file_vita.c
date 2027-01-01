@@ -44,15 +44,25 @@ typedef struct Slot {
     SceUID fd;      /* -1: not open just now */
     u32 users;      /* reads going on */
     u32 last;
+    s64 size;
     SceUID retired[MAX_RETIRED_FDS]; /* stale FDs waiting until users == 0 to close safely */
     u32 nretired;
 } Slot;
 static Slot s_slot[MAX_FILES];
 static u32 s_open_count, s_clock;
-static SceUID s_lock = -1; /* made by the first open (start-up, one thread) */
+static atomic_int s_lock = -1; /* made by the first open */
 
-static void lock(void) { sceKernelLockMutex(s_lock, 1, NULL); }
-static void unlock(void) { sceKernelUnlockMutex(s_lock, 1); }
+static void lock(void) { sceKernelLockMutex(atomic_load(&s_lock), 1, NULL); }
+static void unlock(void) { sceKernelUnlockMutex(atomic_load(&s_lock), 1); }
+static void lock_make(void)
+{
+    if (atomic_load(&s_lock) >= 0)
+        return;
+    int none = -1;
+    const SceUID mine = sceKernelCreateMutex("osk_files", 0, 0, NULL);
+    if (!atomic_compare_exchange_strong(&s_lock, &none, mine)) /* another thread's first open was quicker */
+        sceKernelDeleteMutex(mine);
+}
 
 /* (locked) */
 static void slot_drain_retired(Slot *s)
@@ -126,8 +136,7 @@ static OskResult open_file(OskFile *f, const char *path)
 {
     f->fd = -1;
     f->size = 0;
-    if (s_lock < 0)
-        s_lock = sceKernelCreateMutex("osk_files", 0, 0, NULL);
+    lock_make();
     lock();
     Slot *s = NULL;
     for (u32 i = 0; i < MAX_FILES && !s; i++)
@@ -142,6 +151,15 @@ static OskResult open_file(OskFile *f, const char *path)
     s->fd = -1;
     s->users = 0;
     s->nretired = 0;
+    for (u32 i = 0; i < MAX_FILES; i++) { /* open already (is it there? and then the pak): the first read opens it again */
+        if (&s_slot[i] == s || !s_slot[i].path || strcmp(s_slot[i].path, path))
+            continue;
+        s->size = s_slot[i].size;
+        unlock();
+        f->fd = (intptr_t)(s - s_slot);
+        f->size = (u64)s->size;
+        return OSK_OK;
+    }
     SceIoStat st;
     SceUID fd = slot_open(s);
     int bad = fd < 0 ? (int)fd : sceIoGetstatByFd(fd, &st);
@@ -154,6 +172,7 @@ static OskResult open_file(OskFile *f, const char *path)
             OSK_LOGW("file: cannot open %s: 0x%08X", path, (unsigned)bad);
         return bad == SCE_ERRNO_ENOENT_CODE ? OSK_ERR_NOT_FOUND : OSK_ERR_IO;
     }
+    s->size = st.st_size;
     unlock();
     f->fd = (intptr_t)(s - s_slot);
     f->size = (u64)st.st_size;

@@ -4,6 +4,7 @@
 #define OSK_SKILLSKY_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SKILLSKY_MAGIC 0x594B5353u /* 'SSKY' */
 #define OSK_SKILLSKY_VERSION 1u
@@ -18,5 +19,7 @@ typedef struct OskSkillSkyHeader {
     struct { u32 w, h, at, bytes; } image[OSK_SKILLSKY_IMAGES];
     OskSkillArt art[18];
 } OskSkillSkyHeader;
+
+#include <osk/le_end.h>
 
 #endif

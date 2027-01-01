@@ -62,8 +62,9 @@ int osk_app_saves_allowed(void) {
     return !no_save && !osk_app_player_dead();
 }
 
+#define SAVE_FULL "Save failed: the memory card is full."
 static void say_failed(OskResult r) { /* NOMEM: the memory card is full */
-    if (r == OSK_ERR_NOMEM) osk_app_message(ui_text("sSaveGameOutOfDiskSpace", "Save failed: the memory card is full."));
+    if (r == OSK_ERR_NOMEM) osk_app_message(ui_text("sSaveGameOutOfDiskSpace", SAVE_FULL));
     else osk_app_message(ui_text("sSaveFailed", "Save failed."));
 }
 

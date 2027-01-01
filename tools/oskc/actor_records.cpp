@@ -1,5 +1,6 @@
 // Actor placements + resolved NPC appearance. See actor_records.h and shared/include/osk/actors.h.
 #include "actor_records.h"
+#include "util.h"
 #include "alt_textures.h"
 
 #include <osk/hash.h>
@@ -748,6 +749,16 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             auto ri = tr ? db.race.find(tr->race) : db.race.end();
             if (tpl && tr != n && ri != db.race.end() && !ri->second.skeleton[0].empty() &&
                 ri->second.skeleton[0].compare(0, 24, "meshes/actors/character/") != 0) {
+                // (one kind only, whom his template just lends the body, but in clothes of his own: Harkon as a vampire lord)
+                bool lists = false, t2 = false;
+                const Npc *at = n;
+                for (int k = 0; k < 8 && at && (at->tflags & 1) && at->tplt && !lists; k++) {
+                    lists = db.lvln.count(at->tplt) != 0;
+                    const auto next = db.npc.find(at->tplt);
+                    at = next == db.npc.end() ? nullptr : &next->second;
+                }
+                const u32 own = lists ? 0u : db.follow(n, 0x0100, r->form_id, &t2)->outfit;
+                if (own && own != db.follow(tr, 0x0100, r->form_id, &t2)->outfit) tr = n;
                 n = tr;
                 creature_picks++;
             }
@@ -798,6 +809,19 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     // soldiers round him; the storm atronach): the ones a script property (any u32 of a VMAD), an alias (ALCO), a summoning
     // effect or a form list names. Their looks follow the placed
     // ones, in form order, seeded by their own form.
+    // Which records have something for this loop or for the one over what scripts put on creatures (below), looked up on every
+    // core: most of the plugins is compressed land and navigation meshes, which have nothing.
+    const std::vector<Record> &all = lo.records();
+    std::vector<u8> concerns(all.size(), 0);
+    oska::parallel_for((all.size() + 1023) / 1024, 0, [&](size_t part) {
+        RecordData pd;
+        for (size_t i = part * 1024; i < std::min(all.size(), (part + 1) * 1024); i++) {
+            if (lo.winner(all[i].form_id) != &all[i] || !lo.read(all[i], pd)) continue;
+            for (const auto &s : pd.subs())
+                if (s.type == tag("VMAD") || s.type == tag("ALCO") || (all[i].type == tag("MGEF") && s.type == tag("DATA")) ||
+                    (all[i].type == tag("FLST") && s.type == tag("LNAM"))) { concerns[i] = 1; break; }
+        }
+    });
     {
         std::set<u32> made;
         auto take = [&](const Record &r, u32 local) {
@@ -806,7 +830,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             else if (f && db.lvln.count(f)) placed_bases.insert(f);
         };
         for (const Record &r : lo.records()) {
-            if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            if (!concerns[(size_t)(&r - all.data())] || !lo.read(r, d)) continue;
             for (const auto &s : d.subs()) {
                 if (s.type == tag("ALCO") && s.size >= 4) take(r, rd32(s.data));
                 else if (r.type == tag("MGEF") && s.type == tag("DATA") && s.size >= 12) take(r, rd32(s.data + 8)); // whom a spell summons
@@ -1043,8 +1067,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         out.wardrobe.assign(wardrobe.begin(), wardrobe.end());
         // what scripts put on creatures: the mist of a dragon priest, the smoke of an ice wraith, a burnt-out flame atronach
         size_t put_on = 0;
+        std::set<u32> forms;
         for (const Record &r : lo.records()) {
-            if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            if (!concerns[(size_t)(&r - all.data())] || !lo.read(r, d)) continue;
             for (const auto &x : d.subs())
                 for (size_t o = 0; x.type == tag("VMAD") && o + 4 <= x.size; o++) {
                     const u32 v = rd32(x.data + o), f = v ? lo.resolve(r.plugin, v) : 0;
@@ -1052,11 +1077,23 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                     if (it == db.armo.end() || osk_look_is_shield(it->second.biped)) continue;
                     for (u32 ad : it->second.addons) {
                         const auto am = db.arma.find(ad);
+                        if (am != db.arma.end() && !am->second.model[1].empty()) forms.insert(am->second.race);
                         for (int sex = 0; am != db.arma.end() && sex < 2; sex++) {
                             const std::string m = db.arma_model(am->second, sex, 100.f);
                             if (!m.empty() && db.has(m) && !wardrobe.count(m) && meshes_needed.insert(m).second) appendf(rep, "put on by a script (%08X): %s\n", r.form_id, m.c_str()), put_on++;
                         }
                     }
+                }
+        }
+        // what they put on the player in another race's form (a vampire lord's armour): that race's body too, a woman's as well as a man's
+        for (u32 race : forms) {
+            const auto rc = db.race.find(race);
+            const auto skin = rc == db.race.end() || rc->second.flags & 1 ? db.armo.end() : db.armo.find(rc->second.skin);
+            if (skin == db.armo.end()) continue;
+            for (u32 ad : db.addons_for(skin->first, race))
+                for (int sex = 0; sex < 2; sex++) {
+                    const std::string m = db.arma_model(db.arma.at(ad), sex, 100.f);
+                    if (!m.empty() && db.has(m) && meshes_needed.insert(m).second) appendf(rep, "the body under it (%08X): %s\n", race, m.c_str()), put_on++;
                 }
         }
         appendf(rep, "models only scripts put on somebody: %zu\n", put_on);

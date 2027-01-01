@@ -142,6 +142,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->vblank_interval = 2;
         q->frame_budget_ms = 33.3f;
         q->frame_dt = 1.f / 30.f;
+        q->shadows_live = 1;
     }
     if (id == OSK_QUALITY_VISUALS) { /* twice the time for a frame goes into how far one sees */
         q->detail_radius = 2;           /* 5x5 cells with all that is in them, Skyrim's uGridsToLoad */
@@ -167,7 +168,6 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->nm_lod_px = 120.f;
         q->lodblk_px = 9.f;
         q->shadows_far = 1;
-        q->shadows_live = 1;
         q->ptc_radius = 7000.f;
         q->ptc_px = 60000.f;
         q->ptc_px_max = 240000.f;
@@ -177,6 +177,14 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->gov_max_px = 40.f;           /* villages in one look (Riverwood) */
         q->gov_lod_max = 6.f;
     }
+}
+
+void osk_quality_mountains(OskQuality *q, int fine) {
+    if (fine ? q->id != OSK_QUALITY_M3 && q->id != OSK_QUALITY_BATTERY : q->id != OSK_QUALITY_VISUALS) return;
+    /* The game has its finest blocks out to 8.5 cells and the coarsest from 17 on. */
+    q->lod_switch_cells[0] = 2.5f, q->lod_switch_cells[1] = 6.f, q->lod_switch_cells[2] = 16.f;
+    q->lodblk_px = 12.f;                       /* (the default 24: ridges and cliffs are cut off) */
+    if (fine) q->lod_obj_radius_cells = 36.f;  /* cliffs as far as the land under them (18: bare hills behind) */
 }
 
 OskQualityId osk_quality_mode(int mode) { return mode == 1 ? OSK_QUALITY_VISUALS : mode == 2 ? OSK_QUALITY_BATTERY : OSK_QUALITY_M3; }

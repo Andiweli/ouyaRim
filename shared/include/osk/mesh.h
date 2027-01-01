@@ -126,6 +126,10 @@ enum {
                                            the game draws it with ux0:data/opensk/gfx_mlp_on only. */
 };
 
+/* RUNTIME HINT, never stored by the converter: set by the residency layer on the water of the meshes in asset/water_flow.inc.
+ * Its waves go along the mesh's own texture coordinates and not in the directions of the world (Skyrim's "Vertex UV"). */
+#define OSK_MAT_WATER_FLOW (1u << 31)
+
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
  * (0 clampS/clampT, 1 clampS/wrapT, 2 wrapS/clampT, 3 wrapS/wrapT): CLAMP_S = !(v & 2), CLAMP_T = !(v & 1). */
 enum { OSK_CLAMP_S = 1u << 0, OSK_CLAMP_T = 1u << 1 };
@@ -159,6 +163,9 @@ enum {
 #define OSK_SUBMESH_ARROW_SHIFT 8
 #define OSK_SUBMESH_ARROW(flags) ((flags) >> OSK_SUBMESH_ARROW_SHIFT & 15u)
 #define OSK_QUIVER_KEY 0x5EC0A220A5B0A57Bull
+/* A plant or nest once it is picked (osk-mesh --picked, picked.osk): under its path's key ^ OSK_PICKED_KEY; none for a model
+ * that keeps its look. */
+#define OSK_PICKED_KEY 0x31C6D0F7A9E2485Dull
 
 /* Shapes the converter DROPS since v1.3 (never drawn by Skyrim in game, counted in meshes_report):
  *  - shapes named "EditorMarker*" or under such a node (Creation Kit previews: furniture horses/drivers, FX bird

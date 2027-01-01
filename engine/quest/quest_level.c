@@ -72,10 +72,10 @@ static void met_prune(OskQuestSys *qs, u32 hour) {
     const u32 max = qs->kv_cap / 4u < MET_MAX ? qs->kv_cap / 4u : MET_MAX;
     u32 n = 0;
 #define MET(i) (qs->kv[i].kind == KV_XSTATE && qs->kv[i].b == OSK_QX_MET)
-    for (u32 i = 0; i < qs->kv_cap; i++) n += MET(i);
+    for (u32 i = osk_q_kv_next(qs, 0, KV_XSTATE); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_XSTATE)) n += MET(i);
     if (n < max) return;
     for (u32 age = 240u, dead = 0; n > max * 3u / 4u && dead < 2u; age ? (age /= 2u) : dead++)
-        for (u32 i = 0; i < qs->kv_cap; i++) /* (what is removed leaves its slot to another: the same one again) */
+        for (u32 i = osk_q_kv_next(qs, 0, KV_XSTATE); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_XSTATE)) /* (what is removed leaves its slot to another: the same one again) */
             while (MET(i) && n > max * 3u / 4u && hour - (qs->kv[i].val >> 8) >= age && (dead || !osk_q_ref_dead(qs, qs->kv[i].a)))
                 osk_q_kv_remove(qs, KV_XSTATE, qs->kv[i].a, OSK_QX_MET), n--;
 #undef MET

@@ -9,6 +9,10 @@
 #include "ui/ui_internal.h"
 
 /* ---- the controls' names in a text: "Press [Activate] to ..." ---- */
+const char *osk_ui_controls_touch_name(u32 b) {
+    return ui_say(b == OSK_BTN_FRONT_LEFT ? "Screen: left" : b == OSK_BTN_FRONT_RIGHT ? "Screen: right" : b == OSK_BTN_REAR_LEFT ? "Rear pad: left" :
+                  b == OSK_BTN_REAR_RIGHT ? "Rear pad: right" : "");
+}
 static const char *button_word(u32 b) {
     switch (b) {
     case OSK_BTN_CROSS: return "O";
@@ -22,23 +26,28 @@ static const char *button_word(u32 b) {
     case OSK_BTN_LEFT: return "Left";
     case OSK_BTN_RIGHT: return "Right";
     case OSK_BTN_SELECT: return "L3";
-    default: return "R3";
+    case OSK_BTN_START: return "R3";
+    case OSK_BTN_EXT_L2: return "L1"; /* L1 sprints and R1 shouts beside the Vita's buttons */
+    case OSK_BTN_EXT_R2: return "R1";
+    default: return NULL;
     }
 }
 static const char *control_word(const char *t, u32 n, int menu) {
     static const char *const k_fixed[][2] = {
-        {"Look", "the right stick"}, {"Move", "the left stick"}, {"Favorites", "Up"}, {"Pause", "R3"}, {"Wait", "Right"},
+        {"Look", "the right stick"}, {"Move", "the left stick"}, {"Pause", "R3"}, {"Wait", "Right"},
         {"Accept", "O"}, {"Cancel", "A"}, {"RotatePick", "the left stick"}, {"RotateLock", "the right stick"}, {"LeftEquip", "L2"},
         {"RightEquip", "R2"}, {"ChargeItem", "L3"}, {"XButton", "U"}, {"YButton", "Y"}, {"NextPage", "R2"}, {"PrevPage", "L2"},
         {"Rotate", "the right stick"}, {"Left", "Left"}, {"Right", "Right"},
     };
     if (menu && n == 8 && !strncmp(t, "Activate", 8)) return "O"; /* the menus' keys are never moved */
+    if (n == 4 && osk_ui_settings()->swap_sticks && (!strncmp(t, "Look", 4) || !strncmp(t, "Move", 4))) return ui_say(*t == 'L' ? "the left stick" : "the right stick");
+    if (n == 4 && !strncmp(t, "Wait", 4) && osk_ui_controls_button(OSK_ACT_WAIT)) return ui_say(button_word(osk_ui_controls_button(OSK_ACT_WAIT)));
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_fixed); i++)
         if (strlen(k_fixed[i][0]) == n && !strncmp(k_fixed[i][0], t, n)) return ui_say(k_fixed[i][1]);
-    for (int i = 0; i < OSK_ACT_COUNT; i++) {
+    for (int i = 0; i < OSK_ACT_ALL; i++) {
         const char *a = osk_ui_controls_action_name(i);
         if (strlen(a) == n && !strncmp(a, t, n)) { /* L1 sprints and R1 shouts beside the Vita's buttons */
-            const u32 b = osk_ui_settings()->keybinds[i];
+            const u32 b = osk_ui_controls_button(i);
             return i == OSK_ACT_SPRINT && b == OSK_BTN_CIRCLE ? "L1" : i == OSK_ACT_SHOUT && b == OSK_BTN_RIGHT ? "R1" : ui_say(button_word(b));
         }
     }
@@ -63,17 +72,23 @@ static void names(char *out, u32 cap, const char *t, int menu) {
 }
 void osk_ui_control_names(char *out, u32 cap, const char *text) { names(out, cap, text, 0); }
 
-/* What the player set in the settings' control list: his buttons become the ones the game listens to. */
+/* What the player set in the settings' control list: his buttons become the ones the game listens to. L2, R2, L3 and R3 of a
+ * controller do what they always did (sprint, shout, sneak, the view) beside the pad's own, until they are given something. */
 void osk_ui_controls_apply(OskInput *in) {
-    u32 plain[OSK_ACT_COUNT], all = 0;
-    const u32 *mine = osk_ui_settings()->keybinds, b = in->buttons, p = in->pressed;
+    static const u32 more[OSK_ACT_MORE] = {OSK_BTN_UP, OSK_BTN_DO_WAIT, OSK_BTN_DO_INVENTORY, OSK_BTN_DO_MAGIC, OSK_BTN_DO_MAP, OSK_BTN_DO_SKILLS};
+    u32 plain[OSK_ACT_ALL], all = OSK_BTN_TOUCH;
+    const u32 b = in->buttons, p = in->pressed;
     osk_ui_controls_defaults(plain);
-    for (int i = 0; i < OSK_ACT_COUNT; i++) all |= plain[i];
+    for (int i = 0; i < OSK_ACT_ALL; i++) all |= plain[i] | osk_ui_controls_button(i);
     in->buttons &= ~all, in->pressed &= ~all;
-    for (int i = 0; i < OSK_ACT_COUNT; i++) {
-        const u32 to = i == OSK_ACT_SHOUT ? OSK_BTN_EXT_R2 : plain[i];
-        if (b & mine[i]) in->buttons |= to;
-        if (p & mine[i]) in->pressed |= to;
+    for (int i = 0; i < OSK_ACT_ALL; i++) {
+        const u32 to = i >= OSK_ACT_COUNT ? more[i - OSK_ACT_COUNT] : i == OSK_ACT_SHOUT ? OSK_BTN_EXT_R2 : plain[i], mine = osk_ui_controls_button(i);
+        if (b & mine) in->buttons |= to;
+        if (p & mine) in->pressed |= to;
+    }
+    if (osk_ui_settings()->swap_sticks) {
+        const f32 x = in->lx, y = in->ly;
+        in->lx = in->rx, in->ly = in->ry, in->rx = x, in->ry = y;
     }
 }
 

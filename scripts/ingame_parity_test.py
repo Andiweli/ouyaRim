@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import convert_all  # noqa: E402  (Steam lookup for macOS, Windows and Linux, and $SKYRIM_DATA)
 
 STEAM = Path(convert_all.default_data())
-NAMES = {1: "Bleak Falls Barrow", 2: "Riverwood", 3: "Whiterun, shops at night", 4: "quest lines", 5: "mages", 6: "combat", 7: "enchanting and values", 8: "guild work", 9: "menus and saves", 10: "things quests place", 11: "voices", 12: "Whiterun's gate", 13: "bows and staffs", 14: "carrying", 15: "swimming", 16: "horses", 17: "horses to buy", 18: "one's own horse", 19: "carriages", 20: "a follower's orders", 21: "the werewolf", 22: "disarmed, frightened", 23: "steps to every side", 24: "what blows and spells carry", 25: "every kind's attacks", 26: "guards", 27: "vampirism", 28: "ways out", 29: "a brawl", 30: "finishing moves", 31: "who warns first", 32: "an arrow's flight", 33: "as the original", 34: "animals at rest", 35: "gates and saves"}
+NAMES = {1: "Bleak Falls Barrow", 2: "Riverwood", 3: "Whiterun, shops at night", 4: "quest lines", 5: "mages", 6: "combat", 7: "enchanting and values", 8: "guild work", 9: "menus and saves", 10: "things quests place", 11: "voices", 12: "Whiterun's gate", 13: "bows and staffs", 14: "carrying", 15: "swimming", 16: "horses", 17: "horses to buy", 18: "one's own horse", 19: "carriages", 20: "a follower's orders", 21: "the werewolf", 22: "disarmed, frightened", 23: "steps to every side", 24: "what blows and spells carry", 25: "every kind's attacks", 26: "guards", 27: "vampirism", 28: "ways out", 29: "a brawl", 30: "finishing moves", 31: "who warns first", 32: "an arrow's flight", 33: "as the original", 34: "animals at rest", 35: "gates and saves", 36: "visions, interrupted", 37: "visions of other quests", 38: "arriving in Riverwood", 39: "the craftsmen's lessons", 40: "what followers wear", 41: "things picked up", 42: "fines and jails", 43: "veins and chopping blocks", 44: "eating ingredients", 45: "falling", 46: "cries in a fight", 47: "large bodies", 48: "a bucket over his head", 49: "strays", 50: "Fortify Restoration", 51: "the roars of dragons", 52: "guards let go", 53: "through the door", 54: "people at the idle markers", 60: "a Hearthfire home", 61: "the add-ons' stations and menus"}
 NEEDED = ("records.osk", "interiors.osk", "world_tamriel.osk", "scripts.osk")
 # what is converted again: file (and what comes with it), tool, its arguments
 TABLES = (
@@ -51,6 +51,9 @@ def overlay(data: Path, skyrim: Path, tools: Path, out: Path) -> Path:
     if not (skyrim / "Skyrim.esm").is_file() or not all((tools / t).is_file() for _, t, _ in TABLES):
         print(f"note: no Skyrim in {skyrim} or no converters in {tools}: {data} is used as it is")
         return data
+    plugins = plugins_of(data)
+    if len(plugins) > 2:
+        out = out.with_name(out.name + "_dlc")
     out.mkdir(parents=True, exist_ok=True)
     lock = open(out / ".lock", "w")
     try:
@@ -78,11 +81,20 @@ def overlay(data: Path, skyrim: Path, tools: Path, out: Path) -> Path:
         cmd = [exe, *extra, "--data", skyrim, "--out", out / files[0]]
         if tool == "osk-doors" and (data / "mesh_variants.txt").is_file():
             cmd += ["--variants", data / "mesh_variants.txt"]
-        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=dict(os.environ, OSKC_PLUGINS=",".join(plugins)))
         if r.returncode:
             sys.exit(f"{tool} failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
         print(f"converted {', '.join(files)}")
     return out
+
+
+def plugins_of(data: Path):
+    """The plugins `data` was made from (its manifest names those beside the game's own two)."""
+    try:
+        lines = (data / "opensk_manifest.txt").read_text(errors="replace").splitlines()
+    except OSError:
+        lines = []
+    return ["Skyrim.esm", "Update.esm"] + [w[1] for w in (l.split() for l in lines) if len(w) > 1 and w[0] == "plugin"]
 
 
 def play(exe: Path, scenario: int, data: Path, log: Path, timeout: float):

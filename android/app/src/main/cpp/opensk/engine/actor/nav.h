@@ -26,6 +26,7 @@ typedef struct OskNavConfig {
     u32 max_cells;               /* payload slots (default 32, max 64) */
     s32 ext_radius;              /* exterior: load cells within this many grid cells of the focus (default 2 -> 5x5) */
     u32 expansions_per_frame;    /* A* node expansions per osk_nav_update (default 1024) */
+    u32 us_per_frame;            /* and at most about so long (0: no limit but that number; default 2000 on the Vita, 0 on the host) */
     u32 max_expansions;          /* per query before giving up (default 4000, max 4096 = node pool) */
     f32 agent_radius;            /* portal shrink (default 24) */
     u32 loads_per_update;        /* exterior cell stream requests issued per update (default 2) */
@@ -106,8 +107,9 @@ u32 osk_nav_cut_count(void);
  * to walk to one after another, the last of them `to` when all fit. 0 = none known. */
 u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);
 
-/* Furniture of the resident cells within radius of p (kind_mask: bit per OSK_FURN_*; 0 = all). Returns count. */
+/* Furniture of the resident cells within radius of p (kind_mask: bit per OSK_FURN_*; 0 = all but idle markers). Returns count. */
 u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView *out, u32 max);
+const OskNavFurn *osk_nav_furniture_ref(u32 ref); /* the one placed as `ref`, in a cell that is here; NULL: none */
 /* Live enable state of a furniture REFR for osk_nav_furniture: 1 disabled, 0 enabled, -1 unknown (the converter's
  * OSK_FURNF_DISABLED flag then decides). E.g. osk_world_ref_form_state. NULL (default) = flag only. */
 typedef int (*OskNavRefStateFn)(void *user, u32 ref_form_id);

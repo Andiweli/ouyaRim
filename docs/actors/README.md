@@ -318,10 +318,10 @@ grindstone 5, chopping blocks 10, tanning 5, cooking 27, alchemy 8, enchanting 3
   (platforms, porches, bridges). Wander targets are navmesh points. Travel to door approach points and package
   locations uses paths; "teleport when out of view" is unchanged.
 - **Furniture**: per package class: sleep -> beds/bedrolls (whole cell inside; own bed by XOWN preferred), sit/eat ->
-  chairs/benches, sandbox / idle marker -> 60 % of idle picks use a chair, bench, lean marker or work station within
-  the sandbox radius. One reservation per marker (96 slots, cleared on location change). The actor paths to the enter
+  chairs/benches, sandbox -> by lot between seats, idle markers, work stations and a stroll within the sandbox radius
+  (see "Idle markers" below). One reservation per marker (96 slots, cleared on location change). The actor paths to the enter
   pose (the enter clip's root motion undone from the marker; clips without root motion: one step out on the entry
-  side), turns, plays enter -> loop -> exit (sandbox: 20-60 s; sleep/sit: until the package changes, then stands up
+  side), turns, plays enter -> loop -> exit (sandbox: `furn_stay`, 35-100 s; sleep/sit: until the package changes, then stands up
   and follows the new package). Nobody looking for 1 s: it appears in place directly. Clips (all already in
   anims.osk via F2's wildcard lines, no list change needed): chair front/left/right, bed left/right, bedroll, wall /
   table / rail lean, forge, anvil, grindstone, chopping, tanning, cooking, alchemy, enchanting; 51 per sex, shared
@@ -353,7 +353,12 @@ Riverwood noon: 34 path requests, 34 paths, 0 failures; Alvor walks home along t
   attached. Bench "behind" entries use the chair front-enter clip.
 - No crowd avoidance beyond a separation steer; actors do not re-plan around a blocking actor.
 - Doors: paths end at the ADOR approach point; NVNM door triangles are stored but not yet used to pick doors.
-- Idle markers (IDLM) are not converted; workbench/smelter use the forge hammering clip.
+- Idle markers (IDLM) are in navmesh.osk with the furniture (`OSK_FURN_MARKER`, owner and "ignored by sandbox" included). What is
+  done at each is `kFurnBase` + `kFurnClips` in actor.c. People about a place (sandbox) draw lots as the original does
+  (`sandbox_did`, TESV.exe 0x5cffb0 / 0x5d1820 / 0x5993c0): every seat, marker and workplace about and one stroll, by the weight of
+  its kind, which falls to 1 once done and grows by 1 with each other choice. `OSK_SANDBOX_TRACE=1` logs each choice. UseIdleMarker
+  packages and the stops of a patrol use their marker too. Clips unused for 90 s are dropped (`furn_trim`).
+- The workbench/smelter use the forge hammering clip.
 - Exterior navmesh is streamed 5x5 around the camera; scheduled actors farther away walk straight / teleport.
 
 # Actor rendering, presence, persistence (Agent A1, T-A1-ACT, 2026-12-08)

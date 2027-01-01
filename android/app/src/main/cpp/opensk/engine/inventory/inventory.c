@@ -48,7 +48,7 @@ s32 inv_add_id(OskInventory *inv, u32 form, s32 count, u16 flags, u32 id) {
         inv_xd_free(id);
         return count;
     }
-    flags &= (u16)(OSK_INVF_STOLEN | OSK_INVF_QUEST);
+    flags &= (u16)(form == OSK_FORM_GOLD ? OSK_INVF_QUEST : OSK_INVF_STOLEN | OSK_INVF_QUEST); /* (nobody can tell whose a coin was: guards took them along with the fine) */
     int i = stack_of(inv, form, flags, id);
     if (i < 0) {
         if (!has_room(inv)) return 0;
@@ -159,6 +159,7 @@ f32 osk_inv_weight(const OskInventory *inv) {
 
 static const OskPerkOwner *s_perks;
 void osk_inv_set_perks(const OskPerkOwner *o) { s_perks = o; }
+static void worn_begin(u32 form);
 
 f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light) {
     f32 w = 0.f;
@@ -360,6 +361,7 @@ static u32 fallback_biped(u32 form) {
 
 #define MAX_EFFECTS_V1 8
 #define MAX_EFFECTS 32
+#define MAX_WORN 16
 #define MAX_WEAP_CHARGES 64
 #define MAX_WEAP_POISONS 8 /* these two: in blobs before v4 */
 
@@ -439,6 +441,7 @@ static struct {
     u32 cured_disease, cured_poison;
     struct { u32 form; f32 cur; } loose[8];
     u32 next_loose;
+    struct Worn { u32 form; f32 mag[OSK_ITEM_EFFECTS]; } worn[MAX_WORN]; /* what their enchantments came to when they were put on; form 0 = as it says */
     s8 star_soul[2]; /* -1 = read base SLGM once, 0 = empty, 1..5 = filled soul level ([0]=Azura, [1]=Black Star) */
 } P;
 
@@ -626,6 +629,7 @@ OskResult osk_inv_equip_stack(u32 at, int hand, int on) {
             s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R);
         }
     } else if (it.kind == OSK_ITEM_ARMOR) {
+        const int on_already = (s->flags & OSK_INVF_EQUIPPED) != 0;
         for (u32 i = 0; i < P.inv.n; i++) {
             OskInvStack *o = &P.inv.s[i];
             if (!(o->flags & OSK_INVF_EQUIPPED) || (int)i == idx) continue;
@@ -640,6 +644,7 @@ OskResult osk_inv_equip_stack(u32 at, int hand, int on) {
         } else {
             s->flags |= OSK_INVF_EQUIPPED;
         }
+        if (!on_already) worn_begin(form);
     } else if (it.kind == OSK_ITEM_AMMO) {
         for (u32 i = 0; i < P.inv.n; i++)
             if ((int)i != idx && P.inv.s[i].kind == OSK_ITEM_AMMO) P.inv.s[i].flags &= (u16)~OSK_INVF_EQUIPPED;
@@ -740,6 +745,75 @@ void osk_inv_equip_stats(OskInvEquipStats *o) {
 }
 
 /* ------------------------------------------------------------------ enchantment & modifier aggregation */
+/* An effect put on the player by himself, a worn enchantment's or a potion's, passes the perks once as it begins (TESV.exe
+ * 0x664060, 0x654a90: duration, magnitude, then the incoming ones) and stays so. "Of which school" asks for the costliest effect
+ * of the whole. Fortify Restoration (AlchemySkillBoosts) so raises what is put on or drunk while it lasts, #246. */
+static int s_school = -1;
+int osk_inv_effect_school(void) { return s_school; }
+static void effects_begin(u32 form, OskItemEffect *fx, u32 n) {
+    if (!s_perks || !n) return;
+    f32 most = -1.f;
+    int school = 0;
+    for (u32 i = 0; i < n; i++) {
+        OskRecMgef m;
+        const f32 c = osk_item_effect_cost(fx[i].mgef, fx[i].magnitude, fx[i].duration);
+        if (c > most && inv_read_mgef(fx[i].mgef, &m)) most = c, school = m.skill > 0 ? m.skill : 0;
+    }
+    s_school = school;
+    for (u32 i = 0; i < n; i++) {
+        if (fx[i].duration) {
+            const f32 d = osk_perk_value2(s_perks, OSK_EP_MOD_INCOMING_SPELL_DURATION, form, osk_perk_value3(s_perks, OSK_EP_MOD_SPELL_DURATION, form, OSK_FORM_PLAYER, (f32)fx[i].duration));
+            fx[i].duration = d >= 1.f ? (u32)d : 1u;
+        }
+        if (fx[i].magnitude > 0.f) {
+            const f32 g = osk_perk_value2(s_perks, OSK_EP_MOD_INCOMING_SPELL_MAGNITUDE, form, osk_perk_value3(s_perks, OSK_EP_MOD_SPELL_MAGNITUDE, form, OSK_FORM_PLAYER, fx[i].magnitude));
+            fx[i].magnitude = !(g > 0.f) ? 0.f : g < 1e6f ? g : 1e6f;
+        }
+    }
+    s_school = -1;
+}
+static u32 armor_effects(u32 form, OskItemEffect fx[OSK_ITEM_EFFECTS], u32 *ench) { /* as the thing says */
+    const OskMadeItem *made = osk_item_made(form);
+    u32 n = 0;
+    OskItemInfo it;
+    info_of(form, &it);
+    *ench = made && made->ench ? made->ench : it.enchantment;
+    if (made && made->n > 0) {
+        for (; n < made->n && n < OSK_ITEM_EFFECTS; n++) fx[n] = made->fx[n], fx[n].duration = 0;
+        return n;
+    }
+    return it.enchantment && inv_read_ench(it.enchantment, NULL, fx, OSK_ITEM_EFFECTS, &n) ? n : 0;
+}
+static u32 worn_effects(u32 form, OskItemEffect fx[OSK_ITEM_EFFECTS]) { /* as they work on the wearer */
+    u32 ench;
+    const u32 n = armor_effects(form, fx, &ench);
+    for (u32 w = 0; w < MAX_WORN && n; w++)
+        if (P.worn[w].form == form) {
+            for (u32 k = 0; k < n; k++) fx[k].magnitude = P.worn[w].mag[k];
+            break;
+        }
+    return n;
+}
+static void worn_begin(u32 form) { /* just put on; what else he wears counts already, this not yet */
+    OskItemEffect fx[OSK_ITEM_EFFECTS];
+    u32 ench, at = MAX_WORN;
+    for (u32 w = 0; w < MAX_WORN; w++) { /* those taken off */
+        if (P.worn[w].form == form || (P.worn[w].form && !osk_inv_is_equipped(P.worn[w].form))) P.worn[w].form = 0;
+        if (!P.worn[w].form && at == MAX_WORN) at = w;
+    }
+    const u32 n = armor_effects(form, fx, &ench);
+    if (!n || !s_perks || at == MAX_WORN) return;
+    f32 was[OSK_ITEM_EFFECTS];
+    int same = 1;
+    memset(&P.worn[at], 0, sizeof P.worn[at]);
+    P.worn[at].form = form;
+    P.inv.revision++;
+    for (u32 k = 0; k < n; k++) was[k] = fx[k].magnitude;
+    effects_begin(ench, fx, n);
+    for (u32 k = 0; k < n; k++) P.worn[at].mag[k] = fx[k].magnitude, same &= fx[k].magnitude == was[k];
+    if (same) P.worn[at].form = 0;
+    P.inv.revision++;
+}
 /* An actor value raised by s. The <skill>Mod values (enchantments, through the perk PerkSkillBoosts) and the
  * <skill>PowerMod values (potions, AlchemySkillBoosts) are percentages the perks turn into these bonuses. */
 static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
@@ -789,6 +863,7 @@ static void accumulate_effect_bonus(OskInvEnchBonuses *b, u32 mgef, f32 mag, int
         if (b->muffle > 1.f) b->muffle = 1.f;
         return;
     }
+    mag = osk_mgef_worth(gm.flags, gm.archetype, mag);
     const f32 s = det ? -mag : mag;
     add_av_bonus(b, gm.actor_value, s);
     if (gm.archetype == OSK_MGEF_ARCH_DUAL_VALUE_MOD && gm.second_av >= 0) add_av_bonus(b, gm.second_av, s * gm.second_av_weight);
@@ -800,22 +875,9 @@ void osk_inv_ench_bonuses(OskInvEnchBonuses *out) {
     for (u32 i = 0; i < P.inv.n; i++) {
         const OskInvStack *s = &P.inv.s[i];
         if (!(s->flags & OSK_INVF_EQUIPPED) || s->kind != OSK_ITEM_ARMOR) continue;
-        const OskMadeItem *made = osk_item_made(s->form);
-        if (made && made->n > 0) {
-            for (u32 k = 0; k < made->n; k++)
-                accumulate_effect_bonus(out, made->fx[k].mgef, made->fx[k].magnitude, 0);
-        } else {
-            OskItemInfo it;
-            info_of(s->form, &it);
-            if (it.enchantment) {
-                OskItemEffect fx[OSK_ITEM_EFFECTS];
-                u32 nfx = 0;
-                if (inv_read_ench(it.enchantment, NULL, fx, OSK_ITEM_EFFECTS, &nfx)) {
-                    for (u32 k = 0; k < nfx; k++)
-                        accumulate_effect_bonus(out, fx[k].mgef, fx[k].magnitude, 0);
-                }
-            }
-        }
+        OskItemEffect fx[OSK_ITEM_EFFECTS];
+        const u32 n = worn_effects(s->form, fx);
+        for (u32 k = 0; k < n; k++) accumulate_effect_bonus(out, fx[k].mgef, fx[k].magnitude, 0);
     }
 }
 
@@ -973,13 +1035,8 @@ u32 osk_inv_effect_list(OskInvEffect *out, u32 cap) {
     for (u32 i = 0; i < P.inv.n; i++) {
         const OskInvStack *s = &P.inv.s[i];
         if (!(s->flags & OSK_INVF_EQUIPPED) || s->kind != OSK_ITEM_ARMOR) continue;
-        const OskMadeItem *made = osk_item_made(s->form);
         OskItemEffect fx[OSK_ITEM_EFFECTS];
-        u32 k = 0;
-        OskItemInfo it;
-        info_of(s->form, &it);
-        if (made && made->n > 0) for (; k < made->n && k < OSK_ITEM_EFFECTS; k++) memset(&fx[k], 0, sizeof fx[k]), fx[k].mgef = made->fx[k].mgef, fx[k].magnitude = made->fx[k].magnitude;
-        else if (!it.enchantment || !inv_read_ench(it.enchantment, NULL, fx, OSK_ITEM_EFFECTS, &k)) k = 0;
+        const u32 k = worn_effects(s->form, fx);
         for (u32 j = 0; j < k && n < cap; j++) out[n++] = (OskInvEffect){s->form, fx[j].mgef, fx[j].magnitude, 0.f};
     }
     return n;
@@ -1038,6 +1095,9 @@ void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp)) { s_learnt_fn = fn; }
 static void (*s_used_fn)(u32 form, const OskItemEffect *fx, u32 n);
 void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)) { s_used_fn = fn; }
 
+static void (*s_found_fn)(u32 form, u32 mgef);
+void osk_inv_set_found_fn(void (*fn)(u32 form, u32 mgef)) { s_found_fn = fn; }
+
 OskResult osk_inv_use(u32 form) {
     player_init_once();
     if (osk_inv_find(&P.inv, form) < 0) return OSK_ERR_NOT_FOUND;
@@ -1065,8 +1125,15 @@ OskResult osk_inv_use(u32 form) {
         for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS && !(it.flags & 2u); i++)
             if (inv_read_mgef(it.effects[i].mgef, &gm) && gm.flags & OSK_MGEF_F_HOSTILE) resisted = 2;
     }
+    P.inv.revision++; /* (what was drunk a moment ago counts) */
+    effects_begin(form, it.effects, n < OSK_ITEM_EFFECTS ? n : OSK_ITEM_EFFECTS);
     for (u32 i = 0; i < n; i++) consumable_effect(form, &it.effects[i], resisted);
-    if (it.kind == OSK_ITEM_INGREDIENT && n > 0) osk_ingr_learn(form, (1u << n) - 1u);
+    if (it.kind == OSK_ITEM_INGREDIENT && n > 0) { /* 0x6ea720: each that is new is told */
+        const u32 knew = osk_ingr_known(form);
+        osk_ingr_learn(form, (1u << n) - 1u);
+        for (u32 i = 0; s_found_fn && i < n; i++)
+            if (!(knew >> i & 1u)) s_found_fn(form, it.effects[i].mgef);
+    }
     if (it.kind == OSK_ITEM_INGREDIENT && s_learnt_fn) { /* TESV.exe 0x406070: a twentieth of what all its effects cost */
         static OskRecGmstCache c;
         f32 cost = 0.f;
@@ -1561,6 +1628,8 @@ f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 ta
 #define INVT_VER_V3 3u
 #define INVT_VER_V4 4u /* v3 with each item's extra data in place of the charges and poisons by form */
 
+#define INVT_WORN OSK_FOURCC('W', 'O', 'R', 'N') /* behind all the rest since 1.5: what the worn enchantments come to */
+
 /* The levelled lists of a save made before issue #29 was fixed become what they give. */
 u32 inv_unlist(OskInventory *inv) {
     u32 n = 0;
@@ -1590,7 +1659,7 @@ u32 inv_drop_hidden(OskInventory *inv) {
 u32 osk_inv_save(void *dst, u32 cap) {
     player_init_once();
     const u32 n = P.inv.n, nfx = P.nfx, nx = inv_xd_save(P.inv.s, n, NULL);
-    const u32 need = 28u + n * (u32)sizeof(OskInvStack) + nfx * (EFFECT_SAVED + 4u) + nx * INV_XD_SAVED;
+    const u32 need = 28u + n * (u32)sizeof(OskInvStack) + nfx * (EFFECT_SAVED + 4u) + nx * INV_XD_SAVED + 4u + (u32)sizeof P.worn;
     if (cap < need) return 0;
     const u32 star = ((u32)(u8)P.star_soul[0]) | (((u32)(u8)P.star_soul[1]) << 8);
     const u32 head[7] = {INVT_MAGIC, INVT_VER_V4, n, nfx, nx, nfx, star};
@@ -1602,6 +1671,9 @@ u32 osk_inv_save(void *dst, u32 cap) {
     inv_xd_save(P.inv.s, n, p);
     p += nx * INV_XD_SAVED;
     for (u32 i = 0; i < nfx; i++, p += 4) memcpy(p, &P.fx[i].from, 4);
+    const u32 worn = INVT_WORN;
+    INV_PUT(p, worn);
+    INV_PUT(p, P.worn);
     return need;
 }
 
@@ -1634,6 +1706,10 @@ OskResult osk_inv_load(const void *src, u32 size) {
     if (nfx > (ver == INVT_VER_V1 ? MAX_EFFECTS_V1 : MAX_EFFECTS) || nch > MAX_WEAP_CHARGES || np > MAX_WEAP_POISONS || nx > n ||
         size < hs + n * sizeof(OskInvStack) + nfx * fxs + np * ps + nch * sizeof(WeapCharge) + nx * INV_XD_SAVED + from)
         return OSK_ERR_FORMAT;
+    const u32 body = hs + n * (u32)sizeof(OskInvStack) + nfx * fxs + np * ps + nch * (u32)sizeof(WeapCharge) + nx * INV_XD_SAVED + from;
+    u32 worn = 0;
+    if (size - body >= 4u) memcpy(&worn, p + body, 4);
+    if (worn == INVT_WORN && size - body < 4u + (u32)sizeof P.worn) return OSK_ERR_FORMAT;
     p += hs;
     osk_inv_clear(&P.inv);
     memcpy(P.inv.s, p, n * sizeof(OskInvStack));
@@ -1693,5 +1769,9 @@ OskResult osk_inv_load(const void *src, u32 size) {
         take_old_extra(c.form, &c, NULL);
     }
     inv_xd_load(P.inv.s, n, p, nx);
+    memset(P.worn, 0, sizeof P.worn);
+    if (worn == INVT_WORN) memcpy(P.worn, (const u8 *)src + body + 4, sizeof P.worn);
+    for (u32 i = 0; i < MAX_WORN; i++)
+        for (u32 k = 0; k < OSK_ITEM_EFFECTS; k++) if (!(P.worn[i].mag[k] >= 0.f && P.worn[i].mag[k] <= 1e6f)) P.worn[i].form = 0;
     return OSK_OK;
 }

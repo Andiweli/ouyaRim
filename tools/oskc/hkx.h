@@ -55,7 +55,7 @@ public:
 
     // Layout helpers (pointer-size dependent).
     u32 arr_size() const { return ptr_ + 8; }  // hkArray: ptr, int size, int capacityAndFlags
-    u32 refobj_size() const { return ptr_ + 4; }  // hkReferencedObject: vtable, memSizeAndFlags, refCount
+    u32 refobj_size() const { return ptr_ * 2; }  // hkReferencedObject: vtable, memSizeAndFlags, refCount; filled up to a pointer's size
 
 private:
     std::vector<u8> data_;

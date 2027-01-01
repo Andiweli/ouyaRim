@@ -35,9 +35,11 @@
  * streaming is idle (window captures, compare with osk-view via img-diff). T-PARTICLES: optional trailing tokens
  * cell=CELL (interior, x y z cell-local) or world=WRLD (another exterior worldspace) travel there first, as the GPU
  * matrix poses do; "settled" then also waits for the arrival. */
+#include <psp2/appmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
+#include "asset/pak.h"
 #include "asset/resource.h"
 #include "app/app_script.h"
 #include "app/data_check.h"
@@ -45,6 +47,7 @@
 #include "app/route.h"
 #include "app/quality.h"
 #include "app/quality_gfx.h"
+#include "app/vita/boot_film.h"
 #include "app/vita/gpu_matrix.h"
 #include "app/vita/usblink.h"
 #include "audio/audio.h"
@@ -62,9 +65,11 @@
 #include "game/stats.h"
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
+#include "hud/fps.h"
 #include "hud/hud.h"
 #include <osk/hud.h>
 #include "platform/file.h"
+#include "platform/file_list.h"
 #include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/thread.h"
@@ -90,7 +95,7 @@
 
 /* newlib heap for engine CPU-side allocations (pools, metadata, collision, audio, env). GPU memory is
  * separate (gfx pools). Extended memory mode (ATTRIBUTE2=12) leaves room; see HARDWARE_CONSTRAINTS.md. */
-int _newlib_heap_size_user = 160 * 1024 * 1024;
+int _newlib_heap_size_user = 200 * 1024 * 1024;
 
 #define SAVE_DIR "ux0:data/opensk/saves/"
 #define SAVE_DIR_TEST "ux0:data/opensk/saves_test/" /* unattended runs: their autosaves took the place of the player's */
@@ -124,6 +129,27 @@ static void sky_text(int x, int y, u32 rgba, const char *s) {
 static void draw_ui_text(void *user, int x, int y, u32 rgba, const char *s) {
     (void)user;
     sky_text(x, y, rgba, s);
+}
+
+/* Settings > Performance > FPS Counter: small, in the corner nothing else uses, with an outline for snow and sky. */
+static void draw_fps(void) {
+    static const s8 at[5][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {0, 0}};
+    static OskFps f;
+    if (!osk_ui_settings()->fps_counter) {
+        f.since = 0;
+        return;
+    }
+    const int fps = osk_fps_frame(&f, osk_time_us());
+    if (fps < 0) return;
+    char t[16];
+    const int n = snprintf(t, sizeof t, "%d FPS", fps);
+    s_text_list.quad_count = 0;
+    for (u32 i = 0; i < 5; i++)
+        if (osk_hud_text(&s_text_list, "$EverywhereMediumFont", 16.5f, 830.f + (f32)at[i][0], 6.f + (f32)at[i][1], 120.f, 1, i < 4 ? 0xB0000000u : osk_fps_colour(fps), t)) {
+            osk_gfx_debug_text(950 - 12 * n, 8, osk_fps_colour(fps), "%s", t);
+            return;
+        }
+    flush_text_list();
 }
 
 /* ------------------------------------------------------------------ race menu (T-CHARGEN)
@@ -646,6 +672,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->day = F->day;
     c->race_name = race_name;
     c->playtime_ms = osk_app_playtime_ms();
+    c->version = osk_app_version();
     c->quests = osk_quest_app_sys();
     c->skills = osk_app_player_skills(); /* T-SKILLS */
     c->level_up = osk_app_level_up;
@@ -669,6 +696,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->in_faction = osk_app_player_in_faction;
     c->get_av = osk_app_player_get_av;
     c->perks = osk_app_player_perks();
+    osk_app_form_menus(c);
 }
 
 static OskQuality Q; /* what this console draws */
@@ -685,8 +713,11 @@ static void apply_settings(void) {
                        .autosave_minutes = st->autosave_minutes,
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
-    if (!s_q_own && Q.id != (u32)osk_quality_mode(st->mode)) {
-        osk_quality_preset(&Q, osk_quality_mode(st->mode));
+    OskQuality q;
+    osk_quality_preset(&q, osk_quality_mode(st->mode));
+    osk_quality_mountains(&q, st->fine_mountains);
+    if (!s_q_own && memcmp(&q, &Q, sizeof q)) {
+        Q = q;
         OskGfxConfig gc = {0};
         osk_quality_gfx(&Q, &gc);
         osk_gfx_set_detail(&gc);
@@ -694,6 +725,7 @@ static void apply_settings(void) {
         osk_quality_log(&Q, "settings");
     }
     osk_gfx_set_shadows(!st->no_shadows, Q.shadows_live != 0);
+    g_osk_world_clouds = st->mountain_clouds != 0;
 }
 
 /* A save's picture: under a menu that of the world behind it, else the one asked for a moment ago. */
@@ -847,7 +879,7 @@ static int open_train(u32 ref, u32 npc) {
 
 /* A menu with somebody: 1 = opened. */
 static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
-    if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
+    if (menu == OSK_QMENU_CARRY) return osk_ui_open_trade(ref, npc, name);
     if (menu == OSK_QMENU_TRAIN) return open_train(ref, npc);
     if (menu != OSK_QMENU_BARTER) return 0;
     OskMerchantInfo mi;
@@ -1211,6 +1243,17 @@ static int file_present(const char *path) {
     if (osk_file_open(&f, path) != OSK_OK) return 0;
     osk_file_close(&f);
     return 1;
+}
+
+/* The film before the title (boot_film.h): not where the title is skipped or a file drives the game. */
+static u32 boot_film(void) {
+    static const char *const no[] = {"ux0:data/opensk/menus_demo.txt", "ux0:data/opensk/script.txt", "ux0:data/opensk/autoexit.txt"};
+    char path[256];
+    snprintf(path, sizeof path, "%sintro.mp4", osk_data_root());
+    if (!file_present(path)) return 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(no); i++)
+        if (file_present(no[i])) return 0;
+    return boot_skip_title() ? 0 : osk_boot_film_start(path);
 }
 
 /* env.txt: one NAME=VALUE per line, the switches the host tests set as environment variables (OSK_FIGHT_TRACE=1 ...) */
@@ -1605,6 +1648,7 @@ int main(void) {
         else osk_log_set_async(1);
     }
     OSK_LOGI("OpenSK Vita starting");
+    osk_file_list_begin("ux0:data/opensk/"); /* until the title is there */
     env_load();
     if (file_present("ux0:data/opensk/dragon_trace.txt")) setenv("OSK_DRAGON_TRACE", "1", 1); /* for scripts/dragon_trace.py */
     osk_usb_link_start();
@@ -1616,6 +1660,9 @@ int main(void) {
                  cr == OSK_OK ? "ok" : "FAILED", ck.cpu_mhz, ck.bus_mhz, ck.gpu_mhz, ck.gpu_xbar_mhz, ck.batt_pct,
                  ck.charging, ck.batt_temp_raw);
     }
+    if (!file_present("ux0:data/opensk/data_root.txt")) osk_app_read_ahead(osk_data_root());
+
+    const u32 film = boot_film(); /* plays from here on, while the game loads */
 
     /* T-M3 quality profile: ux0:data/opensk/quality.txt ("m1" | "m2" | "m3" [key=value ...]); absent = m3:
      * 60 fps is the shipped setting (m1, 30 fps, only when asked for) */
@@ -1674,6 +1721,7 @@ int main(void) {
     gc.main_gpu_bytes = 96u << 20; /* some 130 MB of main memory are free (the Visuals mode uses the 64 more) */
     gc.clear_rgba = 0xFFCCB39Eu; /* sky-ish until the sky pass lands */
     gc.log_fn = gfx_log;
+    gc.boot_cdram_bytes = film;
     if (osk_gfx_init(&gc) != OSK_OK) {
         OSK_LOGE("gfx init failed");
         osk_log_flush();
@@ -1707,6 +1755,10 @@ int main(void) {
             OSK_LOGI("app: pak folder %s (data_root.txt)", ac.data_root);
         }
     }
+    { /* (a save or a log that will not go onto a full card is told apart by this) */
+        uint64_t size = 0, left = 0;
+        if (sceAppMgrGetDevInfo("ux0:", &size, &left) >= 0) OSK_LOGI("boot: the card has %u of %u MB free", (unsigned)(left >> 20), (unsigned)(size >> 20));
+    }
     /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
     osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
     ac.budget_spare_mb = osk_gfx_spare_mb();
@@ -1730,14 +1782,17 @@ int main(void) {
     rm_art_load(ac.data_root); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
+        if (film) osk_boot_film_wait(1), osk_gfx_boot_over(osk_boot_film_free);
         for (int i = 0; i < 300; i++) {
             osk_gfx_begin_frame();
             osk_gfx_debug_text(16, 16, 0xff4040ffu, "OpenSK: app init failed - copy paks to %s", ac.data_root);
             osk_gfx_end_frame();
         }
+        osk_pak_ahead_end();
         osk_log_flush();
         return 1;
     }
+    osk_pak_ahead_end();
     osk_gfx_set_actor_lod(osk_app_actor_lod_px()); /* T-ACTORLOD */
     { /* T-SNOW: the ramps of the projected-snow table (0 = no snow.osk, or snow.txt 0) */
         u32 nr = 0;
@@ -1955,6 +2010,12 @@ int main(void) {
     remove("ux0:data/opensk/run_done.txt");
     auto_storage_check();
 
+    if (film) { /* loaded: the title comes when the film is over */
+        OskInput held;
+        osk_boot_film_wait(0);
+        osk_gfx_boot_over(osk_boot_film_free);
+        osk_input_poll(&held); /* the button that ended it is none for the menu */
+    }
     int free_cam = 0;
     u64 last = osk_time_us();
     const u64 menu_tour_start = last;
@@ -2000,6 +2061,7 @@ int main(void) {
         }
 
         if (s_ffwd) dt = 1.f / 30.f;
+        if (frame == 2) osk_file_list_end(); /* the first pictures ask for the last switches */
 
         /* T-RT: menus, loading and captures use gfx / the world outside osk_app_frame: serial frames
          * (RaceMenu only reads/writes CPU UI state in rm_frame and syncs via osk_gfx_rt_record before rm_draw). */
@@ -2163,7 +2225,9 @@ int main(void) {
             in.pressed &= ~RM.drain_buttons;
         }
         /* the player's own buttons (settings, Controls), where the game listens and not a menu */
-        if (!route_owns_input && !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active()) osk_ui_controls_apply(&in);
+        const int playing = !route_owns_input && !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active();
+        if (playing) osk_ui_controls_apply(&in);
+        osk_input_touch(osk_ui_controls_touch(playing));
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && /* (Skyrim's
              * "Menu Mode" controls know neither the character menu nor the journal: a conversation is left with CIRCLE) */
@@ -2172,12 +2236,20 @@ int main(void) {
             shortcut = OSK_MENU_SHORTCUT_NONE;
             if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
         }
-        if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses */
+        if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses.
+             * A vampire lord has favorites, his powers; and what opens the character menu opens the form's perks (Dawnguard) */
+            if (ctx.form_tree && (shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_SKILLS)) {
+                osk_ui_open(OSK_UI_SKILLS);
+                osk_app_pause(1);
+                shortcut = OSK_MENU_SHORTCUT_NONE;
+            }
             const int menu = shortcut == OSK_MENU_SHORTCUT_MAGIC || shortcut == OSK_MENU_SHORTCUT_INVENTORY ||
-                             shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2;
-            if (menu || (in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
+                             shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2 ||
+                             shortcut == OSK_MENU_SHORTCUT_MAP || shortcut == OSK_MENU_SHORTCUT_SKILLS;
+            const int favs = ctx.form_powers != NULL;
+            if (menu || (!favs && in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
             if (menu) shortcut = OSK_MENU_SHORTCUT_NONE;
-            in.pressed &= ~(u32)OSK_BTN_UP;
+            if (!favs) in.pressed &= ~(u32)OSK_BTN_UP;
         }
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
@@ -2209,6 +2281,9 @@ int main(void) {
                 osk_ui_open_inventory(); osk_app_pause(1);
             } else if (shortcut == OSK_MENU_SHORTCUT_TWEEN) {
                 osk_ui_open(OSK_UI_TWEEN); osk_app_pause(1);
+            } else if (shortcut == OSK_MENU_SHORTCUT_MAP || shortcut == OSK_MENU_SHORTCUT_SKILLS) {
+                osk_ui_open(shortcut == OSK_MENU_SHORTCUT_MAP ? OSK_UI_MAP : OSK_UI_SKILLS);
+                osk_app_pause(1);
             }
             if (in.pressed & OSK_BTN_UP && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE && !free_cam) {
                 osk_ui_open(OSK_UI_FAVORITES);
@@ -2297,8 +2372,8 @@ int main(void) {
         }
         osk_ui_swf_picture(local);
         OSK_ZONE_END();
-        OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game) */
-        if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
+        OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game); a script's (the first use of a bookshelf) waits for the box that is up, as all below */
+        if (!osk_ui_active() && osk_app_take_loot_request(&loot) &&
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
         u32 furn, who, npc;
@@ -2307,16 +2382,16 @@ int main(void) {
         if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
         else if (am && actor_menu(am, who, npc, name)) osk_app_pause(1);
         u32 lock_ref, lock_level;
-        if (osk_app_take_lock_request(&lock_ref, &lock_level) && !osk_ui_active()) {
+        if (!osk_ui_active() && osk_app_take_lock_request(&lock_ref, &lock_level)) {
             osk_ui_open_lock(lock_ref, lock_level);
             osk_app_pause(1);
         }
         u32 book, book_ref;
         int book_take, book_steal;
-        if (osk_app_take_book_request(&book, &book_ref, &book_take, &book_steal) && !osk_ui_active() &&
+        if (!osk_ui_active() && osk_app_take_book_request(&book, &book_ref, &book_take, &book_steal) &&
             osk_ui_open_book(book, book_ref, book_take, book_steal))
             osk_app_pause(1);
-        if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
+        if (!osk_ui_active() && osk_app_take_use_request(&furn)) use_furniture(furn);
         ui_context(&ctx, F);
         ctx.map_shown = map != NULL;
         ctx.local = map ? osk_app_local_map() : NULL;
@@ -2355,7 +2430,7 @@ int main(void) {
                                       map ? 0.f : seen->weather_precip, seen->weather_spgd_type,
                                       seen->weather_spgd[0], {seen->weather_spgd[1], seen->weather_spgd[2]},
                                       seen->weather_spgd[3], seen->weather_spgd[4], seen->weather_spgd_tex,
-                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}, seen->weather_spgd[9]};
+                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}, seen->weather_spgd[9], seen->weather_roof};
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
@@ -2462,9 +2537,9 @@ int main(void) {
                         osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
                                            (int)i == dv->selected ? ">" : " ", dv->choices[i]);
                 } else if (dv->subtitle && osk_ui_settings()->subtitles_general) {
-                    /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
+                    /* T-HUD: subtitles in the original font and box, the speaker's name before it (bShowSubtitleSpeakerName) */
                     s_text_list.quad_count = 0;
-                    if (osk_hud_subtitle(&s_text_list, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
+                    if (osk_hud_subtitle(&s_text_list, dv->subtitle_speaker, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
                         flush_text_list();
                     else
                         osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
@@ -2481,6 +2556,7 @@ int main(void) {
             osk_ui_draw_status(&ud);
         }
         if (s_backdrop != 1) osk_ui_swf_draw_box();
+        if (s_backdrop != 1 && !quiet) draw_fps();
         if (gm) osk_gpu_matrix_overlay();
         if (rt_frame) osk_gfx_rt_kick(&F->view, &F->draws);
         else osk_gfx_end_frame();

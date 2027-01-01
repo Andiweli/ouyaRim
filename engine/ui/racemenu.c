@@ -144,8 +144,8 @@ static const u8 kBrow[] = {OSK_CG_S_BROW_TYPE, OSK_CG_S_BROW_HEIGHT, OSK_CG_S_BR
 static const u8 kMouth[] = {OSK_CG_S_MOUTH_SHAPE, OSK_CG_S_MOUTH_HEIGHT, OSK_CG_S_MOUTH_FORWARD, OSK_CG_S_LIP_COLOR};
 static const u8 kFacialHair[] = {OSK_CG_S_FACIAL_HAIR, OSK_CG_S_FACIAL_HAIR_COLOR, OSK_CG_S_HAIR_COLOR};
 
-static const char *const kKeys[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz"};
-static const char *const kCyr[] = {"АБВГДЕЁЖЗИЙ", "КЛМНОПРСТУФ", "ХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзий", "клмнопрстуф", "хцчшщъыьэюя"};
+static const char *const kKeys[] = {"1234567890", "ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz"};
+static const char *const kCyr[] = {"1234567890", "АБВГДЕЁЖЗИЙ", "КЛМНОПРСТУФ", "ХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзий", "клмнопрстуф", "хцчшщъыьэюя"};
 static u32 key_rows(const OskRaceMenu *m) { return (u32)(m->cyr_on ? OSK_ARRAY_COUNT(kCyr) : OSK_ARRAY_COUNT(kKeys)) + 1u; }
 static const char *key_row(const OskRaceMenu *m, u32 r) { /* the last: what both have; \t changes the alphabet */
     return r + 1u == key_rows(m) ? (m->cyr ? "-' .\t\b\n" : "-' .\b\n") : m->cyr_on ? kCyr[r] : kKeys[r];

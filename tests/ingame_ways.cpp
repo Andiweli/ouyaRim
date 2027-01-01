@@ -17,10 +17,13 @@ void swinging_wall() {
     const IgV3 kAt[5] = {PLATE, {-80.f, 2400.f, 14.f}, {-110.f, 2360.f, 14.f}, {-60.f, 2440.f, 14.f}, {-130.f, 2420.f, 14.f}};
     int shut_in = 0, struck = 0;
     for (const IgV3 &at : kAt) {
-        ig_stand({-55.f, 2150.f, 14.f}, 0.f), ig_idle(240); // off the plate, until it is back and armed
-        ig_stand({-50.f, 2290.f, 14.f}, 0.f), ig_idle(10);
-        ig_walk_to(PLATE, 20.f, 120);
-        ig_stand(at, 0.f);
+        for (int tries = 0; tries < 4; tries++) {
+            ig_stand({-55.f, 2150.f, 14.f}, 0.f), ig_idle(240); // off the plate, until it is back and armed
+            ig_stand({-50.f, 2290.f, 14.f}, 0.f), ig_idle(10);
+            ig_walk_to(PLATE, 20.f, 120);
+            ig_stand(at, 0.f);
+            if (ig_player().z < 45.f) break; // (else he was put into the wall itself, which somebody else had set off, and stands on it)
+        }
         const IgV3 from = ig_player();
         f32 most = 0.f;
         for (int i = 0; i < 240; i++) {

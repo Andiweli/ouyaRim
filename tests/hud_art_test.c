@@ -265,7 +265,7 @@ int main(void) {
         /* subtitle: centred, bottom aligned, wraps */
         static OskHudList sub;
         memset(&sub, 0, sizeof sub);
-        CHECK(osk_hud_subtitle(&sub, "Hey, you. You're finally awake. You were trying to cross the border, right? Walked "
+        CHECK(osk_hud_subtitle(&sub, NULL, "Hey, you. You're finally awake. You were trying to cross the border, right? Walked "
                                      "right into that Imperial ambush, same as us, and that thief over there.") == 2);
         f32 sx0 = 1e9f, sx1 = -1e9f, sy0 = 1e9f, sy1 = -1e9f;
         for (u32 i = 0; i < sub.quad_count; i++) {
@@ -279,6 +279,17 @@ int main(void) {
         CHECK(sub.quad_count > 100);
         CHECK(fabsf((sx0 + sx1) * 0.5f - OSK_HUD_W * 0.5f) < 12.f && sx1 - sx0 <= 602.f);
         CHECK(sy1 > 440.f && sy1 < 475.f && sy1 - sy0 > 30.f); /* two lines */
+        { /* whose line it is, in grey before it */
+            static OskHudList named;
+            memset(&named, 0, sizeof named);
+            CHECK(osk_hud_subtitle(&named, "Lydia", "Be careful, there's a trap.") == 1);
+            u32 grey = 0, white = 0, name_last = 1;
+            for (u32 i = 0; i < named.quad_count; i++) {
+                if ((named.quads[i].rgba & 0xFFFFFFu) == 0x888888u) grey++, name_last = white == 0;
+                else if (named.quads[i].rgba & 0xFFFFFFu) white++;
+            }
+            CHECK(grey == 5 && white == 24 && name_last); /* no quads for spaces */
+        }
         /* cost accounting */
         u32 draws = 0, nq = 0;
         f32 fill = 0.f;
@@ -288,7 +299,7 @@ int main(void) {
         const f32 h1 = sy1 - sy0;
         osk_hud_set_scale(1.5f, 1.5f);
         memset(&sub, 0, sizeof sub);
-        const int lines = osk_hud_subtitle(&sub, "Hey, you. You're finally awake. You were trying to cross the border, right? "
+        const int lines = osk_hud_subtitle(&sub, NULL, "Hey, you. You're finally awake. You were trying to cross the border, right? "
                                                  "Walked right into that Imperial ambush, same as us, and that thief over there.");
         CHECK(lines >= 2 && lines <= 3);
         sx0 = 1e9f, sx1 = -1e9f, sy0 = 1e9f, sy1 = -1e9f;
@@ -352,6 +363,11 @@ int main(void) {
         s.subtitle = "Hey, you. You're finally awake. You were trying to cross the border, right? Walked right into that "
                      "Imperial ambush, same as us, and that thief over there.";
         for (int i = 0; i < 30; i++) osk_hud_build(&hud, &s, &list);
+        if (getenv("OSK_HUD_PREVIEW_SPEAKER")) { /* what somebody nearby says, the name before it */
+            s.subtitle = NULL;
+            for (int i = 0; i < 30; i++) osk_hud_build(&hud, &s, &list);
+            osk_hud_subtitle(&list, getenv("OSK_HUD_PREVIEW_SPEAKER"), getenv("OSK_HUD_PREVIEW_SUBTITLE"));
+        }
     }
     const char *pv = getenv("OSK_HUD_PREVIEW");
     if (pv) {

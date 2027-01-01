@@ -1,6 +1,7 @@
 /* What somebody from a levelled list wears and holds (inventory.h): the rules of the converter's 'NPCA' and 'ATTA'
  * (tools/oskc/actor_records.cpp, package_records.cpp), on what the lists give at the level it is met at. */
 #include "inventory/inv_internal.h"
+#include "asset/pak.h"
 
 #include <osk/anim.h>
 
@@ -10,9 +11,9 @@
 #define SHIELD_SLOT 0x200u
 #define BODY_SLOT 0x4u
 
-/* Is it still on somebody who was robbed? */
+/* Is it still on somebody who was robbed? What is not playable nobody can take (the hole in a Briarheart's chest). */
 static int left(const OskDressWho *w, u32 form, OskDress *o) {
-    if (!w->left || (osk_loot_has(w->ref, form) && !osk_loot_laid(w->ref, form))) return 1; /* (what was put with a body lies there, its own kind as well) */
+    if (!w->left || !osk_item_shown(form) || (osk_loot_has(w->ref, form) && !osk_loot_laid(w->ref, form))) return 1; /* (what was put with a body lies there, its own kind as well) */
     o->missing++;
     return 0;
 }
@@ -82,7 +83,7 @@ static void put_on(const OskDressWho *w, const OskRecArmo *p, OskDress *o, u8 pr
 
 static const char *bone_for(u8 anim) {
     static const char *const kBone[10] = {NULL, "WeaponSword", "WeaponDagger", "WeaponAxe", "WeaponMace", "WeaponBack", "WeaponBack",
-                                          "WeaponBow", NULL, "WeaponCrossBow"};
+                                          "WeaponBow", NULL, "WeaponBow"};
     return anim < 10 ? kBone[anim] : NULL;
 }
 static void hold(OskDress *o, u64 key, const char *bone, u32 form) {
@@ -101,7 +102,7 @@ static u64 shield_key(u32 form) {
     return 0;
 }
 /* The one that hurts most, a bow for who fights with one; then the best shield with a one-handed weapon, the best arrows with
- * a bow. The first of equals. */
+ * a bow, the best bolts (AMMO without "non-bolt") with a crossbow. The first of equals. */
 static int arm_weapon(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
     OskItemInfo best[2], it;
     int have[2] = {0, 0};
@@ -120,7 +121,7 @@ static int arm_weapon(const OskDressWho *w, const u32 *form, u32 n, OskDress *o)
     u64 key = 0;
     if (b) {
         for (u32 i = 0; i < n; i++)
-            if (osk_items_kind(form[i]) == OSK_ITEM_AMMO && osk_items_get(form[i], &it) && (!with || it.damage > top)) with = form[i], top = it.damage;
+            if (osk_items_kind(form[i]) == OSK_ITEM_AMMO && osk_items_get(form[i], &it) && !(wp->anim_type == 9 && it.flags & 4u) && (!with || it.damage > top)) with = form[i], top = it.damage;
         if (with) hold(o, 0, NULL, o->ammo = with);
     } else if (wp->anim_type <= 4 && !(o->covered & SHIELD_SLOT)) {
         for (u32 i = 0; i < n; i++) {
@@ -162,6 +163,32 @@ static u32 better(const OskDressWho *w, u32 *piece, u32 n) {
     }
     return n;
 }
+/* What a script puts on somebody goes over whatever is in its places (the dress an adopted child was given). */
+static int shown(u32 form) {
+    OskRecArmo p;
+    OskRecArma a;
+    u32 ad[24];
+    const u32 n = osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), form, &p, sizeof p) ? osk_rec_lookup_list(inv_tab(INV_TAB_ARMO), p.addons, 1, ad, 24) : 0;
+    for (u32 i = 0; i < n; i++)
+        if (osk_rec_lookup_row(inv_tab(INV_TAB_ARMA), ad[i], &a, sizeof a) && (osk_assets_find(a.model_key[0], NULL) || osk_assets_find(a.model_key[1], NULL))) return 1;
+    return 0;
+}
+static u32 scripts_say(const OskDressWho *w, u32 *piece, u32 n) {
+    for (u32 g = 0; g < w->on_n; g++) {
+        OskRecArmo p, q;
+        u32 k = 0;
+        if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), w->on[g], &p, sizeof p) || shield_key(w->on[g]) || !shown(w->on[g])) continue;
+        for (u32 i = 0; i < n; i++)
+            if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), piece[i], &q, sizeof q) || !(q.biped_flags & p.biped_flags)) piece[k++] = piece[i];
+        n = k;
+        if (n < OSK_DRESS_WORN) piece[n++] = w->on[g];
+    }
+    return n;
+}
+static int is_off(const OskDressWho *w, u32 form) {
+    for (u32 g = 0; form && g < w->off_n; g++) if (w->off[g] == form) return 1;
+    return 0;
+}
 static int is_given(const OskDressWho *w, u32 form) {
     for (u32 g = 0; form && g < w->given_n; g++) if (w->given[g] == form) return 1;
     return 0;
@@ -174,11 +201,11 @@ int osk_loot_dress(const OskDressWho *w, OskDress *o) {
     u32 n = inv_roll_person(w->inventory, w->ref, w->level, form, ROLLED, &outfit);
     for (u32 i = outfit; i < n; i++) { /* two pieces for one place: the first */
         OskRecArmo p;
-        if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), form[i], &p, sizeof p) || p.biped_flags & taken) continue;
+        if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), form[i], &p, sizeof p) || p.biped_flags & taken || is_off(w, form[i])) continue;
         taken |= p.biped_flags;
         if (left(w, form[i], o) && own < OSK_DRESS_WORN) o->wears[own++] = form[i];
     }
-    o->wears_n = better(w, o->wears, own);
+    o->wears_n = scripts_say(w, o->wears, better(w, o->wears, own));
     for (u32 i = 0; i < o->wears_n; i++) {
         OskRecArmo p;
         if (!osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), o->wears[i], &p, sizeof p)) continue;

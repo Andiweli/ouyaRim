@@ -10,6 +10,7 @@
 
 #include <osk/types.h>
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -60,6 +61,7 @@ struct Plugin {
     std::vector<std::string> masters;
     u16 load_index = 0;
     std::vector<u16> master_load_index;  // master i -> load index
+    bool special_edition = false;        // one of the game's own plugins, from the Special Edition
 
     bool localized() const { return (header_flags & REC_LOCALIZED) != 0; }
     ~Plugin();
@@ -181,9 +183,19 @@ private:
     std::unordered_map<u32, u32> winner_;
     StringTables *strings_ = nullptr;
     u64 groups_ = 0;
-    mutable u64 inflated_bytes_ = 0;
+    mutable std::atomic<u64> inflated_bytes_{0};  // (records are read by several threads)
     mutable std::unordered_map<u32, std::unordered_map<std::string, u32>> edid_cache_;
 };
+
+// The Special Edition's own plugins (esm_se.cpp): ids the 2011 ones don't have; which records the reader passes over; the
+// 2011 form for the few new ones that stand in for an old one.
+bool special_edition_plugin(const std::string &plugin, u16 form_version);
+bool special_edition_id(const std::string &plugin, u32 id);
+bool special_edition_extra(const std::string &plugin, u32 id, u32 type);
+u32 special_edition_old(u32 form_id);
+bool special_edition_changed(u32 type);  // records of which some hold other values than in 2011
+// Puts the 2011 values into such a record of `plugin`; the subrecords point into memory of the caller's own.
+void special_edition_values(const std::string &plugin, u32 id, u32 type, std::vector<Subrecord> &subs);
 
 // Normalise a data-relative asset path: lowercase, '/' separators, strip leading "data/" and '/',
 // and prefix `root` ("meshes/" or "textures/") if not already present.

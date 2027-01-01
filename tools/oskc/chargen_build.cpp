@@ -261,7 +261,10 @@ struct Db {
             if (kv.second.rnam) kv.second.races = flst[kv.second.rnam];
         // UI words from the Interface translation file (UTF-16)
         std::vector<u8> tr;
-        if (oska::read_file_nocase(o.data_dir, "Interface/Translate_" + o.lang + ".txt", tr)) read_words(tr, translate);
+        const std::string words = "Interface/Translate_" + o.lang + ".txt";
+        oska::BsaSet menus; // (where the Special Edition has it)
+        if (oska::read_file_nocase(o.data_dir, words, tr) || (oska::special_edition(o.data_dir) && menus.add(o.data_dir + "/Skyrim - Interface.bsa") && menus.extract(words, tr)))
+            read_words(tr, translate);
         return true;
     }
 

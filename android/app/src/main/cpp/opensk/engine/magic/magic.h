@@ -197,6 +197,7 @@ typedef struct OskMagicSpell {
     u32 equip;               /* ETYP form (OSK_EQUP_*) */
     u32 flags;
     f32 charge_time;
+    f32 range;               /* SPIT, feet: how far away a rune or a summon goes (0: 5000 units) */
     f32 base_cost;           /* cost (concentration: per second): the sum of the effects' costs, or SPIT's when it is set by hand */
     s16 skill;               /* governing skill actor value of the first applied effect (-1 none) */
     u16 effect_count;

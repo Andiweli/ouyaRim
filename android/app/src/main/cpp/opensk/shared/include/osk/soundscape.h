@@ -19,6 +19,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SSC_MAGIC OSK_FOURCC('O', 'S', 'S', 'C')
 #define OSK_SSC_VERSION 1
@@ -390,5 +391,7 @@ static inline u64 osk_ssc_hour_bit(f32 hour) {
     if (h > 47) h = 47;
     return 1ull << h;
 }
+
+#include <osk/le_end.h>
 
 #endif

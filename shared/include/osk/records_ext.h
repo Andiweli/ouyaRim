@@ -190,6 +190,14 @@ typedef struct OskRecPlcm {
     u32 model_key_hi;
 } OskRecPlcm;              /* 12 B */
 
+/* ---------------- NODE: where a script hangs things (records.osk) ----------------
+ * key = ACTI, row = OskRecList: OskRecNodeAt[], the nodes of its model that ObjectReference.MoveToNode is given - a weapon rack's
+ * "SwordPivot01" .., an exploding spider's egg's "SpiderLoc01" .. . Additive (records format 31). */
+typedef struct OskRecNodeAt {
+    u32 name;              /* osk_anim_name_hash */
+    f32 m[12];             /* row-major 3x4, in the model's space */
+} OskRecNodeAt;            /* 52 B */
+
 /* ---------------- PRKE: perk entry points ----------------
  * PRKE (type, rank, priority), DATA (by type), PRKC tab + CTDA conditions, EPFT / EPF2 / EPF3 / EPFD, PRKF (end). */
 enum { OSK_PERK_ENTRY_QUEST = 0, OSK_PERK_ENTRY_ABILITY = 1, OSK_PERK_ENTRY_POINT = 2 };

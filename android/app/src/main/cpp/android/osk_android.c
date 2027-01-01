@@ -78,7 +78,8 @@ static int copy_file(const char *from, const char *to) {
     }
     return ok;
 }
-/* The first start takes the saves from the console's storage along (they stay there too). Any trouble: they are used where they are. */
+/* The first start takes the saves along, from "ouyaRim" when the data are in a folder of their own beside it, else from the console's
+ * storage (they stay there too). Any trouble: they are used where they are. */
 static void saves_to_usb(void) {
     char dir[300], tmp[300], from[300], a[600], b[600];
     if (!strcmp(s_write_dir, s_pak_dir)) return;
@@ -89,6 +90,10 @@ static void saves_to_usb(void) {
     snprintf(from, sizeof from, "%ssaves", s_write_dir);
     if (access(dir, F_OK) != 0) {
         int n = 0;
+        const char *last = strrchr(s_pak_dir, '/'), *name = last; /* (it ends with one) */
+        while (name > s_pak_dir && name[-1] != '/') name--;
+        snprintf(a, sizeof a, "%.*souyaRim/saves", (int)(name - s_pak_dir), s_pak_dir);
+        if (!strncmp(name, "ouyaRim-", 8) && access(a, F_OK) == 0) snprintf(from, sizeof from, "%s", a);
         if (mkdir(tmp, 0775) != 0 && errno != EEXIST) { LOGI("saves: cannot write to %s", s_pak_dir); return; }
         DIR *d = opendir(from);
         for (struct dirent *e; d && (e = readdir(d));) {

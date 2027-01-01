@@ -1,5 +1,6 @@
 #include "asset/pak.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "asset/asset_shim.h"
@@ -15,19 +16,10 @@ static inline u64 seen_hash(u64 key) {
     return key ^ (key >> 29);
 }
 
-OskPak *osk_pak_mount(const char *path) {
-    for (u32 i = 0; i < g_mount_count; i++)
-        if (!strcmp(g_mounts[i]->path, path)) {
-            g_mounts[i]->refs++;
-            return g_mounts[i];
-        }
-    if (g_mount_count >= OSK_PAK_MAX_MOUNTS) {
-        OSK_LOGE("pak: too many mounts (%u) for %s", g_mount_count, path);
-        return NULL;
-    }
+OskPak *osk_pak_load(const char *path, int quiet) {
     OskShimFile f;
     if (oskshim_file_open(&f, path) != OSK_OK) {
-        OSK_LOGE("pak: cannot open %s", path);
+        if (!quiet) OSK_LOGE("pak: cannot open %s", path);
         return NULL;
     }
     OskPakHeader h;
@@ -75,7 +67,27 @@ OskPak *osk_pak_mount(const char *path) {
         p->seen[b0 >> 5] |= 1u << (b0 & 31u);
         p->seen[b1 >> 5] |= 1u << (b1 & 31u);
     }
-    g_mounts[g_mount_count++] = p;
+    return p;
+}
+
+void osk_pak_drop(OskPak *pak) {
+    oskshim_file_close(&pak->file);
+    oskshim_free(pak);
+}
+
+OskPak *osk_pak_mount(const char *path) {
+    for (u32 i = 0; i < g_mount_count; i++)
+        if (!strcmp(g_mounts[i]->path, path)) {
+            g_mounts[i]->refs++;
+            return g_mounts[i];
+        }
+    if (g_mount_count >= OSK_PAK_MAX_MOUNTS) {
+        OSK_LOGE("pak: too many mounts (%u) for %s", g_mount_count, path);
+        return NULL;
+    }
+    OskPak *p = osk_pak_ahead_take(path);
+    if (!p) osk_pak_ahead_mine(path, p = osk_pak_load(path, 0));
+    if (p) g_mounts[g_mount_count++] = p;
     return p;
 }
 
@@ -87,8 +99,7 @@ void osk_pak_unmount(OskPak *pak) {
         g_mount_count--;
         break;
     }
-    oskshim_file_close(&pak->file);
-    oskshim_free(pak);
+    osk_pak_drop(pak);
 }
 
 void osk_pak_unmount_all(void) {
@@ -136,5 +147,22 @@ OskPak *osk_pak_mounted(u32 i) { return i < g_mount_count ? g_mounts[i] : NULL; 
 s64 osk_pak_read_sync(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size) {
     if (!pak || !e || (u64)offset + size > e->size) return OSK_ERR_GENERIC;
     if (e->flags & OSK_PAK_F_LZ4) return OSK_ERR_UNSUPPORTED;
-    return oskshim_file_read_at((OskShimFile *)&pak->file, dst, size, e->offset + offset);
+    OskPak *p = (OskPak *)pak;
+    atomic_fetch_add(&p->ram_users, 1u);
+    const u8 *ram = atomic_load(&p->ram);
+    if (ram) memcpy(dst, ram + e->offset + offset, size);
+    atomic_fetch_sub(&p->ram_users, 1u);
+    return ram ? (s64)size : oskshim_file_read_at(&p->file, dst, size, e->offset + offset);
+}
+
+void *osk_pak_read_new(OskPak *pak, const OskPakEntry *e) {
+    if (!pak || !e) return NULL;
+    void *p = osk_pak_ahead_entry(pak, e->key);
+    if (p) return p;
+    p = malloc(e->size ? e->size : 1u);
+    if (p && osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) {
+        free(p);
+        p = NULL;
+    }
+    return p;
 }

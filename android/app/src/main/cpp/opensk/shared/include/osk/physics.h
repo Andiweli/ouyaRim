@@ -18,12 +18,14 @@
 #define OSK_PHYSICS_FORMAT_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_PHYSICS_KEY_PATH "physics/bodies.bin"
 #define OSK_PHYSICS_MAGIC OSK_FOURCC('O', 'S', 'K', 'Y')
 #define OSK_PHYSICS_VERSION 3u /* 2: compound bodies (pieces); 3: STAT/SCOL fixed_base + DisableHavokOnLoad fixed_ref */
 #define OSK_PHYS_MAX_VERTS 32u
 #define OSK_PHYS_MAX_PLANES 48u
+#define OSK_PHYS_MAX_PIECES 24u /* of a hollow shape: a bucket has ten staves and a bottom, a kettle seventeen */
 
 /* Native Skyrim LE Havok constants (TESV.exe):
  *   fMoveLimitMass:HAVOK = 95.0 kg (0x0123e34c -> 0x012d1c78, checked in 0x00d1a206 & 0x00d635c1)
@@ -62,5 +64,7 @@ typedef struct OskPhysBody {
                               * bucket): its planes are N groups, each a marker {0, 0, 0, count} and then count planes */
 } OskPhysBody;
 OSK_STATIC_ASSERT(sizeof(OskPhysBody) == 112, "OskPhysBody size");
+
+#include <osk/le_end.h>
 
 #endif

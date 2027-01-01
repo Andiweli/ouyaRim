@@ -8,6 +8,7 @@
 #include "env_convert.h"
 #include "world_bsa_list.h"
 #include "world_math.h"
+#include "bsa.h"
 #include "util.h"
 
 #include "common/pak_writer.h"
@@ -172,11 +173,8 @@ int main(int argc, char **argv) {
 
     // Which referenced textures exist in the archives (for the texture converter and as a path check).
     std::vector<std::string> listed;
-    for (const std::string &n : oska::list_dir(data_dir)) {
-        if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0)
-            if (!world::bsa_list_files(data_dir + "/" + n, listed, &err))
-                std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
-    }
+    for (const std::string &n : oska::all_archives(data_dir))
+        if (!world::bsa_list_files(data_dir + "/" + n, listed, &err)) std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
     std::unordered_set<u64> have;
     for (const auto &f : listed) have.insert(osk_path_key(f.c_str()));
     std::string needed;

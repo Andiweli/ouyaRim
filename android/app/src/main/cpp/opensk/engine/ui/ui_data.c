@@ -1,13 +1,18 @@
 /* See ui_data.h. */
 #include "ui/ui_data.h"
 
+#include "core/letters.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
+#include "game/perk_engine.h"
+#include "quest/quest.h"
+#include "ui/ui_swf_int.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[96];
 static struct { u32 fcc; u8 idx; } s_tab_cache[64];
@@ -34,6 +39,8 @@ const OskRecLookup *ui_tab(const char type[5]) {
 }
 static struct { const char *name; char text[384]; } s_text[112];
 #include "ui/ui_say.inc.h"
+#include "ui/ui_own.inc.h"
+#ifdef OSK_ANDROID
 #include "ui/ui_say_lang.inc.h"
 /* What the language of the data calls it, NULL = nothing: the game has no name for its language, but a word for "Yes". */
 static const char *say_own(const char *en) {
@@ -45,6 +52,7 @@ static const char *say_own(const char *en) {
     }
     return NULL;
 }
+#endif
 static char *s_said[OSK_ARRAY_COUNT(k_say)]; /* "" = as in the code */
 static u16 s_say_head[64], s_say_next[OSK_ARRAY_COUNT(k_say)]; /* 1 + index, by length and first letter */
 static int s_say_ready;
@@ -58,6 +66,31 @@ static int same_values(const char *a, const char *b) { /* both take the same val
     }
 }
 static u32 say_slot(const char *s, size_t n) { return (u32)(n * 7u + (u8)s[0] + 3u * (u8)s[n - 1u]) & 63u; }
+static int s_own_lang = -1; /* not looked for yet */
+/* Every letter is there: those of Chinese and Japanese are in a file with the letters the data needs (core/letters.h). */
+static int own_shown(const char *s) {
+    for (const u8 *p = (const u8 *)s; *p; p++)
+        if (*p >= 0xE3u && p[1] && p[2]) { /* U+3000 and up */
+            OskLetterPic pic;
+            if (!osk_letters_get((*p & 15u) << 12 | (p[1] & 63u) << 6 | (p[2] & 63u), 20.f, 20.f, &pic)) return 0;
+            p += 2;
+        }
+    return 1;
+}
+static const char *own_say(const char *en) {
+    u32 i = 0;
+    while (i < OSK_ARRAY_COUNT(k_own) && strcmp(k_own[i][OWN_EN], en)) i++;
+    if (i == OSK_ARRAY_COUNT(k_own)) return en;
+    if (s_own_lang < 0) {
+        if (!ui_tab("GMST")) return en;
+        s_own_lang = OWN_EN;
+        for (int l = OWN_EN + 1; l < OWN_LANGS && !s_own_lang; l++)
+            for (u32 k = 0; k < OSK_ARRAY_COUNT(k_own_known); k++)
+                if (!strcmp(ui_say(k_own_known[k]), k_own_lang[l][k])) s_own_lang = l;
+    }
+    const char *t = k_own[i][s_own_lang];
+    return t && own_shown(t) ? t : en;
+}
 const char *ui_say(const char *en) {
     const size_t n = en ? strlen(en) : 0;
     if (n < 2u || n > 400u) return en;
@@ -78,7 +111,10 @@ const char *ui_say(const char *en) {
             if (!ui_tab("GMST")) return en;
             if (k_say[k - 1u].gmst[0] == '=') { /* our own words (ui_say_de.inc.h) */
                 const char *own = strcmp(ui_text("sYesText", ""), "Ja") ? "" : k_say[k - 1u].gmst + 1;
+#ifdef OSK_ANDROID
                 if (!own[0] && say_own(en)) own = say_own(en);
+#endif
+                if (!own[0]) own = own_say(en);
                 if (!(s_said[k - 1u] = strdup(same_values(en, own) ? own : ""))) return en;
                 return s_said[k - 1u][0] ? s_said[k - 1u] : en;
             }
@@ -94,9 +130,12 @@ const char *ui_say(const char *en) {
         }
         return s_said[k - 1u][0] ? s_said[k - 1u] : en;
     }
-    return en;
+    return own_say(en);
 }
+static u32 s_list;
 void ui_data_reset(void) {
+    s_own_lang = -1;
+    s_list = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
         if (s_tab[i].open) osk_rec_lookup_close(&s_tab[i].t);
     }
@@ -135,13 +174,28 @@ static void str_in(const char *pool, OskRecStr s, char *out, u32 cap) {
 void ui_strp(OskRecStr s, char *out, u32 cap) { str_in("STRP", s, out, cap); }
 void ui_stru(OskRecStr s, char *out, u32 cap) { str_in("STRU", s, out, cap); }
 
+int ui_cond_player(const struct OskQuestSys *qs, const u32 c[8]) {
+    char name[96] = "";
+    if (!qs) return 0;
+    if ((c[2] & 0xffffu) == 629u) ui_stru((OskRecStr)c[4], name, sizeof name); /* GetVMQuestVariable */
+    return osk_quest_cond_ctda((struct OskQuestSys *)qs, c, name[0] ? name : NULL);
+}
 static u32 forms_in(const OskRecLookup *t, OskRecList l, u32 *out, u32 cap) { return t ? osk_rec_lookup_list(t, l, 1, out, cap) : 0; }
+/* The last list asked for: the gift menu asks one for everything the player carries, and what an adopted child likes is 615 long
+ * (64 were read once: of all daggers only the Daedric one was among them). */
+#define LIST_MAX 1024u
+static u32 s_list_of[LIST_MAX], s_list_n, s_list;
 int ui_item_in_list(u32 item, const char type[5], u32 flst) {
     OskRecItem it;
     OskRecList l;
-    u32 kw[16], of[64];
-    if (!ui_row("FLST", flst, &l, sizeof l)) return 0;
-    const u32 n = forms_in(ui_tab("FLST"), l, of, 64);
+    u32 kw[16];
+    if (!flst) return 0;
+    if (s_list != flst) {
+        if (!ui_row("FLST", flst, &l, sizeof l)) return 0;
+        s_list = flst;
+        s_list_n = forms_in(ui_tab("FLST"), l, s_list_of, LIST_MAX);
+    }
+    const u32 n = s_list_n, *of = s_list_of;
     u8 row[96];
     if (!ui_row(type, item, row, sizeof row)) return 0;
     memcpy(&it, row, sizeof it);
@@ -201,8 +255,11 @@ static void numberf(Out *o, f32 v) {
     number(o, b, (u32)snprintf(b, sizeof b, "%d", (int)(v + 0.5f)));
 }
 
-/* A description: <mag>, <dur> and <area> are the effect's (NULL: 0), any other number in <> is meant to stand out. */
+/* A description: <mag>, <dur> and <area> are the effect's (NULL: 0; nothing where it has none), <Global=Name> a global's value, any
+ * other word or number in <> is meant to stand out (TESV.exe 0x86db50). */
 static void sentence(Out *o, const char *t, const UiEffect *e) {
+    OskRecMgef m;
+    if (!e || !ui_row("MGEF", e->mgef, &m, sizeof m)) memset(&m, 0, sizeof m);
     for (const char *p = t; *p;) {
         const char *a = strchr(p, '<'), *b = a ? strchr(a, '>') : NULL;
         if (!b) {
@@ -210,10 +267,16 @@ static void sentence(Out *o, const char *t, const UiEffect *e) {
             break;
         }
         put(o, p, (u32)(a - p));
-        if (!strncmp(a, "<mag>", 5) || !strncmp(a, "<Mag>", 5)) numberf(o, e ? e->mag : 0.f);
-        else if (!strncmp(a, "<dur>", 5) || !strncmp(a, "<Dur>", 5)) numberf(o, e ? (f32)e->dur : 0.f);
-        else if (!strncmp(a, "<area>", 6)) numberf(o, e ? (f32)e->area : 0.f);
-        else number(o, a + 1, (u32)(b - a - 1));
+        if (!strncasecmp(a, "<mag>", 5)) {
+            if (!(m.flags & OSK_MGEF_F_NO_MAGNITUDE)) numberf(o, e ? e->mag : 0.f);
+        } else if (!strncasecmp(a, "<dur>", 5)) {
+            if (!(m.flags & OSK_MGEF_F_NO_DURATION)) numberf(o, e ? (f32)e->dur : 0.f);
+        } else if (!strncasecmp(a, "<area>", 6)) {
+            if (!(m.flags & OSK_MGEF_F_NO_AREA)) numberf(o, e ? (f32)e->area : 0.f);
+        } else if (!strncasecmp(a, "<global=", 8)) {
+            f32 v = 0.f;
+            if (ui_swf.ctx && ui_swf.ctx->quests && osk_quest_global_named(ui_swf.ctx->quests, a + 8, (u32)(b - a - 8), &v)) numberf(o, v);
+        } else number(o, a + 1, (u32)(b - a - 1));
         p = b + 1;
     }
 }
@@ -232,35 +295,49 @@ void ui_desc_text_u(OskRecStr s, char *out, u32 cap) {
     sentence(&o, t, NULL);
 }
 
-u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap) {
+/* The effects' own sentences; only where none has one, all their names: "+3 Fire hazard 12 secs. ..." (TESV.exe 0x86c3d0, 0x86dfc0). */
+u32 ui_effects_text(u32 item, const UiEffect *raw, u32 n, char *out, u32 cap) {
     Out o = {out, 0, cap};
+    UiEffect e[8];
+    const struct OskPerkOwner *perks = ui_swf.ctx ? ui_swf.ctx->perks : NULL;
+    n = n < OSK_ARRAY_COUNT(e) ? n : OSK_ARRAY_COUNT(e);
+    for (u32 i = 0; i < n; i++) { /* as strong as he makes it */
+        e[i] = raw[i];
+        if (!perks || !item) continue;
+        e[i].mag = osk_perk_value3(perks, OSK_EP_MOD_SPELL_MAGNITUDE, item, 0, e[i].mag);
+        e[i].dur = (u32)(osk_perk_value3(perks, OSK_EP_MOD_SPELL_DURATION, item, 0, (f32)e[i].dur) + 0.5f);
+    }
     u32 shown = 0;
     out[0] = 0;
-    for (u32 i = 0; i < n; i++) {
-        OskRecMgef m;
-        OskRecMgtx x;
-        char t[512];
-        if (!ui_row("MGEF", e[i].mgef, &m, sizeof m) || (m.flags & OSK_MGEF_F_HIDE_IN_UI)) continue;
-        t[0] = 0;
-        if (ui_row("MGTX", e[i].mgef, &x, sizeof x)) ui_stru(x.desc, t, sizeof t);
-        if (shown++) put(&o, " ", 1);
-        if (!t[0]) { /* no sentence: "+3 Fire hazard 12 secs" */
-            if (!(m.flags & OSK_MGEF_F_NO_MAGNITUDE) && e[i].mag > 0) {
-                put(&o, m.flags & OSK_MGEF_F_DETRIMENTAL ? "-" : "+", 1);
-                numberf(&o, e[i].mag);
-                put(&o, " ", 1);
+    for (int names = 0; names < 2 && !shown; names++)
+        for (u32 i = 0; i < n; i++) {
+            OskRecMgef m;
+            OskRecMgtx x;
+            char t[512], b[24];
+            if (!ui_row("MGEF", e[i].mgef, &m, sizeof m) || (m.flags & OSK_MGEF_F_HIDE_IN_UI)) continue;
+            t[0] = 0;
+            if (!names) {
+                if (ui_row("MGTX", e[i].mgef, &x, sizeof x)) ui_stru(x.desc, t, sizeof t);
+                if (!t[0]) continue;
+                if (shown++) put(&o, " ", 1);
+                sentence(&o, t, &e[i]);
+                continue;
             }
+            if (shown++) put(&o, ". ", 2);
+            if (lrintf(e[i].mag)) number(&o, b, (u32)snprintf(b, sizeof b, "+%d", (int)lrintf(e[i].mag))), put(&o, " ", 1);
             ui_strp(m.name, t, sizeof t);
             put(&o, t, (u32)strlen(t));
-            if (!(m.flags & OSK_MGEF_F_NO_DURATION) && e[i].dur) {
+            if (e[i].dur) {
+                const f32 one = e[i].dur >= 3600 ? 3600.f : e[i].dur >= 60 ? 60.f : 1.f, v = (f32)e[i].dur / one;
+                const char *unit = one > 60.f  ? (v == 1.f ? ui_text("sEffectsListDisplayHour", "hour") : ui_text("sEffectsListDisplayHours", "hours"))
+                                   : one > 1.f ? (v == 1.f ? ui_text("sEffectsListDisplayMin", "min") : ui_text("sEffectsListDisplayMins", "mins"))
+                                               : (v == 1.f ? ui_text("sEffectsListDisplaySec", "sec") : ui_text("sEffectsListDisplaySecs", "secs"));
                 put(&o, " ", 1);
-                numberf(&o, (f32)e[i].dur);
-                put(&o, " secs", 5);
+                number(&o, b, (u32)snprintf(b, sizeof b, "%.0f", (double)v));
+                put(&o, " ", 1);
+                put(&o, unit, (u32)strlen(unit));
             }
-            continue;
         }
-        sentence(&o, t, &e[i]);
-    }
     return shown;
 }
 
@@ -305,18 +382,20 @@ u32 ui_ench_effects(u32 ench, UiEffect *out, u32 cap) {
     return n;
 }
 
-static u32 perk_prev_rank(u32 perk) {
+/* The tree a perk is in (0 none) and the rank before it. */
+static u32 perk_tree(u32 perk, u32 *before) {
     const OskRecLookup *pt = ui_tab("PTRE");
     if (!pt || !perk) return 0;
-    for (u32 k = 0; k < OSK_SKILL_COUNT; k++) {
+    for (u32 k = 0; k < OSK_SKILL_COUNT + 2u; k++) {
         OskRecTree row;
         u32 raw[24][6];
-        if (!ui_row("PTRE", 0x44Cu + k, &row, sizeof row)) continue;
+        const u32 tree = k < OSK_SKILL_COUNT ? 0x44Cu + k : k == OSK_SKILL_COUNT ? UI_TREE_WEREWOLF : UI_TREE_VLORD;
+        if (!ui_row("PTRE", tree, &row, sizeof row)) continue;
         const u32 n = osk_rec_lookup_list(pt, row.nodes, 6, raw[0], 24);
         for (u32 i = 0; i < n; i++) {
             u32 cur = raw[i][1], prev = 0;
             for (int r = 0; cur && r < 8; r++) {
-                if (cur == perk) return prev;
+                if (cur == perk) { *before = prev; return tree; }
                 OskRecPerk p;
                 if (!ui_row("PERK", cur, &p, sizeof p)) break;
                 prev = cur;
@@ -327,6 +406,8 @@ static u32 perk_prev_rank(u32 perk) {
     return 0;
 }
 
+u32 ui_perk_tree(u32 perk) { u32 before; return perk_tree(perk, &before); }
+
 int ui_perk_check(u32 perk, const OskPlayerSkills *skills, int (*has_perk)(u32), f32 *need_skill, u32 *need_perk) {
     if (need_skill) *need_skill = 0.f;
     if (need_perk) *need_perk = 0u;
@@ -335,7 +416,8 @@ int ui_perk_check(u32 perk, const OskPlayerSkills *skills, int (*has_perk)(u32),
     OskRecPerk p;
     if (!perk || !ui_row("PERK", perk, &p, sizeof p)) return 0;
     /* Enforce multi-rank NNAM chain order (fixes Skyrim.esm quirks like Experimenter Rank 3 checking Rank 1). */
-    const u32 prev = perk_prev_rank(perk);
+    u32 prev = 0;
+    (void)perk_tree(perk, &prev);
     int ok = 1;
     if (prev && !(has_perk && has_perk(prev))) {
         ok = 0;

@@ -1,0 +1,10 @@
+# Bows and crossbows with a skeleton of their own
+[Dawnguard.esm]
+meshes/dlc01/weapons/auriel/aurielsbow.nif
+meshes/dlc01/weapons/dragonbone/bow.nif
+meshes/dlc01/weapons/crossbow/crossbow.nif
+meshes/dlc01/weapons/dwarven crossbow/dwarvencrossbow.nif
+[Dragonborn.esm]
+meshes/dlc02/weapons/dwarven/dwarvenbowkarztev01.nif
+meshes/dlc02/weapons/nordic/nordicbow.nif
+meshes/dlc02/weapons/stahlrim/stahlrimbow.nif

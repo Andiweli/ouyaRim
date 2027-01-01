@@ -3,6 +3,7 @@
 #ifndef OSK_GAME_BLESSINGS_H
 #define OSK_GAME_BLESSINGS_H
 
+#include <stddef.h>
 #include <osk/actor_values.h>
 #include <osk/types.h>
 
@@ -336,6 +337,7 @@ typedef struct OskBlessings {
     u8 aetherial_crown_equipped;  /* 1 = crown_stone is active alongside active_stone */
     u8 active_shrine;             /* OskShrineDivine */
     f32 shrine_time_left_s;       /* real-time seconds remaining (max 28800) */
+    f32 stone_k, crown_k, shrine_k; /* what the perks made of each as it was received (Fortify Restoration, #246); 0 = as the record says */
 
     u32 disease_mask;             /* bit (1u << OskDisease) for active diseases */
     f32 sanguinare_hours;         /* in-game hours elapsed with Sanguinare Vampiris (0..72) */
@@ -516,8 +518,9 @@ void osk_blessings_sync_skills(const OskBlessings *b, OskPlayerSkills *skills);
 
 /* ---- OSKV Save Chunk 'BLES' ---- */
 #define OSK_SAVE_CHUNK_BLESS OSK_FOURCC('B', 'L', 'E', 'S')
-#define OSK_BLESSINGS_SAVE_VERSION 2u
+#define OSK_BLESSINGS_SAVE_VERSION 3u
 #define OSK_BLESSINGS_SAVE_V1 52u /* bytes; a version 1 chunk is this prefix */
+#define OSK_BLESSINGS_SAVE_V2 ((u32)offsetof(OskBlessingsSave, stone_k))
 
 typedef struct OskBlessingsSave {
     u32 version;
@@ -547,6 +550,7 @@ typedef struct OskBlessingsSave {
     u8 dawnguard, howl, is_vampire_lord, lord_active, lord_stance, lord_blood, lord_night, pad1;
     u16 wolf_perks, lord_perks, wolf_points, lord_points, wolf_earned, lord_earned, wolf_feed_xp, lord_feed_xp;
     u32 vampire_days, werewolf_days, lord_transformations, lord_bites;
+    f32 stone_k, crown_k, shrine_k; /* v3 */
 } OskBlessingsSave;
 
 void osk_blessings_save_fill(const OskBlessings *b, OskBlessingsSave *out);

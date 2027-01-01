@@ -15,7 +15,6 @@
 #define W ui_swf
 #define GRINDSTONE 0x00088108u
 #define ARMOR_BENCH 0x000ADB78u
-#define STAFF_ENCHANTER_KW 0x04017739u /* DLC2CraftingStaffEnchanter */
 
 Craft craft;
 static int s_ready, s_clear; /* can craft, clear */
@@ -45,7 +44,8 @@ static int by_name(const void *a, const void *b) {
     char p[OSK_NAME_LEN], q[OSK_NAME_LEN];
     name_of(a, p, sizeof p);
     name_of(b, q, sizeof q);
-    return strcasecmp(p, q);
+    const int c = strcasecmp(p, q);
+    return c ? c : (int)((const CraftRow *)a)->count - (int)((const CraftRow *)b)->count;
 }
 void craft_sort(void) { qsort(craft.row, craft.n, sizeof *craft.row, by_name); }
 
@@ -143,6 +143,11 @@ static void skill_bar(void) {
 void craft_done(f32 xp, u32 form, s32 count) {
     if (W.ctx->crafted) W.ctx->crafted(craft.f.skill, xp, form, count);
     const u8 b = craft.f.bench;
+    if (craft.mode == &craft_mode_make) { /* TESV.exe 0x858e20: by what was made */
+        const int k = osk_items_kind(form);
+        ui_swf_sound(k == OSK_ITEM_WEAPON ? "UISmithingImproveWeapon" : k == OSK_ITEM_ARMOR ? "UISmithingImproveArmor" : "UISmithingCreateGeneric");
+        return;
+    }
     ui_swf_sound(b == OSK_BENCH_ENCHANT || b == OSK_BENCH_ENCHANT2 ? "UIEnchantingItemCreate" : b == OSK_BENCH_ALCHEMY || b == OSK_BENCH_ALCHEMY2 ? "UIAlchemyCreatePotion"
                  : b == OSK_BENCH_ARMOR ? "UISmithingImproveArmor" : b == OSK_BENCH_FORGE ? "UISmithingCreateGeneric" : "UISmithingImproveWeapon");
 }
@@ -158,7 +163,7 @@ static void craft_open(void) {
     craft.item = 0;
     if (craft.f.bench == 3 || craft.f.bench == 4) osk_ui_help_first(OSK_HELP_ENCHANTING);
     else if (craft.f.bench == 5 || craft.f.bench == 6) osk_ui_help_first(OSK_HELP_ALCHEMY);
-    else ui_help_bench(craft.f.keyword);
+    else for (u32 i = 0; i < craft.nkw; i++) ui_help_bench(craft.kw[i]);
     swfm_call("Menu.gotoAndStop", 1, &frame);
     swfm_call("SetPlatform", 2, plat);
     swfm_call("Menu.Initialize", 0, NULL);
@@ -232,34 +237,30 @@ const SwfMenu swf_menu_craft = {craft_open, craft_request, craft_buttons, craft_
 int osk_ui_open_craft(u32 furniture) {
     OskRecUnam name;
     if (!ui_row("UFRN", furniture, &craft.f, sizeof craft.f)) return 0;
+    craft.nkw = osk_rec_lookup_list(ui_tab("UFRN"), craft.f.keywords, 1, craft.kw, OSK_ARRAY_COUNT(craft.kw));
     craft.base = furniture;
     craft.name[0] = 0;
     switch (craft.f.bench) {
-    case 3: case 4:
-        craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff : &craft_mode_enchant;
-        break;
+    case 3: case 4: craft.mode = &craft_mode_enchant; break;
     case 5: case 6: craft.mode = &craft_mode_alchemy; break;
-    default: /* (7 is the armour workbench; the staff enchanter has its keyword) */
+    default: /* (7 is the armour workbench; Dragonborn's staff enchanter makes things from recipes like a forge) */
         if (!craft.f.keyword) return 0;
-        craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff
-                   : (craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH) ? &craft_mode_improve : &craft_mode_make;
+        craft.mode = (craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH) ? &craft_mode_improve : &craft_mode_make;
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
     if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, "%s", ui_say(craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing"));
-    if (craft.mode == &craft_mode_staff) snprintf(craft.name, sizeof craft.name, "Staff Enchanter");
     if (craft.mode->clear || craft.mode == &craft_mode_enchant) swfm_skill_name(craft.f.skill - OSK_AV_FIRST_SKILL, craft.name, sizeof craft.name);
     osk_ui_open(OSK_UI_CRAFT);
     return 1;
 }
-
-int osk_ui_open_staff_enchanter(u32 furniture) {
-    memset(&craft, 0, sizeof craft);
-    craft.base = furniture;
-    craft.f.bench = 7;
-    craft.f.skill = OSK_AV_ENCHANTING;
-    craft.f.keyword = STAFF_ENCHANTER_KW;
-    craft.mode = &craft_mode_staff;
-    snprintf(craft.name, sizeof craft.name, "Staff Enchanter");
-    osk_ui_open(OSK_UI_CRAFT);
-    return 1;
+#ifndef __vita__
+void osk_ui_craft_print(void) {
+    printf("craft: \"%s\", %u rows\n", craft.name, (unsigned)craft.n);
+    for (u32 i = 0; i < craft.n; i++) {
+        const CraftRow *r = &craft.row[i];
+        char name[OSK_NAME_LEN];
+        name_of(r, name, sizeof name);
+        printf("craft: %08x x%u %s flags %08x \"%s\"\n", (unsigned)r->form, (unsigned)r->count, r->ok ? "yes" : "no", (unsigned)r->flag, name);
+    }
 }
+#endif

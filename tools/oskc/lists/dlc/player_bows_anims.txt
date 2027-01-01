@@ -1,0 +1,8 @@
+# The crossbows' own skeletons and clips
+[Dawnguard.esm]
+skeleton meshes/dlc01/weapons/crossbow/character assets/skeleton.hkx
+anim meshes/dlc01/weapons/crossbow/character assets/skeleton.hkx meshes/dlc01/weapons/crossbow/animations/crossbow_release.hkx
+anim meshes/dlc01/weapons/crossbow/character assets/skeleton.hkx meshes/dlc01/weapons/crossbow/animations/crossbow_reload.hkx
+skeleton meshes/dlc01/weapons/crossbow/character assets dwarven/skeleton.hkx
+anim meshes/dlc01/weapons/crossbow/character assets dwarven/skeleton.hkx meshes/dlc01/weapons/crossbow/animationsdwarven/crossbow_release.hkx
+anim meshes/dlc01/weapons/crossbow/character assets dwarven/skeleton.hkx meshes/dlc01/weapons/crossbow/animationsdwarven/crossbow_reload.hkx

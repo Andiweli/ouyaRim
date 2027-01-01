@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, report, anims;
     std::vector<std::string> bsas, lists, prefixes, paths;
     bool default_set = false, lip = false, bows = false;
-    unsigned threads = std::thread::hardware_concurrency();
+    unsigned threads = oska::default_threads();
     SkinOptions opt;
     oskv::Variants variants;
     for (int i = 1; i < argc; i++) {

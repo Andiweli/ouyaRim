@@ -83,9 +83,10 @@ static void flash_blow(const f32 from[3]) {
     osk_imod_trigger(FLASH_GET_HIT, FLASH_HIT_STRENGTH, at, 0);
 }
 /* A fall, drowning, a harmful effect (0x6b7730). */
-static void flash_pain(void) {
+static void flash_pain(int cries) { /* (who drowns has a sound of their own) */
     if (CB.pc.dead || FL.pain_t > 0.f) return;
     FL.pain_t = FLASH_PAIN_DELAY_S;
+    if (cries) cry(OSK_FOURCC('H', 'I', 'T', '_'), 1);
     osk_imod_trigger(FLASH_GET_HIT, FLASH_HIT_STRENGTH, NULL, 0);
 }
 /* The player casts (0x659b00): the costliest effect's, unless it plays already. */
@@ -109,8 +110,8 @@ static void flash_reset(void) {
 static void flash_frame(f32 dt) {
     if (FL.pain_t > 0.f) FL.pain_t -= dt;
     if (!CB.ok || CB.pc.av.base[OSK_AV_HEALTH] <= 0.f) return;
-    if (A.player.landed && CB.pc.last_fall_damage > 0.f) flash_pain();
-    if (A.player.drown_damage > 0.f) flash_pain();
+    if (A.player.landed && CB.pc.last_fall_damage > 0.f) flash_pain(1);
+    if (A.player.drown_damage > 0.f) flash_pain(0);
     const f32 share = CB.pc.av.cur[OSK_AV_HEALTH] / CB.pc.av.base[OSK_AV_HEALTH];
     const int low = share <= FLASH_HEART_SLOW, beat = share <= 0.f || !low ? 0 : share <= FLASH_HEART_FAST ? 2 : 1;
     if (beat != FL.beat) { /* 0x670fe0 */

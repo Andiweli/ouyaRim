@@ -8,6 +8,7 @@
 #define OSK_SHARED_LETTERS_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_LETTERS_MAGIC OSK_FOURCC('O', 'S', 'K', 'J')
 #define OSK_LETTERS_VERSION 1
@@ -75,4 +76,5 @@ static inline int osk_letter_break(u32 a, u32 b) {
     return !osk_letter_no_start(b) && !osk_letter_no_end(a);
 }
 
+#include <osk/le_end.h>
 #endif

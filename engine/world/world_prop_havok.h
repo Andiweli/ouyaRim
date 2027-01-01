@@ -285,7 +285,7 @@ static inline int osk_prop_havok_over(const char *project) {
 }
 
 /* What starts over each time it comes in: its script says so on OnLoad (the domes of the Oculory: "Position01"; the hub in the
- * Tower of Mzark: 1), so it stands as it was placed again, but for what is done with it. */
+ * Tower of Mzark: 1), so it stands as it was placed again, but for what is done with it. A saved game that is read sets nothing back. */
 static inline int osk_prop_havok_forgets(const char *project, const char *anim) {
     return project && anim && ((strstr(project, "observatory/dome0") && !strncasecmp(anim, "Ice0", 4)) || (strstr(project, "astrolabe/hub/") && !strncasecmp(anim, "Trigger0", 8)));
 }

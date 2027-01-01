@@ -25,3 +25,4 @@ void osk_gfx_post(const OskPostFx *fx) { (void)fx; }
 void osk_gfx_set_gpu_timing(u32 period) { (void)period; }
 void osk_gfx_set_gpu_timing_ex(u32 period, int split) { (void)period; (void)split; }
 void osk_gfx_audit(OskGfxAudit *out, int log_details) { (void)log_details; if (out) memset(out, 0, sizeof *out); }
+void osk_gfx_boot_over(void (*give_back)(void)) { if (give_back) give_back(); }

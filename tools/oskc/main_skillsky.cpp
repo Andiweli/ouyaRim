@@ -1,6 +1,6 @@
 // osk-skillsky: the sky behind Skyrim's skills screen -> skillsky.osk (osk/skillsky.h). Owner: lead.
 //
-//   osk-skillsky [--data <Skyrim/Data>] [--out skillsky.osk] [--png DIR]
+//   osk-skillsky [--data <Skyrim/Data>] [--out skillsky.osk] [--dome meshes/....nif] [--png DIR]
 //
 // Looks around from the middle of meshes/interface/intperkskydome.nif, the way the skills screen does, and writes what it
 // sees as one strip (the nebula and its stars) plus the drawing of each skill's constellation and the sprites of the perk
@@ -191,13 +191,14 @@ void light_to_rgba(const float c[3], u8 out[4]) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    std::string data = default_skyrim_data_dir(), out = "skillsky.osk", png;
+    std::string data = default_skyrim_data_dir(), out = "skillsky.osk", png, dome = "meshes/interface/intperkskydome.nif";
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
         if (a == "--data") data = argv[i + 1];
         else if (a == "--out") out = argv[i + 1];
         else if (a == "--png") png = argv[i + 1];
-        else { std::fprintf(stderr, "usage: osk-skillsky [--data DIR] [--out skillsky.osk] [--png DIR]\n"); return 2; }
+        else if (a == "--dome") dome = argv[i + 1];
+        else { std::fprintf(stderr, "usage: osk-skillsky [--data DIR] [--out skillsky.osk] [--dome NIF] [--png DIR]\n"); return 2; }
     }
     BsaSet set;
     std::string err;
@@ -223,8 +224,8 @@ int main(int argc, char **argv) {
     };
     NifFile nif;
     std::vector<u8> d;
-    if (!set.extract("meshes/interface/intperkskydome.nif", d, &err) || !nif_parse(d.data(), d.size(), NifParseOptions{}, nif, err)) {
-        std::fprintf(stderr, "intperkskydome.nif: %s\n", err.c_str());
+    if (!set.extract(dome, d, &err) || !nif_parse(d.data(), d.size(), NifParseOptions{}, nif, err)) {
+        std::fprintf(stderr, "%s: %s\n", dome.c_str(), err.c_str());
         return 1;
     }
 
@@ -259,7 +260,7 @@ int main(int argc, char **argv) {
             const float a = std::clamp(layer.px[i + 3], 0.f, 1.f);
             for (int k = 0; k < 3; k++) sky.px[i + k] = std::min(1.f, (s.additive ? sky.px[i + k] : sky.px[i + k] * (1 - a)) + layer.px[i + k] * a);
         }
-        std::printf("  %s%s\n", g.name.c_str(), s.additive ? " (added)" : "");
+        std::printf("  %s%s %s\n", g.name.c_str(), s.additive ? " (added)" : "", g.mat.effect_source.c_str());
     }
     {
         std::vector<u8> px((size_t)W * H * 4);

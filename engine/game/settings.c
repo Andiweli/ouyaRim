@@ -34,7 +34,7 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->stick_deadzone = 0.2f;    /* [ASSUMED] */
     s->ground_accel = 2200.0f;   /* [ASSUMED] */
     s->ground_decel = 2800.0f;   /* [ASSUMED] */
-    s->air_accel = 300.0f;       /* [ASSUMED] */
+    s->air_steer = 21.4f;        /* fJumpMoveMult 0.3 of the way to the wanted speed each 1/60 s: -60 ln(1 - 0.3), measured so in the original */
 
     s->jump_height = 76.0f;      /* [ESM] GMST fJumpHeightMin */
     s->gravity = 686.7f;         /* 9.81 m/s^2 at 70 units/m (unified across player, physics, ragdoll) */
@@ -42,7 +42,7 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->jump_delay = 0.75f;       /* [EXE] fJumpAnimDelay:HAVOK */
     s->unsupport_cast_length = 70.0f; /* [EXE] fUnsupportCastLength:HAVOK (1.0 Havok unit = 70 game units) */
     s->unsupported_grav_mult = 4.0f;  /* [EXE] fUnsupportedGravMult:HAVOK */
-    s->max_fall_speed = 3000.0f; /* [ASSUMED] */
+    s->max_fall_speed = 14000.0f;/* Havok's 200 m/s; the original was measured at 3570 and gaining */
     s->fall_damage_min = 600.0f; /* [ESM] GMST fJumpFallHeightMin */
 
     s->radius = 24.0f;           /* [ASSUMED] */
@@ -72,8 +72,13 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->z_far = 131072.0f;        /* [ASSUMED] 32 cells; needs a 24-bit or float depth buffer */
     s->shoulder_x = 30.0f;       /* [INI] fOverShoulderPosX:Camera */
     s->shoulder_z = -10.0f;      /* [INI] fOverShoulderPosZ:Camera */
-    s->third_dist_default = 220.0f; /* [ASSUMED] */
-    s->third_dist_min = 80.0f;      /* [ASSUMED] */
+    s->combat_x = 0.0f;          /* [EXE] fOverShoulderCombatPosX:Camera */
+    s->combat_y = -100.0f;       /* [EXE] fOverShoulderCombatAddY:Camera */
+    s->combat_z = 20.0f;         /* [EXE] fOverShoulderCombatPosZ:Camera */
+    s->dolly_speed = 3.0f;       /* [EXE] fShoulderDollySpeed:Camera */
+    s->pitch_zoom_out = 100.0f;  /* [EXE] fPitchZoomOutMaxDist:Camera */
+    s->third_dist_default = 155.0f; /* [EXE] fVanityModeMinDist:Camera */
+    s->third_dist_min = 66.0f;      /* [EXE] ... and fMinCurrentZoom -0.2 of the way to the farthest */
     s->third_dist_max = 600.0f;     /* [INI] fVanityModeMaxDist:Camera */
     s->camera_radius = 14.0f;
     s->actor_fade_limit = 30.0f;   /* [EXE] fActorFadeOutLimit:Camera */
@@ -255,6 +260,18 @@ static int apply_ini_kv(OskGameSettings *gs, OskIniOverrides *ini, const char *s
         hit = 1;
     } else if (!strcasecmp(key, "fOverShoulderPosZ")) {
         if (gs) gs->shoulder_z = fv;
+        hit = 1;
+    } else if (!strcasecmp(key, "fOverShoulderCombatPosX")) {
+        if (gs) gs->combat_x = fv;
+        hit = 1;
+    } else if (!strcasecmp(key, "fOverShoulderCombatAddY")) {
+        if (gs) gs->combat_y = fv;
+        hit = 1;
+    } else if (!strcasecmp(key, "fOverShoulderCombatPosZ")) {
+        if (gs) gs->combat_z = fv;
+        hit = 1;
+    } else if (!strcasecmp(key, "fPitchZoomOutMaxDist")) {
+        if (gs && fv >= 0.0f) gs->pitch_zoom_out = fv;
         hit = 1;
     } else if (!strcasecmp(key, "fVanityModeMaxDist")) {
         if (gs && fv > 80.0f) gs->third_dist_max = fv;

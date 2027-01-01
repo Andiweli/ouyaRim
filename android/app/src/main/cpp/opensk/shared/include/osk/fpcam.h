@@ -11,6 +11,7 @@
 #define OSK_FPCAM_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_FPCAM_KEY_PATH "anim/fpcam.bin"
 /* the same payload in killmoves.osk (`osk-anim killcam`): the cameras that show a finishing move, by their NIF's path, beside the one it
@@ -31,5 +32,7 @@ typedef struct OskFpcamTrack {
     u32 pad;
 } OskFpcamTrack;
 OSK_STATIC_ASSERT(sizeof(OskFpcamTrack) == 24, "OskFpcamTrack size");
+
+#include <osk/le_end.h>
 
 #endif

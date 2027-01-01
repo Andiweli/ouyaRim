@@ -24,6 +24,7 @@
 #define OSK_SNOW_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SNOW_KEY_PATH "env/snow.bin"
 #define OSK_SNOW_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
@@ -62,5 +63,7 @@ typedef struct OskSnowStat {
     u32 param;          /* index into the param table */
 } OskSnowStat;          /* 8 B */
 OSK_STATIC_ASSERT(sizeof(OskSnowStat) == 8, "OskSnowStat size");
+
+#include <osk/le_end.h>
 
 #endif

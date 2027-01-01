@@ -88,6 +88,9 @@ static void pmarks_read_next(PMarksRead *r) {
     }
     free(s_pm.shape[0]);
     s_pm.shape[0] = r->mem, s_pm.vert = (const OskMarkVert *)r->mem, s_pm.index = (const u16 *)(r->mem + r->bytes[0]);
+#if OSK_BIG_ENDIAN
+    osk_le16_copy(r->mem + r->bytes[0], r->mem + r->bytes[0], r->bytes[1]); /* (the vertices are read through their struct) */
+#endif
     s_pm.vert_at = r->vert_at, s_pm.index_at = r->index_at;
     s_pm.read = NULL, free(r);
 }
@@ -167,8 +170,8 @@ static int pmark_lay(const OskMarkRef *r) {
     d.quarter = (u8)osk_mark_size(t, r->ref, &w, &tall, &deep);
     const int cut = r->index_count && s_pm.vert;
     OskRayHit hit;
-    if (cut) memcpy(hit.point, r->center, 12);
-    else if (!A.col || !osk_collision_raycast(A.col, r->pos, r->ahead, 1000.f, &hit)) return 0; /* thrown from there (TESV.exe 0x4dd620, 0xd15470; the ref's scale counts for nothing) */
+    if (cut) osk_le32_copy(hit.point, r->center, 12);
+    else if (!A.col || !osk_collision_raycast(A.col, OSK_F3(r->pos), OSK_F3(r->ahead), 1000.f, &hit)) return 0; /* thrown from there (TESV.exe 0x4dd620, 0xd15470; the ref's scale counts for nothing) */
     d.id = r->ref, d.gloss = t->gloss, d.size[0] = 0.5f * w, d.size[1] = 0.5f * tall;
     memcpy(d.pos, hit.point, 12);
     for (int k = 0; k < 3; k++) d.normal[k] = -r->ahead[k], d.color[k] = (f32)t->color[k] / 255.f;
@@ -182,7 +185,7 @@ static int pmark_lay(const OskMarkRef *r) {
         OskRayHit h;
         f32 o[3];
         for (int a = 0; a < 3; a++) o[a] = d.pos[a] + u[a] * d.size[0] * (f32)(c % 3 - 1) + v[a] * d.size[1] * (f32)(c / 3 - 1) + d.normal[a] * deep;
-        if (osk_collision_raycast(A.col, o, r->ahead, 2.f * deep, &h)) d.lift[c] = deep - h.distance;
+        if (osk_collision_raycast(A.col, o, OSK_F3(r->ahead), 2.f * deep, &h)) d.lift[c] = deep - h.distance;
         else d.bare |= (u16)(1u << c);
     }
     if (d.bare == 0x1FFu) return 0;

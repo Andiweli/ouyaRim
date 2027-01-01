@@ -3,6 +3,7 @@
 #include "quest/quest_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,7 +55,7 @@ static u32 dropped_ref(OskQuestSys *qs, u32 base) { /* the reference the player 
 
 /* a reference of `base` that `container` holds (a quest item); 0 = none */
 u32 osk_q_carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
-    for (u32 i = 0; i < qs->kv_cap; i++) {
+    for (u32 i = osk_q_kv_next(qs, 0, KV_INCONT); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_INCONT)) {
         u32 a;
         if (!qs->kv[i].kind || qs->kv[i].val != container || !osk_q_kv_slot_a0(&qs->kv[i], KV_INCONT, &a)) continue;
         if (osk_q_ref_base(qs, a) == base) return a;
@@ -173,7 +174,7 @@ void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count) {
 int osk_quest_ref_dead(const OskQuestSys *qs, u32 actor) { return qs && osk_q_ref_dead((OskQuestSys *)qs, actor); }
 u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts, u32 cap) {
     u32 n = 0;
-    for (u32 i = 0; ref && i < qs->kv_cap && n < cap; i++) {
+    for (u32 i = osk_q_kv_next(qs, 0, KV_ITEM); ref && i < qs->kv_cap && n < cap; i = osk_q_kv_next(qs, i + 1, KV_ITEM)) {
         u32 b;
         if (!qs->kv[i].kind || !qs->kv[i].val || !osk_q_kv_slot_ab(&qs->kv[i], KV_ITEM, ref, &b) || !b) continue;
         items[n] = b, counts[n++] = (s32)qs->kv[i].val;
@@ -205,7 +206,7 @@ static void inv_filter_rebuild_flst(OskQuestSys *qs) {
     qs->invfilt_flst_full = 0;
     qs->invfilt_flst_dirty = 0;
     if (!qs->t.flst) return;
-    for (u32 i = 0; i < qs->kv_cap; i++) {
+    for (u32 i = osk_q_kv_next(qs, 0, KV_INVFILT); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_INVFILT)) {
         if (qs->kv[i].kind != KV_INVFILT || !qs->kv[i].val) continue;
         const u32 al = qs->kv[i].val - 1u;
         const u32 f = qs->kv[i].b ^ (al * 0x9E3779B1u);
@@ -342,6 +343,7 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
     OskScriptValue a[4];
     memset(a, 0, sizeof a);
     if (ref) {
+        if (!container) osk_q_thing_taken(qs, ref);
         RefState *r = osk_q_ref(qs, ref, 1);
         if (r) {
             r->flags |= RS_DISABLED_SET | RS_DISABLED;
@@ -461,6 +463,10 @@ u32 osk_q_kill_source(u32 victim) {
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     if (!victim) return 0;
     if (osk_q_ref_dead(qs, victim)) return 0;
+    if (!killer && osk_quest_actor_state(qs, victim) & OSK_QAS_DEFERRED_KILL) { /* whose blow it was, for EndDeferredKill */
+        const QLive *hit = osk_q_live(qs, victim, OSK_QLIVE_HIT);
+        killer = hit && !osk_quest_ref_killer(victim) ? hit->a : 0u;
+    }
     if (killer) {
         s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].victim = victim;
         s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].killer = killer;
@@ -579,6 +585,17 @@ int osk_quest_objective_text(const OskQuestSys *qs, u32 quest, u32 index, char *
     osk_q_subst_aliases(qs, quest, osk_q_str(qs, o->text), buf, cap);
     return 1;
 }
+int osk_quest_objective_line(const OskQuestSys *qs, u32 quest, u32 index, char *buf, u32 cap) { /* TESV.exe 0x862790, 0x8a543d */
+    const OskRecQust *q = qrow(qs, quest);
+    const OskRecQuestObjective *o = q ? objective(qs, q, index) : NULL;
+    if (!cap || !o || !(o->flags & 1u)) return osk_quest_objective_text(qs, quest, index, buf, cap);
+    f32 f = 0.f;
+    s32 i = 0;
+    const char *word = NULL;
+    if (qs->cb.game_setting) qs->cb.game_setting(qs->cb.user, "sOr", &f, &i, &word);
+    const int n = snprintf(buf, cap, "%s ", word && word[0] ? word : "OR");
+    return n < 0 || (u32)n >= cap ? 1 : osk_quest_objective_text(qs, quest, index, buf + n, cap - (u32)n);
+}
 
 /* Marker of a location (walking up the parents): its world location marker ref, placed in an exterior. */
 static int location_marker(const OskQuestSys *qs, u32 loc, f32 pos[3], u32 *world) {
@@ -587,7 +604,7 @@ static int location_marker(const OskQuestSys *qs, u32 loc, f32 pos[3], u32 *worl
         if (!l) return 0;
         const OskRecRefLoc *m = l->marker ? osk_q_refl(qs, l->marker) : NULL;
         if (m && m->world && !m->cell) {
-            memcpy(pos, m->pos, 12);
+            osk_le32_copy(pos, m->pos, 12);
             *world = m->world;
             return 1;
         }

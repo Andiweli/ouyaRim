@@ -5,8 +5,11 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <mutex>
 #include <thread>
 
 namespace oska {
@@ -131,8 +134,9 @@ std::string norm_texture_path(const std::string &p) {
     if (k == std::string::npos) return std::string();
     s.erase(0, k);
     if (s.empty()) return s;
-    if (!starts_with(s, "textures/")) s = "textures/" + s;
-    return s;
+    if (starts_with(s, "textures/")) return s;
+    const size_t in = s.find("/textures/"); /* (Dawnguard: "dlc01/build/pc/data/textures/dlc01/...") */
+    return in != std::string::npos ? s.substr(in + 1) : "textures/" + s;
 }
 
 u16 f32_to_f16(float f) {
@@ -183,8 +187,17 @@ float f16_to_f32(u16 h) {
     return f;
 }
 
+unsigned default_threads() {
+    static const unsigned n = [] {
+        const char *e = std::getenv("OSKC_JOBS");
+        const int v = e ? std::atoi(e) : 0;
+        return v > 0 ? (unsigned)v : std::max(1u, std::thread::hardware_concurrency());
+    }();
+    return n;
+}
+
 void parallel_for(size_t n, unsigned threads, const std::function<void(size_t)> &fn) {
-    if (!threads) threads = std::max(1u, std::thread::hardware_concurrency());
+    if (!threads) threads = default_threads();
     if (threads > n) threads = (unsigned)std::max<size_t>(1, n);
     std::atomic<size_t> next{0};
     auto work = [&] {
@@ -197,6 +210,41 @@ void parallel_for(size_t n, unsigned threads, const std::function<void(size_t)> 
     std::vector<std::thread> ts;
     for (unsigned t = 1; t < threads; t++) ts.emplace_back(work);
     work();
+    for (auto &t : ts) t.join();
+}
+
+void ordered_parallel(size_t n, const std::function<void(size_t)> &work, const std::function<void(size_t)> &done, size_t ahead) {
+    std::mutex m;
+    std::condition_variable room;
+    std::vector<char> ready(n, 0);
+    size_t next = 0, last = 0; // the next to work on, the next to take down
+    bool taking = false;
+    const auto run = [&] {
+        std::unique_lock<std::mutex> l(m);
+        for (;;) {
+            room.wait(l, [&] { return next >= n || next < last + ahead; });
+            if (next >= n) return;
+            const size_t i = next++;
+            l.unlock();
+            work(i);
+            l.lock();
+            ready[i] = 1;
+            if (taking) continue;
+            taking = true;
+            while (last < n && ready[last]) {
+                const size_t k = last;
+                l.unlock();
+                done(k);
+                l.lock();
+                last++;
+                room.notify_all();
+            }
+            taking = false;
+        }
+    };
+    std::vector<std::thread> ts;
+    for (size_t t = 1; t < std::min<size_t>(default_threads(), n); t++) ts.emplace_back(run);
+    run();
     for (auto &t : ts) t.join();
 }
 

@@ -10,6 +10,7 @@
 //
 // --land: copies of the world paks in DIR whose land has the share of the day's sun each vertex gets in its colour's
 // alpha (osk/mesh.h OSK_VF_TERRAIN); nothing else changes.
+#include "util.h"
 #include "pak_read.h"
 #include "sun_bake.h"
 
@@ -337,7 +338,7 @@ int main(int argc, char **argv) {
     std::vector<std::string> worlds, mesh_paths;
     std::string out, land_out, verts_out;
     std::vector<u32> tell;
-    u32 jobs = std::max(1u, std::thread::hardware_concurrency());
+    u32 jobs = oska::default_threads();
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i], v = argv[i + 1];
         if (a == "--world") worlds.push_back(v);

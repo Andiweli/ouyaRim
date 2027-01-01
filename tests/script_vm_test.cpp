@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <set>
@@ -198,6 +199,15 @@ static std::vector<Obj> make_scripts() {
             f.code = {op(ASSIGN, {I("total"), N(1)}),
                       call(CALLSTATIC, {I("utility"), I("Wait"), I("::NoneVar")}, {F(1.0f)}),
                       op(ASSIGN, {I("total"), N(2)})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // six natives that each take a frame in the original, between two waits and before what it does
+            f.name = "Paced";
+            f.locals = {{"ObjectReference", "::p"}};
+            const auto who = call(CALLSTATIC, {I("Game"), I("GetPlayer"), I("::p")}, {});
+            const auto wait = call(CALLSTATIC, {I("utility"), I("Wait"), I("::NoneVar")}, {F(1.0f)});
+            f.code = {who, who, who, who, who, who, report(N(1)), wait, report(N(2)), who, who, who, who, who, who, report(N(3)), who, who, who, who, who, who, wait, report(N(4))};
             d.fns.push_back(f);
         }
         {
@@ -614,6 +624,24 @@ static void test_vm(Env &e) {
     CHECK(var_i(e, in, "total") == 2);
     CHECK(!osk_script_stack_alive(e.vm, sid));
 
+    // natives take a frame each once the thread counts time: 0.1 s for six, before what it does next or on top of a wait
+    e.reports.clear();
+    osk_script_call(e.vm, in, nm(e, "Paced"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 1); // (nothing is held up before it has waited)
+    osk_script_run(e.vm, 1.05f, 0, 0);
+    CHECK(e.reports.size() == 1);
+    osk_script_run(e.vm, 0.08f, 0, 0);
+    CHECK(e.reports.size() == 2);
+    osk_script_run(e.vm, 0.08f, 0, 0);
+    CHECK(e.reports.size() == 2);
+    osk_script_run(e.vm, 0.05f, 0, 0);
+    CHECK(e.reports.size() == 3);
+    osk_script_run(e.vm, 1.05f, 0, 0);
+    CHECK(e.reports.size() == 3);
+    osk_script_run(e.vm, 0.08f, 0, 0);
+    CHECK(e.reports.size() == 4 && e.reports[3] == 4);
+
     // RegisterForSingleUpdate -> OnUpdate once
     osk_script_call(e.vm, in, nm(e, "StartTimer"), nullptr, 0);
     osk_script_run(e.vm, 0, 0, 0);
@@ -939,6 +967,20 @@ static void test_use_waits_for_load() {
     osk_script_run(e.vm, 0, 0, 0);
     CHECK(osk_script_instance_state(e.vm, in) == nm(e, "ready") && osk_script_instance_state(e.vm, other) == nm(e, "ready"));
     CHECK(e.reports.size() == 2);
+    // loaded again as a save is read: who is where the event leaves him hears it, whom it would set back does not
+    const OskScriptValue done = osk_script_string(e.vm, "done");
+    osk_script_call(e.vm, other, nm(e, "GotoState"), &done, 1);
+    osk_script_run(e.vm, 0, 0, 0);
+    OskScriptStats was, is;
+    osk_script_stats(e.vm, &was);
+    osk_script_send_event_again(e.vm, osk_script_obj(0x7001, 0), nm(e, "OnLoad"));
+    osk_script_run(e.vm, 0, 0, 0);
+    osk_script_stats(e.vm, &is);
+    CHECK(is.events_dispatched == was.events_dispatched);
+    osk_script_send_event_again(e.vm, osk_script_obj(0x7000, 0), nm(e, "OnLoad"));
+    osk_script_run(e.vm, 0, 0, 0);
+    osk_script_stats(e.vm, &is);
+    CHECK(is.events_dispatched == was.events_dispatched + 1);
     CHECK(n && osk_script_load(e.vm, save.data(), n) == OSK_OK);
     osk_script_vm_destroy(e.vm);
 }
@@ -1745,6 +1787,60 @@ static void test_bound_setters() {
     CHECK(st.errors == 0);
 }
 
+// A save made before a script got a property (a DLC came later): the property has the data's value after the load, what the
+// save knows stays, and a script the form has got since is made with its OnInit.
+static void test_load_unsaved_properties() {
+    struct Bind {
+        OskScrBindHeader h;
+        OskScrBindForm f[2];
+        OskScrBindAttach a[3];
+        OskScrBindProp p[3];
+    };
+    Env e, e2, e3;
+    CHECK(setup(e) && setup(e2) && setup(e3));
+    if (!e.vm || !e2.vm || !e3.vm) return;
+    const OskScriptInst in = osk_script_instance_create(e.vm, 0x2000, 0, nm(e, "TestScript"));
+    OskScriptValue v = osk_script_int(7);
+    CHECK(in && osk_script_instance_set_property(e.vm, in, nm(e, "Count"), v) == OSK_OK);
+    std::vector<u8> save(64 * 1024);
+    const u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    auto bindings = [](Env &x) {
+        Bind b{};
+        b.h.magic = OSK_SCR_MAGIC_BIND, b.h.version = OSK_SCR_VERSION, b.h.size = sizeof b;
+        b.h.form_count = 2, b.h.form_off = offsetof(Bind, f);
+        for (u32 i = 0; i < 2; i++) {
+            b.f[i].form_id = i ? 0x2000 : 0x1000, b.f[i].kind = i ? OSK_SCR_BK_REFR : OSK_SCR_BK_ACTI;
+            b.f[i].attach_count = i ? 2 : 1, b.f[i].attach_off = (u32)(offsetof(Bind, a) + i * sizeof b.a[0]);
+        }
+        for (u32 i = 0; i < 3; i++) {
+            b.a[i].class_name = nm(x, i == 2 ? "ChildScript" : "TestScript");
+            b.a[i].prop_count = 1, b.a[i].prop_off = (u32)(offsetof(Bind, p) + i * sizeof b.p[0]);
+            b.p[i].name = nm(x, "Count"), b.p[i].value = osk_script_int(i == 0 ? 21 : i == 1 ? 42 : 63);
+        }
+        std::vector<u8> r(sizeof b);
+        std::memcpy(r.data(), &b, sizeof b);
+        return r;
+    };
+    const auto base_of = [](void *, u32 form) -> u32 { return form == 0x2000 ? 0x1000u : 0u; };
+    auto bind = bindings(e2);
+    CHECK(osk_script_load_bound(e2.vm, save.data(), n, bind.data(), base_of, nullptr) == OSK_OK);
+    const OskScriptInst in2 = osk_script_instance_find(e2.vm, 0x2000, 0, nm(e2, "TestScript"));
+    CHECK(in2 && var_i(e2, in2, "::count_var") == 7);  // the save knows it
+    CHECK(osk_script_attach_missing(e2.vm, bind.data(), 0x2000, 0x2000, nm(e2, "OnInit")) == 1);
+    CHECK(osk_script_attach_missing(e2.vm, bind.data(), 0x2000, 0x2000, nm(e2, "OnInit")) == 0);
+    const OskScriptInst ch = osk_script_instance_find(e2.vm, 0x2000, 0, nm(e2, "ChildScript"));
+    CHECK(ch && var_i(e2, ch, "::count_var") == 63 && var_i(e2, in2, "::count_var") == 7);
+    const char known[] = "::count_var", other[] = "::count_vor";
+    auto at = std::search(save.begin(), save.begin() + n, known, known + sizeof known - 1);
+    CHECK(at != save.begin() + n);
+    if (at == save.begin() + n) return;
+    std::copy(other, other + sizeof other - 1, at);
+    auto bind3 = bindings(e3);
+    CHECK(osk_script_load_bound(e3.vm, save.data(), n, bind3.data(), base_of, nullptr) == OSK_OK);
+    CHECK(var_i(e3, osk_script_instance_find(e3.vm, 0x2000, 0, nm(e3, "TestScript")), "::count_var") == 42);  // its own word over its base's
+}
+
 // Using None is the engine's error only when the data did not say None: a property nobody fills and no function writes, and
 // a cast to a script the object does not have, fail in the original game too and are counted apart.
 static void test_none_from_data() {
@@ -1885,6 +1981,7 @@ static void test_damaged(const Env &e) {
     CHECK(refused > rounds / 4 && ran && bound);
 }
 
+
 int main() {
     test_reader();
     Env e;
@@ -1902,6 +1999,7 @@ int main() {
     test_use_waits_for_load();
     test_long_events();
     test_bound_setters();
+    test_load_unsaved_properties();
     test_none_from_data();
     test_start_order();
     test_audit_fixes();

@@ -155,8 +155,14 @@ static void test_shapes_and_instances(void) {
     f32 o[3] = { 600, 900, 500 }, down[3] = { 0, 0, -1 };
     OskRayHit hit;
     CHECK(osk_collision_raycast(w, o, down, 1000, &hit));
+    /* an invisible box: no ray meets it, but who stands above it stands on it */
+    osk_collision_set_unseen(w, id);
+    CHECK(!osk_collision_raycast(w, o, down, 1000, &hit));
+    CHECK(osk_collision_floor(w, o, 1000, &hit) && hit.owner == 42);
+    CHECK(!osk_collision_floor(w, o, 300, &hit));
     CHECK(osk_collision_remove_group(w, 5) == 1);
     CHECK(!osk_collision_raycast(w, o, down, 1000, &hit));
+    CHECK(!osk_collision_floor(w, o, 1000, &hit));
 
     /* broadphase links are all returned on removal */
     for (int round = 0; round < 50; round++) {
@@ -501,11 +507,41 @@ static void test_platform_carry(void) {
     CHECK(r.p.pos[2] + s.height <= 200.1f && r.p.pos[2] + s.height > 190.f);
 }
 
+/* What people run into of a dragon and a mammoth: the capsules of their controllers, at the height of who comes. */
+static void test_body_solid(void) {
+    OskBodyShape s;
+    osk_body_shape(SK("dragon"), &s);
+    CHECK(s.solid == 1);
+    osk_body_shape(SK("mammoth"), &s);
+    CHECK(s.solid == 2);
+    osk_body_shape(SK("giant"), &s);
+    CHECK(s.solid == 0 && s.radius == 50.f);
+    osk_body_shape(MAN, &s);
+    CHECK(s.solid == 0);
+    const f32 at[3] = {180000.f, -90000.f, 500.f}, lo = 500.f + 22.f, hi = 500.f + 106.f;
+    OskBodyRound c[40];
+    CHECK(osk_body_solid(0, 1.f, at, 0.f, lo, hi, 22.f, c, 40) == 0);
+    const u32 n = osk_body_solid(1, 1.f, at, 0.f, lo, hi, 22.f, c, 40);
+    CHECK(n > 8 && n < 40);
+    CHECK(osk_body_solid(1, 1.f, at, 0.f, lo, hi, 22.f, c, 3) == 3); /* no more than there is room for */
+    CHECK(osk_body_solid(1, 1.f, at, 0.f, 1200.f, 1284.f, 22.f, c, 40) == 0); /* who flies over it is not stopped */
+    /* the wings: 234 to the side and 90 wide; ahead the forelegs, behind the tail's root; and it turns with the dragon */
+    CHECK_NEAR(osk_body_solid_reach(1, 1.f, at, 0.f, lo, hi, 22.f, 1.f, 0.f), 344.f, 8.f);
+    const f32 ahead = osk_body_solid_reach(1, 1.f, at, 0.f, lo, hi, 22.f, 0.f, 1.f), back = osk_body_solid_reach(1, 1.f, at, 0.f, lo, hi, 22.f, 0.f, -1.f);
+    CHECK(ahead > 290.f && ahead < 330.f && back > 330.f && back < 400.f);
+    CHECK_NEAR(osk_body_solid_reach(1, 1.f, at, 1.2f, lo, hi, 22.f, sinf(1.2f), cosf(1.2f)), ahead, 0.5f);
+    CHECK_NEAR(osk_body_solid_reach(1, 2.f, at, 0.f, 500.f + 44.f, 500.f + 212.f, 44.f, 0.f, 1.f), 2.f * ahead, 1.f);
+    /* a mammoth: under the head of a big one he walks up to its legs, a head higher he meets the head */
+    const f32 low = osk_body_solid_reach(2, 1.f, at, 0.f, lo, hi, 22.f, 0.f, 1.f), high = osk_body_solid_reach(2, 1.f, at, 0.f, lo + 200.f, hi + 200.f, 22.f, 0.f, 1.f);
+    CHECK(low > 180.f && low < 210.f && high > 170.f && high < 250.f);
+}
+
 int main(void) {
     test_platform_carry();
     test_body_shapes();
     test_bodies_separate();
     test_bodies_and_walls();
+    test_body_solid();
     test_slide_three_planes();
     test_terrain();
     test_shapes_and_instances();

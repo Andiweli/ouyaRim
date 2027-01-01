@@ -176,6 +176,19 @@ int main() {
     CHECK(osk_sched_entry_dest(&t, row, 3, ACTOR, &dl, dp) == 1 && dl.cell == HOUSE && dp[0] == -50.f);
     CHECK(osk_sched_entry_dest(&t, row, 2, 0x1234, &dl, dp) == 0);  // unknown actor: no destination
     g_alias_filled = 0;
+    // "near a person": where they are by now, not where the files put them down
+    const_cast<OskRecPackage *>(osk_sched_package(&t, P_QUEST))->loc_form = 0x700u;
+    CHECK(osk_sched_entry_dest(&t, row, 0, ACTOR, &dl, dp) == 1 && dl.cell == CELLAR && dp[0] == 50.f);  // nobody to ask: the files' place
+    hk.moved = [](void *, u32 ref, OskSchedLoc *loc, f32 pos[3]) {
+        if (ref != 0x700u) return 0;
+        *loc = OskSchedLoc{0, HOUSE}, pos[0] = 70.f, pos[1] = 0.f, pos[2] = 0.f;
+        return 1;
+    };
+    osk_sched_set_hooks(&hk);
+    CHECK(osk_sched_entry_dest(&t, row, 0, ACTOR, &dl, dp) == 1 && dl.cell == HOUSE && dl.world == 0 && dp[0] == 70.f);
+    CHECK(osk_sched_entry_dest(&t, row, 3, ACTOR, &dl, dp) == 1 && dl.cell == HOUSE && dp[0] == -50.f);  // a place in a cell: as ever
+    hk.moved = nullptr;
+    osk_sched_set_hooks(&hk);
 
     // ---- multi-hop door routing ----
     OskSchedLoc ext = {WRLD, 0}, house = {0, HOUSE}, cellar = {0, CELLAR};
@@ -188,6 +201,29 @@ int main() {
     f32 cp[3] = {5, 5, 0};
     CHECK(osk_sched_route(&t, cellar, cp, ext, ap, &nx, ex, &h) == DOOR_BA);  // cellar -> house (toward outside)
     CHECK(osk_sched_loc_eq(nx, house));
+
+    // ---- two doors to the same place: the way to each and behind it counts, stairs too; a locked or little used one last ----
+    {
+        enum : u32 { FRONT = 0x511, FRONT_O = 0x512, BACK = 0x513, BACK_O = 0x514 };
+        const auto shop = [&](f32 back_z, u32 back_flags) {
+            OskDoorLink front_o = door(FRONT_O, FRONT, 0, HOUSE, 500, 0), back_o = door(BACK_O, BACK, 0, HOUSE, 300, 0);
+            back_o.dest_pos[2] = back_z;
+            OskDoorLink front = door(FRONT, FRONT_O, WRLD, EXTC, 1000, 0), back = door(BACK, BACK_O, WRLD, EXTC, 1000, 300);
+            back.flags |= back_flags;
+            return table<OskDoorLink>(OSK_FOURCC('A', 'D', 'O', 'R'), {{FRONT, front}, {FRONT_O, front_o}, {BACK, back}, {BACK_O, back_o}});
+        };
+        const f32 in[3] = {0, 0, 0}, by_front[3] = {1000, -400, 0};
+        const auto way = [&](f32 z, u32 fl, const f32 *goal) {
+            const auto rows = shop(z, fl);
+            OskSchedTables s = {pk.data(), asch.data(), rows.data()};
+            return osk_sched_route_to(&s, house, in, ext, goal, ap, &nx, ex, &h);
+        };
+        CHECK(way(0.f, 0u, nullptr) == BACK);                         // the nearer one
+        CHECK(way(0.f, 0u, by_front) == FRONT);                       // the shorter way in all
+        CHECK(way(240.f, 0u, nullptr) == FRONT);                      // upstairs
+        CHECK(way(0.f, OSK_DOORLINK_LOCKED, nullptr) == FRONT);
+        CHECK(way(0.f, OSK_DOORLINK_MINIMAL_USE, nullptr) == FRONT);
+    }
 
     // ---- travel time ----
     CHECK(std::fabs(osk_sched_travel_hours(90.f * 180.f, 0) - 1.f) < 1e-4f);  // 180 s walking = 1 game hour
@@ -206,16 +242,31 @@ int main() {
     CHECK(osk_sched_loc_eq(s.loc, cellar) && s.pos[0] == 50.f && s.entry == 0);
     // go back outside: P_TRAVEL (stage < 10, alias empty) -> the field, which takes walking time
     g_stage = 0;
-    CHECK(osk_sched_sim_step(&t, &s, 12.01f, 0, allow, house, nullptr, nullptr) == 0);
+    CHECK(osk_sched_sim_step(&t, &s, 12.f, 0, allow, house, nullptr, nullptr) == 0);
     CHECK((s.flags & OSK_SIM_F_TRAVEL) && osk_sched_loc_eq(s.loc, cellar) && s.travel_len > 0.f);
     const f32 len = s.travel_len;
     std::printf("cellar -> field: %.3f game hours on the road\n", (double)len);
     CHECK(len > osk_sched_travel_hours(2500.f, 2) && len < osk_sched_travel_hours(4500.f, 2));
-    f32 hr = 12.01f;
+    // #263: whoever goes through a door is behind it from then on, and walks on from there
+    const auto after = [&](f32 seconds) {
+        OskSimActor w = s;
+        (void)osk_sched_sim_step(&t, &w, 12.f + seconds * OSK_SCHED_TIMESCALE / 3600.f, 0, allow, house, nullptr, nullptr);
+        return w;
+    };
+    OskSimActor w = after(0.5f);  // 64 units to the cellar's door, 90 a second
+    CHECK(osk_sched_loc_eq(w.loc, cellar) && !(w.flags & OSK_SIM_F_DOOR) && w.pos[0] < 50.f && w.pos[0] > 5.f);
+    w = after(2.f);  // just through it: at its other side
+    CHECK(osk_sched_loc_eq(w.loc, house) && (w.flags & OSK_SIM_F_DOOR) && w.pos[0] == 200.f && w.pos[1] == 0.f);
+    w = after(7.7f);  // 6 s for the door, a second's walk towards the next one
+    CHECK(osk_sched_loc_eq(w.loc, house) && w.pos[0] < 130.f && w.pos[0] > 90.f);
+    w = after(24.f);  // through both, out in the field, and on his way across it
+    CHECK(osk_sched_loc_eq(w.loc, ext) && (w.flags & OSK_SIM_F_TRAVEL) && w.pos[0] > 1000.f && w.pos[0] < 1600.f);
+    f32 hr = 12.f;
     int moved = 0, steps = 0;
     while (!moved && steps < 200) { hr += 0.01f; moved = osk_sched_sim_step(&t, &s, hr, 0, allow, house, nullptr, nullptr); steps++; }
     CHECK(moved && osk_sched_loc_eq(s.loc, ext) && s.pos[0] == 3000.f && !(s.flags & OSK_SIM_F_TRAVEL));
-    CHECK(std::fabs((hr - 12.01f) - len) < 0.02f);  // arrived after the walking time
+    CHECK(!(s.flags & OSK_SIM_F_DOOR));
+    CHECK(std::fabs((hr - 12.f) - len) < 0.02f);  // arrived after the walking time
     g_stage = 10;
     (void)osk_sched_sim_step(&t, &s, hr + 5.f, 0, allow, house, nullptr, nullptr);  // clock jump: arrives at once
     CHECK(osk_sched_loc_eq(s.loc, cellar) && s.pos[0] == 50.f);
@@ -226,6 +277,19 @@ int main() {
     g_alias_filled = 0;
     CHECK(osk_sched_sim_step(&t, &s, hr + 5.02f, 0, OSK_SCHED_ALLOW_CONDITIONAL, house, nullptr, nullptr) == 1);
     CHECK(osk_sched_loc_eq(s.loc, ext) && s.pos[0] == 3000.f);
+    // a running quest has a package for him: he stays where he is (Dexion, the Moth Priest the vampires hold), however long
+    g_stage = 10;
+    static int busy;
+    busy = 1;
+    hk.busy = [](void *, u32) { return busy; };
+    osk_sched_set_hooks(&hk);
+    CHECK(osk_sched_sim_step(&t, &s, hr + 5.03f, 0, allow, house, nullptr, nullptr) == 0 && !(s.flags & OSK_SIM_F_TRAVEL));
+    CHECK(osk_sched_sim_step(&t, &s, hr + 11.f, 0, allow, house, nullptr, nullptr) == 0 && osk_sched_loc_eq(s.loc, ext) && s.pos[0] == 3000.f);
+    busy = 0;
+    CHECK(osk_sched_sim_step(&t, &s, hr + 17.f, 0, allow, house, nullptr, nullptr) == 1 && osk_sched_loc_eq(s.loc, cellar));  // the quest is done with him
+    hk.busy = nullptr;
+    osk_sched_set_hooks(&hk);
+    g_stage = 0;
     // a loaded actor only records the hour
     s.slot = 1;
     CHECK(osk_sched_sim_step(&t, &s, hr + 6.f, 0, allow, house, nullptr, nullptr) == 0 && s.last_hour == hr + 6.f);

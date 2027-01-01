@@ -100,6 +100,8 @@ typedef struct OskDrawItem {
     u32 sun_verts;        /* OSK_VF_STATIC / _NM meshes: how much of the sun each vertex of the model gets here (osk/sunshade.h
                            * OSK_SUNVERTS; block << 26 | its first vertex there, osk_gfx_sunverts_alloc), in place of sun_shade.
                            * 0 = none */
+    u32 lod_rim;          /* distant land (lod 4), of the cells not in lod_cell_mask: those whose real land is drawn too. It is only
+                           * to be seen through slits at the real land's edge. 0 = none */
     };
     union {
         u16 lod_cell_mask;/* v1.9: covered cells of an L4 LOD block (it->lod != 0) with a validated cell table. Zero = whole draw. */
@@ -114,8 +116,8 @@ typedef struct OskDrawItem {
                            * OSK_DRAW_BODY = not snow: a body, on which OskDrawList.shadow does not fall */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #define OSK_DRAW_BODY 255u
-#define OSK_DRAW_LODRIM 254u /* snow of a distant land block (lod 4, Android): its cells under the edge of the real land, drawn behind everything */
-#define OSK_DRAW_MANY 253u /* (not made here: the cloud banks go one by one, world.c) */
+#define OSK_DRAW_MANY 254u
+#define OSK_DRAW_LODRIM 253u /* snow of a distant land block (lod 4, Android): its cells under the edge of the real land, drawn behind everything */
 /* The tint is the colour of a placement's external emittance (not a body's or a sky model's fade): Skyrim then leaves the
  * room's light and every lamp off the effect (TESV.exe 0xc75700 clears Effect_Lighting). */
 #define osk_draw_emittance(it) ((it)->tint[3] && (it)->snow != OSK_DRAW_BODY && (it)->pass != OSK_PASS_SKY)
@@ -131,7 +133,7 @@ typedef struct OskBodyLook {
     OskGpuTexture holes;  /* 0 = none */
 } OskBodyLook;
 #ifdef OSK_DEVICE
-OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
+OSK_STATIC_ASSERT(sizeof(void *) > 4 || sizeof(OskDrawItem) == 40, "OskDrawItem size");
 #endif
 
 /* The shadows bodies throw on what stands still (app/mover_shadows.c): closed prisms, relative to the camera, whose

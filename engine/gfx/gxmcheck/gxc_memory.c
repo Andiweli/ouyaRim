@@ -9,6 +9,7 @@
 #include <malloc.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 #define BLOCKS 64u
@@ -29,14 +30,20 @@ static u32 s_rec_free[RECORDS + 1u], s_nfree, s_nrec, s_gen;
 static struct { u8 *p; u32 size; } s_piece[FRAME_PIECES];
 static u32 s_npiece, s_piece_frame, s_frame, s_epoch;
 
-static void *pages_get(size_t n) {
+static void *pages_get(size_t n, size_t align) { /* align: 64 KB or more */
 #ifdef _WIN32
-    void *p = _aligned_malloc(n, 65536);
+    void *p = _aligned_malloc(n, align);
     if (p) memset(p, 0, n);
     return p;
 #else
-    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    return p == MAP_FAILED ? NULL : p;
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    n = (n + page - 1u) / page * page;
+    u8 *p = (u8 *)mmap(NULL, n + align, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    const size_t skip = (align - ((uintptr_t)p & (align - 1u))) & (align - 1u); /* what is before and behind goes back */
+    if (skip) munmap(p, skip);
+    munmap(p + skip + n, align - skip);
+    return p + skip;
 #endif
 }
 static void pages_free(void *p, size_t n) {
@@ -87,7 +94,7 @@ static void block_bits_free(GxcBlock *b) {
 
 static int block_bits_make(GxcBlock *b) {
     const size_t units = b->size / UNIT;
-    b->start = (u16 *)pages_get(units * sizeof *b->start);
+    b->start = (u16 *)pages_get(units * sizeof *b->start, 65536u);
     size_t n = units;
     for (u32 l = 0; l < 3; l++) {
         n = (n + 63u) / 64u;
@@ -188,7 +195,6 @@ void gxc_reserve_cdram(u32 bytes) {
 }
 
 SceUID sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOpt *opt) {
-    (void)opt;
     const int pool = pool_of(type);
     const u32 gran = pool == GXC_MEM_CDRAM ? 256u << 10 : pool == GXC_MEM_PHYCONT ? 1u << 20 : 4096u;
     if (!size || size % gran) {
@@ -206,7 +212,7 @@ SceUID sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceS
     if (i == s_nblock) s_nblock++;
     GxcBlock *b = &s_block[i];
     memset(b, 0, sizeof *b);
-    b->base = (u8 *)pages_get(size);
+    b->base = (u8 *)pages_get(size, opt && (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) && opt->alignment > gran ? opt->alignment : gran > 65536u ? gran : 65536u); /* a block lies on its kind's step */
     if (!b->base) return (SceUID)0x80020400;
     b->uid = ++s_next_uid;
     b->size = size;

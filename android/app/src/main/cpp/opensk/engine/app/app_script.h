@@ -24,6 +24,12 @@
  *   stick X Y T      the left stick for T seconds (1 = full, Y ahead)            view 1|3   first or third person
  *   go [in] WORLD-OR-CELL X Y Z H to a place outdoors (3C: Skyrim), or in CELL indoors, over a loading screen
  *   use REF          stands round it, looks at it until the prompt names it, and presses CROSS
+ *   talk REF         stands before somebody and speaks to them           say A|B       takes the choice with that in it (-: reads them out)
+ *   read FORM        opens the book or note he carries, as from the bag
+ *   gift FORM [N]    gives that in the gift menu and leaves it (-: what the menu would take)
+ *   listen           until the talk is over                              who REF ...   where they are and what they do
+ *   visit REF        over a loading screen to where somebody or something is now
+ *   vars FORM[/ALIAS] [PART]   the variables of its scripts              alias QUEST   whom its aliases hold
  *   near REF [DISTANCE [DEGREES [HEIGHT]]]   stands there (0 degrees: north of it) and looks at it, HEIGHT above its origin
  *   near @ [DISTANCE [DEGREES [HEIGHT]]]     the same by the nearest person, alive or dead
  *   look YAW PITCH   the camera turns there at once (degrees, up is positive)

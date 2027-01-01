@@ -40,7 +40,8 @@ typedef struct OskGameSettings {
     f32 speed_mult;
     f32 walk_tilt;            /* stick magnitude below this walks */
     f32 stick_deadzone;
-    f32 ground_accel, ground_decel, air_accel;
+    f32 ground_accel, ground_decel;
+    f32 air_steer;        /* how fast the horizontal speed in the air goes to the wanted one: 1/s, exponential */
     /* vertical */
     f32 jump_height;          /* GMST fJumpHeightMin */
     f32 gravity;
@@ -60,6 +61,9 @@ typedef struct OskGameSettings {
     f32 aspect;
     f32 z_near, z_far;
     f32 shoulder_x, shoulder_z;
+    f32 combat_x, combat_y, combat_z; /* ... with a weapon out: right, forward, up of where it is without */
+    f32 dolly_speed;         /* from the one to the other, share of the way a second */
+    f32 pitch_zoom_out;      /* so much farther away looking straight down */
     f32 third_dist_default, third_dist_min, third_dist_max;
     f32 camera_radius;
     f32 camera_ease_out;      /* 1/s */

@@ -884,7 +884,7 @@ static Val run(P *p, const u8 *code, u32 len, Ctx *cx) {
                     d += l + 1;
                     break;
                 }
-                case 1: { float f; memcpy(&f, d, 4); d += 4; PUSH(V_num(f)); break; }
+                case 1: { float f; osk_le32_copy(&f, d, 4); d += 4; PUSH(V_num(f)); break; }
                 case 2: PUSH(V_null()); break;
                 case 3: PUSH(V_undef()); break;
                 case 4: {
@@ -894,16 +894,14 @@ static Val run(P *p, const u8 *code, u32 len, Ctx *cx) {
                 }
                 case 5: PUSH(V_bool(*d++)); break;
                 case 6: {
-                    u8 b[8];
-                    memcpy(b, d + 4, 4);
-                    memcpy(b + 4, d, 4);
+                    const u64 b = (u64)osk_le32_at(d, 0) << 32 | osk_le32_at(d, 4); /* the upper half first */
                     double v;
-                    memcpy(&v, b, 8);
+                    memcpy(&v, &b, 8);
                     d += 8;
                     PUSH(V_num(v));
                     break;
                 }
-                case 7: { s32 v; memcpy(&v, d, 4); d += 4; PUSH(V_num(v)); break; }
+                case 7: { s32 v = (s32)osk_le32_at(d, 0); d += 4; PUSH(V_num(v)); break; }
                 case 8: case 9: {
                     u32 i = *d++;
                     if (t == 9) i |= (u32)*d++ << 8;

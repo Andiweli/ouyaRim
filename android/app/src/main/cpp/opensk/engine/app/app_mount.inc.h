@@ -23,7 +23,14 @@ static struct {
     f32 saddle[12];
     f32 dying;         /* it is dead: so long */
     u8 left, have_saddle, at_once, staggered, warned;
+    u8 flies;          /* it is a dragon: its packages lead it, he only sits on it (Bend Will) */
+    f32 at[3];         /* where it was in the last frame */
 } MT;
+#define DRAGON_CAM_BACK 600.f     /* INI fOverShoulderDragonPosX 0, PosZ 0, AddY -600 */
+#define DRAGON_LOOK_UP 0.7854f    /* 45 and 70 degrees */
+#define DRAGON_LOOK_DOWN 1.2217f
+#define DRAGON_REACH 900.f        /* [ASSUMED] from its middle: he gets on while it waits */
+static int mount_flies(void) { return s_mount.active && MT.flies; }
 
 /* Whose is it? 1 = getting on it is stealing. (Its owner is the reference's: a stable's faction, somebody's horse.) */
 static int mount_is_stealing(u32 horse) { return is_owned(horse, 0); }
@@ -48,8 +55,10 @@ static void mount_horse_values(u32 horse) {
 }
 
 static void mount_seated(u32 horse) {
-    if (osk_quest_app_sys() && !mount_is_stealing(horse)) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
-    osk_quest_horse_ridden(osk_quest_app_sys(), horse);
+    if (!MT.flies) {
+        if (osk_quest_app_sys() && !mount_is_stealing(horse)) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
+        osk_quest_horse_ridden(osk_quest_app_sys(), horse);
+    }
     s_mount_prev_cam = A.camera.mode;
     if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 0.f;
     MT.want = 0;
@@ -67,6 +76,22 @@ static void mount_begin(u32 horse) {
     if (MT.want == horse) return;
     MT.want = horse, MT.want_t = 0.f;
 }
+/* A tamed dragon on the ground. */
+static void mount_dragon(const OskActorState *as) {
+    const u32 ref = MT.want;
+    MT.want_t += 1.f / 30.f;
+    if (!osk_body_clip_ask(DRAGON_SEAT) && MT.want_t < MOUNT_REACH_WAIT) return;
+    MT.want = 0;
+    if (hypotf(as->pos[0] - A.player.pos[0], as->pos[1] - A.player.pos[1]) > 2.f * DRAGON_REACH) return;
+    osk_mount_set_settings(&s_mount, &A.settings);
+    if (!osk_mount_enter(&s_mount, ref, as->pos, as->heading)) return;
+    MT.flies = 1;
+    memcpy(MT.at, as->pos, sizeof MT.at);
+    mount_seated(ref);
+    MT.at_once = 0;
+    osk_quest_player_mounted(osk_quest_app_sys(), ref, 1);
+    OSK_LOGI("app: gets on dragon %08x", (unsigned)ref);
+}
 /* Once a frame on foot: up as soon as both can be shown. */
 static void mount_wait(f32 dt) {
     OskActorState as;
@@ -76,6 +101,10 @@ static void mount_wait(f32 dt) {
     }
     if (!MT.want || s_mount.active) { MT.want = 0; return; }
     if (!osk_actors_get_loaded(MT.want, &as) || as.dead || CB.pc.dead || DR.phase != OSK_APP_TRANSITION_NONE) { MT.want = 0; return; }
+    if (as.dragon) {
+        mount_dragon(&as);
+        return;
+    }
     const int all = osk_actors_ride_load(MT.want) & osk_body_ride_load(CB.pc.weapon_drawn);
     MT.want_t += dt;
     if (!all && MT.want_t < MOUNT_REACH_WAIT) return;
@@ -89,12 +118,13 @@ static void mount_wait(f32 dt) {
     if (!osk_mount_enter(&s_mount, horse, as.pos, as.heading)) return;
     osk_mount_climb(&s_mount);
     mount_horse_values(horse);
+    MT.flies = 0;
     mount_seated(horse);
     MT.at_once = 0;
     cb_named_sound("NPCHorseMount", as.pos);
     if (steals) {
         osk_stat_add("Horses Stolen", 1);
-        app_crime_report_witnessed(app_current_hold(), OSK_CRIME_HORSE_THEFT, 0, 0);
+        if (!osk_quest_owner_outlaw(osk_quest_app_sys(), owner_of(horse, 0))) app_crime_report_witnessed(OSK_CRIME_HORSE_THEFT, 0, 0u, 0);
     }
     OSK_LOGI("app: gets on horse %08x%s", (unsigned)horse, steals ? " (stolen)" : "");
 }
@@ -106,8 +136,10 @@ static void mount_resume_frame(void) {
     if (!horse || !osk_actors_get_loaded(horse, &as) || as.dead) return;
     const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1], dz = as.pos[2] - A.player.pos[2];
     osk_mount_set_settings(&s_mount, &A.settings);
-    if (dx * dx + dy * dy + dz * dz > 256.f * 256.f || !osk_mount_resume(&s_mount, A.player.pos)) return;
-    mount_horse_values(horse);
+    if (dx * dx + dy * dy + dz * dz > (as.dragon ? 2500.f * 2500.f : 256.f * 256.f) || !osk_mount_resume(&s_mount, as.dragon ? s_mount.pos : A.player.pos)) return;
+    MT.flies = as.dragon != 0;
+    memcpy(MT.at, as.pos, sizeof MT.at);
+    if (!MT.flies) mount_horse_values(horse);
     mount_seated(horse);
     MT.at_once = 1, MT.cam_t = 1.f;
     OSK_LOGI("app: on horse %08x again", (unsigned)horse);
@@ -134,6 +166,7 @@ static int mount_awaited(void) {
 }
 
 static void mount_on_foot(u32 horse) {
+    osk_quest_player_mounted(osk_quest_app_sys(), 0, 0);
     if (s_mount_prev_cam == OSK_CAMERA_FIRST && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
     A.camera.has_smooth = 0;
     osk_body_set_riding(0, 0);
@@ -144,13 +177,30 @@ static void mount_over(const f32 *at) {
     if (!s_mount.active) return;
     const f32 h = s_mount.heading;
     osk_mount_exit(&s_mount, NULL);
+    if (MT.flies) {
+        MT.flies = 0;
+        osk_quest_player_mounted(osk_quest_app_sys(), 0, 0);
+        if (at) osk_player_place(&A.player, at, h);
+        mount_on_foot(0);
+        return;
+    }
     if (at) osk_player_place(&A.player, at, h);
     mount_on_foot(s_mount.horse_ref);
 }
 static void mount_off_now(void) {
     f32 at[3];
     if (!s_mount.active) return;
-    osk_mount_side(&s_mount, A.col, A.settings.radius, A.settings.height, at);
+    if (MT.flies) { /* beside its neck, on whatever is there */
+        const f32 w = s_mount.heading - 1.5708f;
+        OskRayHit hit;
+        for (int k = 0; k < 2; k++) {
+            const f32 out = k ? 0.f : 260.f, o[3] = {s_mount.pos[0] + sinf(w) * out, s_mount.pos[1] + cosf(w) * out, s_mount.pos[2] + 200.f}, down[3] = {0.f, 0.f, -1.f};
+            memcpy(at, s_mount.pos, sizeof at);
+            if (!A.col || !osk_collision_raycast(A.col, o, down, k ? 9000.f : 400.f, &hit)) continue;
+            memcpy(at, hit.point, sizeof at);
+            break;
+        }
+    } else osk_mount_side(&s_mount, A.col, A.settings.radius, A.settings.height, at);
     mount_over(at);
 }
 /* Taken elsewhere on horseback (a script's MoveTo, jail, a map marker): off the horse first, it stays where it is. */
@@ -199,7 +249,7 @@ static void mount_travels(u32 world, u32 cell, const f32 pos[3], f32 heading) {
 
 /* The horse as an actor this frame (qg_directives). 0: he does not ride. */
 static u32 mount_directive(OskActorDirective *ad) {
-    if (!s_mount.active || !s_mount.horse_ref || MT.dying > 0.f) return 0;
+    if (!s_mount.active || !s_mount.horse_ref || MT.dying > 0.f || MT.flies) return 0;
     memset(ad, 0, sizeof *ad);
     ad->kind = 4;
     memcpy(ad->goal, s_mount.pos, 12);
@@ -226,8 +276,55 @@ static void mount_landed(f32 fell) {
     if (h->av.cur[OSK_AV_HEALTH] <= 0.f) cb_out_of_health(h);
 }
 
+/* Activate on its back: once it stands he gets off, in the air it is to land, or no longer. */
+static void dragon_activate(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!osk_quest_flying_state(qs, s_mount.horse_ref)) {
+        OSK_LOGI("app: off dragon %08x: it stands", (unsigned)s_mount.horse_ref);
+        mount_off_now();
+    } else if (osk_quest_mount_landing(qs)) osk_quest_mount_land(qs, 0), osk_ui_notice(ui_say("Cancelling your request to land."));
+    else osk_ui_notice(ui_say(osk_quest_mount_land(qs, 1) ? "Your dragon is searching for a place to land." : "Your dragon cannot land at this time."));
+}
+/* One frame on a dragon: it goes where its packages take it. */
+static void dragon_frame(const OskInput *in, f32 dt) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskActorState as;
+    const u32 ref = s_mount.horse_ref;
+    const int here = osk_actors_get_loaded(ref, &as), dead = here && (as.dead || osk_actors_is_dead(ref));
+    if (!qs || !here || dead || CB.pc.dead) {
+        OSK_LOGI("app: off dragon %08x: %s", (unsigned)ref, !here ? "it is gone" : dead ? "it is dead" : "he is dead");
+        mount_off_now();
+        return;
+    }
+    if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD;
+    osk_quest_player_mounted(qs, ref, 1);
+    OskInput fin;
+    const OskInput *mv = combat_filter_input(in, &fin);
+    if ((mv && (mv->pressed & OSK_BTN_CROSS)) || (osk_quest_mount_landing(qs) && !osk_quest_flying_state(qs, ref))) {
+        dragon_activate();
+        if (!s_mount.active) return;
+    }
+    memcpy(s_mount.pos, as.pos, 12);
+    s_mount.heading = as.heading;
+    for (int i = 0; i < 3; i++) s_mount.vel[i] = dt > 1e-4f ? (as.pos[i] - MT.at[i]) / dt : 0.f;
+    s_mount.speed = hypotf(s_mount.vel[0], s_mount.vel[1]);
+    memcpy(MT.at, as.pos, sizeof MT.at);
+    const f32 c = cosf(as.heading), s = sinf(as.heading), *o = MT.saddle;
+    f32 at[3] = {as.pos[0], as.pos[1], as.pos[2]};
+    if (MT.have_saddle) at[0] += c * o[3] + s * o[7], at[1] += -s * o[3] + c * o[7], at[2] += o[11] - 60.f;
+    memcpy(A.player.prev_pos, at, 12);
+    memcpy(A.player.pos, at, 12);
+    memcpy(A.player.vel, s_mount.vel, 12);
+    A.player.heading = as.heading;
+    A.player.grounded = 1;
+    A.player.swimming = A.player.sprinting = A.player.jumped = 0;
+    A.player.fall_peak_z = at[2];
+    A.player.accumulator = 0.f;
+}
 /* One frame in the saddle, instead of the player's own steps. */
 static void mount_frame(const OskInput *in, f32 dt) {
+    if (MT.flies) { dragon_frame(in, dt); return; }
+    osk_quest_player_mounted(osk_quest_app_sys(), s_mount.horse_ref, 0);
     const u32 horse = s_mount.horse_ref;
     OskActorState as;
     const int here = osk_actors_get_loaded(horse, &as);
@@ -286,7 +383,7 @@ static void mount_frame(const OskInput *in, f32 dt) {
     A.player.accumulator = 0.f;
 }
 
-/* The view: fixed as the horse turns under it, dragged along once it would be more than fHorseMaxAngleBeforeTurn from behind. */
+/* The view: fixed as the horse turns under it, dragged along when it goes and it would be more than fHorseMaxAngleBeforeTurn from behind. */
 static void mount_camera(f32 dt) {
     if (!s_mount.active || A.camera.mode != OSK_CAMERA_THIRD) return;
     OskCamera *c = &A.camera;
@@ -297,10 +394,16 @@ static void mount_camera(f32 dt) {
             c->yaw = wrapf_pi(MT.cam_from[0] + wrapf_pi(s_mount.heading - MT.cam_from[0]) * k);
             c->pitch = MT.cam_from[1] * (1.f - k);
         }
-        const f32 off = wrapf_pi(c->yaw - s_mount.heading);
+        const f32 off = s_mount.speed > 1.f ? wrapf_pi(c->yaw - s_mount.heading) : 0.f; /* (all the way round it while it stands) */
         if (off > OSK_HORSE_CAMERA_ARC) c->yaw = wrapf_pi(s_mount.heading + OSK_HORSE_CAMERA_ARC);
         else if (off < -OSK_HORSE_CAMERA_ARC) c->yaw = wrapf_pi(s_mount.heading - OSK_HORSE_CAMERA_ARC);
-        c->pitch = c->pitch > MOUNT_LOOK_UP ? MOUNT_LOOK_UP : c->pitch < -MOUNT_LOOK_DOWN ? -MOUNT_LOOK_DOWN : c->pitch;
+        const f32 up = MT.flies ? DRAGON_LOOK_UP : MOUNT_LOOK_UP, down = MT.flies ? DRAGON_LOOK_DOWN : MOUNT_LOOK_DOWN;
+        c->pitch = c->pitch > up ? up : c->pitch < -down ? -down : c->pitch;
+    }
+    if (MT.flies) {
+        const f32 head[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 120.f}, on = fminf(MT.cam_t, 1.f);
+        osk_camera_ride(c, head, 0.f, 0.f, fminf(c->zoom, 150.f) + DRAGON_CAM_BACK * on, A.col, dt);
+        return;
     }
     const f32 k = dt / MOUNT_CAM_S < 1.f ? dt / MOUNT_CAM_S : 1.f, to = CB.pc.weapon_drawn ? 1.f : 0.f;
     MT.aim += to > MT.aim ? fminf(k, to - MT.aim) : -fminf(k, MT.aim - to);
@@ -329,6 +432,7 @@ static void mount_body(OskBodyFrame *bf) {
     r.heading = s_mount.heading;
     memcpy(r.saddle, MT.saddle, sizeof r.saddle);
     r.at_once = MT.at_once;
+    r.clip = MT.flies ? osk_body_clip(DRAGON_SEAT) : 0;
     bf->ride = &r;
     bf->speed = 0.f, bf->grounded = 1, bf->jumped = bf->sprinting = bf->swimming = bf->sneaking = 0;
 }

@@ -309,7 +309,12 @@ static u32 read_source(OskMixVoice *v, s16 *l, s16 *r, u32 n, int skip)
 }
 
 /* Below 1.0 so that (s16 - s16) * alpha fits in 32 bits. */
-static s32 lpf_q15(f32 lpf) { return lpf >= 0.999f ? 32735 : q15(lpf); }
+static s32 lpf_q15(f32 lpf)
+{
+    if (OSK_AUDIO_RATE < 48000u) /* the values are meant for 48 kHz: with half the samples each does the work of two */
+        lpf = 1.0f - (1.0f - lpf) * (1.0f - lpf);
+    return lpf >= 0.999f ? 32735 : q15(lpf);
+}
 
 static void mix_voice(OskAudio *a, u32 slot, u32 n)
 {

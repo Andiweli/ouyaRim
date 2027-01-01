@@ -16,6 +16,7 @@
 #define OSK_RAGDOLL_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_RAGDOLL_KEY_PATH "actors/ragdoll.bin"
 #define OSK_RAGDOLL_MAGIC OSK_FOURCC('O', 'S', 'K', 'G')
@@ -73,5 +74,6 @@ typedef struct OskRagdollPose {
     u32 rot_first, rot_count;
 } OskRagdollPose;
 OSK_STATIC_ASSERT(sizeof(OskRagdollPose) == 16, "OskRagdollPose size");
+#include <osk/le_end.h>
 
 #endif

@@ -173,9 +173,9 @@ int osk_blessings_activate_stone(OskBlessings *b, OskStandingStone stone) {
     if (b->active_stone != (u8)stone) {
         if (b->aetherial_crown_equipped && b->active_stone != OSK_STONE_NONE) {
             /* Aetherial Crown stores the previously active stone in its second slot. */
-            b->crown_stone = b->active_stone;
+            b->crown_stone = b->active_stone, b->crown_k = b->stone_k;
         }
-        b->active_stone = (u8)stone;
+        b->active_stone = (u8)stone, b->stone_k = 0.f;
         if (b->crown_stone == b->active_stone) b->crown_stone = OSK_STONE_NONE;
     }
 
@@ -454,7 +454,7 @@ int osk_blessings_activate_shrine(OskBlessings *b, OskShrineDivine shrine) {
     if (!b || shrine <= OSK_SHRINE_NONE || shrine >= OSK_SHRINE_COUNT) return 0;
     const int cured = osk_blessings_cure_diseases(b);
     b->active_shrine = (u8)shrine;
-    b->shrine_time_left_s = OSK_SHRINE_DURATION_S;
+    b->shrine_time_left_s = OSK_SHRINE_DURATION_S, b->shrine_k = 0.f;
     b->rev++;
     return cured;
 }
@@ -914,7 +914,8 @@ static void apply_av(OskBlessingBonuses *o, int av, f32 d) {
     }
 }
 
-static void apply_stone(OskStandingStone stone, OskBlessingBonuses *out, int is_crown) {
+static void apply_stone(OskStandingStone stone, f32 k, OskBlessingBonuses *out, int is_crown) {
+    if (!(k > 0.f)) k = 1.f;
     if (stone <= OSK_STONE_NONE || stone >= OSK_STONE_COUNT) return;
     const OskStoneInfo *info = &kStones[stone];
     if (info->power_form) {
@@ -927,24 +928,24 @@ static void apply_stone(OskStandingStone stone, OskBlessingBonuses *out, int is_
     case OSK_STONE_MAGE:       out->skill_stone_mask |= OSK_SKILL_STONE_MAGE; break;
     case OSK_STONE_LOVER:      out->skill_stone_mask |= OSK_SKILL_STONE_LOVER; break;
     case OSK_STONE_APPRENTICE:
-        out->magicka_regen_pct += 100.f;
-        out->magic_resist_pct -= 100.f;
+        out->magicka_regen_pct += 100.f * k;
+        out->magic_resist_pct -= 100.f; /* an ability by itself, of no school */
         break;
     case OSK_STONE_ATRONACH:
-        out->magicka_bonus += 50.f;
-        out->spell_absorb_pct += 50.f;
-        out->magicka_regen_pct -= 50.f;
+        out->magicka_bonus += 50.f * k;
+        out->spell_absorb_pct += 50.f * k;
+        out->magicka_regen_pct -= 50.f * k;
         break;
     case OSK_STONE_LADY:
-        out->health_regen_pct += 25.f;
-        out->stamina_regen_pct += 25.f;
+        out->health_regen_pct += 25.f * k;
+        out->stamina_regen_pct += 25.f * k;
         break;
     case OSK_STONE_LORD:
-        out->armor_rating_bonus += 50.f;
-        out->magic_resist_pct += 25.f;
+        out->armor_rating_bonus += 50.f * k;
+        out->magic_resist_pct += 25.f * k;
         break;
     case OSK_STONE_STEED:
-        out->carry_weight_bonus += 100.f;
+        out->carry_weight_bonus += 100.f * k;
         out->weightless_equipped_armor = 1;
         break;
     default:
@@ -960,22 +961,23 @@ void osk_blessings_compute(const OskBlessings *b, int in_sunlight, OskBlessingBo
     if (!b) return;
 
     /* 1. Standing Stones (primary + optional Aetherial Crown slot) */
-    apply_stone((OskStandingStone)b->active_stone, out, 0);
+    apply_stone((OskStandingStone)b->active_stone, b->stone_k, out, 0);
     if (b->aetherial_crown_equipped && b->crown_stone != OSK_STONE_NONE && b->crown_stone != b->active_stone) {
-        apply_stone((OskStandingStone)b->crown_stone, out, 1);
+        apply_stone((OskStandingStone)b->crown_stone, b->crown_k, out, 1);
     }
 
     /* 2. 9 Divines Shrine Blessing */
+    const f32 k = b->shrine_k > 0.f ? b->shrine_k : 1.f;
     switch ((OskShrineDivine)b->active_shrine) {
-    case OSK_SHRINE_AKATOSH:  out->magicka_regen_pct += 10.f; break;
-    case OSK_SHRINE_ARKAY:    out->health_bonus += 25.f; break;
-    case OSK_SHRINE_DIBELLA:  out->skill_bonus[OSK_AV_SPEECHCRAFT - OSK_AV_FIRST_SKILL] += 10.f; break;
-    case OSK_SHRINE_JULIANOS: out->magicka_bonus += 25.f; break;
-    case OSK_SHRINE_KYNARETH: out->stamina_bonus += 25.f; break;
-    case OSK_SHRINE_MARA:     out->restoration_mag_pct += 10.f; break;
-    case OSK_SHRINE_STENDARR: out->block_pct += 10.f; break;
-    case OSK_SHRINE_TALOS:    out->shout_cooldown_mult *= 0.80f; break;
-    case OSK_SHRINE_ZENITHAR: out->barter_bonus_pct += 10.f; break; /* SpeechcraftMod (AV 107) +10 */
+    case OSK_SHRINE_AKATOSH:  out->magicka_regen_pct += 10.f * k; break;
+    case OSK_SHRINE_ARKAY:    out->health_bonus += 25.f * k; break;
+    case OSK_SHRINE_DIBELLA:  out->skill_bonus[OSK_AV_SPEECHCRAFT - OSK_AV_FIRST_SKILL] += 10.f * k; break;
+    case OSK_SHRINE_JULIANOS: out->magicka_bonus += 25.f * k; break;
+    case OSK_SHRINE_KYNARETH: out->stamina_bonus += 25.f * k; break;
+    case OSK_SHRINE_MARA:     out->restoration_mag_pct += 10.f * k; break;
+    case OSK_SHRINE_STENDARR: out->block_pct += 10.f * k; break;
+    case OSK_SHRINE_TALOS:    out->shout_cooldown_mult *= fmaxf(0.f, 1.f - 0.20f * k); break;
+    case OSK_SHRINE_ZENITHAR: out->barter_bonus_pct += 10.f * k; break; /* SpeechcraftMod (AV 107) +10 */
     default: break;
     }
 
@@ -1127,6 +1129,7 @@ void osk_blessings_save_fill(const OskBlessings *b, OskBlessingsSave *out) {
     out->wolf_feed_xp = b->wolf_feed_xp, out->lord_feed_xp = b->lord_feed_xp;
     out->vampire_days = b->vampire_days, out->werewolf_days = b->werewolf_days;
     out->lord_transformations = b->lord_transformations, out->lord_bites = b->lord_bites;
+    out->stone_k = b->stone_k, out->crown_k = b->crown_k, out->shrine_k = b->shrine_k;
 }
 
 int osk_blessings_save_apply(OskBlessings *b, const void *chunk, u32 size) {
@@ -1136,7 +1139,9 @@ int osk_blessings_save_apply(OskBlessings *b, const void *chunk, u32 size) {
     memcpy(&v, chunk, size < sizeof v ? size : sizeof v);
     if (v.version < 1u) return 0;
     if (v.version == 1u) memset((u8 *)&v + OSK_BLESSINGS_SAVE_V1, 0, sizeof v - OSK_BLESSINGS_SAVE_V1);
-    else if (size < sizeof v) return 0;
+    else if (size < (v.version == 2u ? OSK_BLESSINGS_SAVE_V2 : (u32)sizeof v)) return 0;
+    if (v.version <= 2u) v.stone_k = v.crown_k = v.shrine_k = 0.f;
+    if (!finite_in(v.stone_k, 0.f, 1e6f) || !finite_in(v.crown_k, 0.f, 1e6f) || !finite_in(v.shrine_k, 0.f, 1e6f)) return 0;
     if (v.custom_count > OSK_DISEASE_MAX_ACTIVE || v.howl >= OSK_HOWL_COUNT || v.lord_stance > OSK_VL_HOVER ||
         v.lord_blood >= OSK_VLP_COUNT || v.lord_night >= OSK_VLP_COUNT || (v.wolf_perks >> OSK_WP_COUNT) || (v.lord_perks >> OSK_LP_COUNT) ||
         v.wolf_earned > OSK_FORM_PERK_COUNT || v.lord_earned > OSK_FORM_PERK_COUNT || !finite_in(v.affliction_hours, 0.f, 24.f))
@@ -1188,6 +1193,7 @@ int osk_blessings_save_apply(OskBlessings *b, const void *chunk, u32 size) {
     b->wolf_feed_xp = v.wolf_feed_xp, b->lord_feed_xp = v.lord_feed_xp;
     b->vampire_days = v.vampire_days, b->werewolf_days = v.werewolf_days;
     b->lord_transformations = v.lord_transformations, b->lord_bites = v.lord_bites;
+    b->stone_k = v.stone_k, b->crown_k = v.crown_k, b->shrine_k = v.shrine_k;
     b->beast_warned = 0;
     b->events = 0;
     b->rev++;

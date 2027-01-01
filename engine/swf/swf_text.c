@@ -122,7 +122,7 @@ static void parse_html(P *p, Text *t, const char *s) {
     int sp = 0;
     char b[2048], v[96];
     size_t n = 0;
-    int pending_break = 0;
+    int pending_break = 0, open_p = 0;
 #define FLUSH() do { if (n) { b[n] = 0; const char *tr = swfi_translate(p, b); add_run(t, tr, (u32)strlen(tr), &f); n = 0; } } while (0)
     while (*s) {
         if (*s == '<') {
@@ -131,7 +131,7 @@ static void parse_html(P *p, Text *t, const char *s) {
             const char *g = s + 1;
             FLUSH();
             if (*g == '/') {
-                if (!strncasecmp(g + 1, "p", 1) || !strncasecmp(g + 1, "li", 2)) pending_break = 1;
+                if (!strncasecmp(g + 1, "p", 1) || !strncasecmp(g + 1, "li", 2)) pending_break = 1, open_p = 0;
                 if (sp > 0 && strncasecmp(g + 1, "br", 2)) f = st[--sp];
             } else if (!strncasecmp(g, "br", 2) || !strncasecmp(g, "sbr", 3)) {
                 add_run(t, "\n", 1, &f);
@@ -140,7 +140,8 @@ static void parse_html(P *p, Text *t, const char *s) {
                 if (pending_break && (g[0] == 'p' || g[0] == 'P')) {
                     add_run(t, "\n", 1, &f);
                     pending_break = 0;
-                }
+                } else if ((g[0] == 'p' || g[0] == 'P') && open_p && t->len && t->s[t->len - 1] != '\n') add_run(t, "\n", 1, &f); /* the one before was never closed */
+                if (g[0] == 'p' || g[0] == 'P') open_p = 1;
                 if (attr(g, e, "align", v, sizeof v)) f.align = !strcasecmp(v, "center") ? 2 : !strcasecmp(v, "right") ? 1 : !strcasecmp(v, "justify") ? 3 : 0;
                 if (attr(g, e, "face", v, sizeof v)) f.font = (u16)font_index(p, v, f.font);
                 if (attr(g, e, "size", v, sizeof v)) f.size = (float)(v[0] == '+' || v[0] == '-' ? f.size + atof(v) : atof(v));

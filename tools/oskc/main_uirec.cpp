@@ -7,6 +7,7 @@
 // paks, one path a line: osk-mesh --list converts them.
 //
 // Opens the install READ-ONLY.
+#include "plugin_list.h"
 #include "records_convert.h"
 #include "ui_records.h"
 #include "oskview/pak_view.h"
@@ -37,6 +38,7 @@ int main(int argc, char **argv) {
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (data.empty()) { std::fprintf(stderr, "usage: osk-uirec --data <Skyrim/Data> [--out ui_records.osk]\n"); return 2; }
+    plugins = esm::resolve_plugins_or_die(data, plugins);  // auto / @plugins.txt / masters first
     esm::LoadOrder lo;
     esm::StringTables st;
     std::string err;
@@ -62,6 +64,7 @@ int main(int argc, char **argv) {
         else std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t.type).c_str(), t.rows, t.bytes.size());
     }
     for (const std::string &b : ui.books) std::printf("book %s\n", b.c_str());
+    for (const std::string &b : ui.notes) std::printf("note %s\n", b.c_str());
     for (const std::string &m : ui.screens) std::printf("screen %s\n", m.c_str());  // posed art: osk-mesh --node-pose-list
     std::printf("%zu models (%u missing), %zu with the scabbard left out, %u loading screen cameras not read\n", ui.model_count,
                 (unsigned)ui.no_model, ui.scabbards, (unsigned)ui.bad_cameras);

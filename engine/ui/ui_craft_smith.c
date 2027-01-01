@@ -10,7 +10,6 @@
 
 #define W ui_swf
 #define MAX_PARTS 8
-#define COOKING_POT 0x000A5CB3u
 #define ARCANE_BLACKSMITH 0x0005218Eu
 
 /* ---- recipes ---- */
@@ -59,7 +58,7 @@ static int worn_has_kw(u32 kw) {
 static int holds(const u32 c[OSK_REC_COND_U32], int enchanted, u32 item_form) {
     f32 v = 0.f, want = 0.f;
     memcpy(&want, &c[1], 4);
-    switch (c[2] & 0xffff) {
+    switch (c[5] == 2 && (c[2] & 0xffff) == 560 ? 0 : c[2] & 0xffff) { /* (HasKeyword of the player: a vampire) */
     case 448: v = (f32)craft_perk(c[3]); break;                                            /* HasPerk */
     case 47: v = (f32)osk_inv_count(osk_inv_player(), c[3]); break;                        /* GetItemCount */
     case 659: v = (f32)enchanted; break;                                                   /* EPTemperingItemIsEnchanted */
@@ -91,7 +90,7 @@ static int holds(const u32 c[OSK_REC_COND_U32], int enchanted, u32 item_form) {
         v = (f32)(es.weapon ? ui_item_in_list(osk_item_base(es.weapon), "WEAP", c[3]) : 0);
         break;
     }
-    default: return 0;
+    default: return ui_cond_player(W.ctx->quests, c); /* (HasSpell of the staffs, the house a workbench is at, ...) */
     }
     switch ((c[0] & 0xff) >> 5) {
     case 0: return v == want;
@@ -116,44 +115,63 @@ static int allowed(const OskRecCobj *r, int enchanted, u32 item_form) {
 }
 
 /* ---- categories: what things are made of ---- */
-static const struct { const char *name; u32 perk, keyword[4]; } k_metal[] = {
-    {"HIDE", 0, {0x6BBDD}},
-    {"IRON", 0, {0x6BBE3, 0x6BBE4, 0x1E718}},
-    {"STUDDED", 0, {0x6BBDF}},
-    {"IMPERIAL", 0xCB40D, {0x6BBE2, 0x6BBE1, 0x6BBE0, 0xC5C00}},
-    {"STEEL", 0xCB40D, {0x6BBE6, 0x6BBE7, 0x1E719}},
-    {"ADVANCED", 0xCB414, {0x6BBDE, 0x6BBE8}},
-    {"LEATHER", 0, {0x6BBDB}},
-    {"DRAUGR", 0xCB40D, {0xC5C01, 0xC5C02}},
-    {"DWARVEN", 0xCB40E, {0x6BBD7, 0x1E71A}},
-    {"ELVEN", 0xCB40F, {0x6BBD9, 0x6BBDA, 0x1E71B}},
-    {"FALMER", 0xCB40F, {0xC5C03, 0xC5C04}},
-    {"ORCISH", 0xCB410, {0x6BBE5, 0x1E71C}},
-    {"EBONY", 0xCB412, {0x6BBD8, 0x1E71E}},
-    {"GLASS", 0xCB411, {0x6BBDC, 0x1E71D}},
-    {"DRAGON", 0x52190, {0x6BBD5, 0x6BBD6}},
-    {"DAEDRIC", 0xCB413, {0x6BBD4, 0x1E71F}},
+/* The original's list in its order (TESV.exe 0x857e70), and the keywords that put a thing under each: its default objects (DOBJ), of
+ * which the add-ons bring some. The names are game settings (ui_say.inc.h); Dragonborn's four
+ * are the movie's own words. */
+static const struct { const char *name; u32 perk, keyword[4]; } k_cat[] = {
     {"WOOD", 0, {0x1E717}},
-    {"JEWELRY", 0, {0x6BBE9, 0x8F95A}},
+    {"HIDE", 0, {0x6BBDD}},
+    {"DRAUGR", 0xCB40D, {0xC5C01, 0xC5C02}},
+    {"IRON", 0, {0x1E718, 0x6BBE3, 0x6BBE4}},
+    {"STUDDED", 0, {0x6BBDF}},
+    {"IMPERIAL", 0xCB40D, {0xC5C00, 0x6BBE0, 0x6BBE2, 0x6BBE1}},
+    {"STEEL", 0xCB40D, {0x1E719, 0x6BBDE, 0x6BBE6, 0x6BBE7}},
+    {"LEATHER", 0, {0x6BBDB, 0xAC13A}},
+    {"DWARVEN", 0xCB40E, {0x1E71A, 0x6BBD7}},
+    {"ELVEN", 0xCB40F, {0x1E71B, 0x6BBD9, 0x6BBDA}},
+    {"FALMER", 0xCB40F, {0xC5C03, 0xC5C04}},
+    {"ORCISH", 0xCB410, {0x1E71C, 0x6BBE5}},
+    {"EBONY", 0xCB412, {0x1E71E, 0x6BBD8}},
+    {"GLASS", 0xCB411, {0x1E71D, 0x6BBDC}},
+    {"DRAGON", 0x52190, {0x6BBD5, 0x6BBD6, 0x02019822}},
+    {"DAEDRIC", 0xCB413, {0x1E71F, 0x6BBD4}},
+    {"JEWELRY", 0, {0x6BBE9}},
+    {"FOOD", 0, {0}},
+    {"HOUSE", 0, {0x03008AD4}},
+    {"CONTAINERS", 0, {0x03008AC3}},
+    {"FURNITURE", 0, {0x03008AC0}},
+    {"WEAPON RACKS", 0, {0x03008AC2}},
+    {"SHELVES", 0, {0x03008AC1}},
+    {"EXTERIOR", 0, {0x03008A9B}},
+    {"BUILDING MATERIALS", 0, {0x03000807}},
+    {"BITS", 0, {0}},
+    {"$Crafting_$DLC2ArmorBonemold", 0, {0x04024100, 0x04024101}},
+    {"$Crafting_$DLC2ArmorChitin", 0, {0x04024102, 0x04024103}},
+    {"$Crafting_$DLC2ArmorNordic", 0, {0x04026230, 0x04024104, 0x04024105}},
+    {"$Crafting_$DLC2ArmorStalhrim", 0, {0x0402622F, 0x04024107, 0x04024106}},
+    {"MISC", 0, {0}},
 };
-#define METALS OSK_ARRAY_COUNT(k_metal)
-#define FLAG_FOOD (1u << (METALS + 1))
+#define CATS OSK_ARRAY_COUNT(k_cat)
+#define CAT_FOOD 17u
+#define CAT_MISC (CATS - 1u)
+OSK_STATIC_ASSERT(CATS == 31, "a row's flag is one bit per category");
 
-static u32 metal_of(u32 form) { /* METALS = none of them */
+static u32 category_of(u32 form) { /* by the first of its keywords that is in the list; anything to eat is food (0x857c60) */
     u32 kw[24];
+    if (osk_items_kind(form) == OSK_ITEM_FOOD) return CAT_FOOD;
     const u32 n = ui_item_keywords(osk_item_base(form), kw, OSK_ARRAY_COUNT(kw));
-    for (u32 m = 0; m < METALS; m++)
-        for (u32 i = 0; i < n; i++)
-            for (u32 k = 0; k < 4 && k_metal[m].keyword[k]; k++)
-                if (kw[i] == k_metal[m].keyword[k]) return m;
-    return METALS;
+    for (u32 i = 0; i < n; i++)
+        for (u32 c = 0; c < CATS; c++)
+            for (u32 k = 0; k < 4 && k_cat[c].keyword[k]; k++)
+                if (kw[i] == k_cat[c].keyword[k]) return c;
+    return CAT_MISC;
 }
 static void categories(void) {
-    SwfVal a[3 * (METALS + 2)];
+    SwfVal a[3 * CATS];
     int n = 0;
-    for (u32 m = 0; m < METALS + 2; m++) {
-        a[n++] = swfm_str(m < METALS ? k_metal[m].name : m == METALS ? "MISC" : "FOOD");
-        a[n++] = swf_num(1u << m);
+    for (u32 c = 0; c < CATS; c++) {
+        a[n++] = swfm_str(k_cat[c].name);
+        a[n++] = swf_num(1u << c);
         a[n++] = swf_bool(0);
     }
     swfm_call("Menu.InventoryLists.SetCategoriesList", n, a);
@@ -163,13 +181,19 @@ static void show_item(u32 form, u32 count) {
     craft_card(ui_swf_item_info(&s));
 }
 
+static int made_here(u32 bench) {
+    if (bench == craft.f.keyword) return bench != 0;
+    for (u32 i = 0; i < craft.nkw; i++) if (craft.kw[i] == bench) return 1;
+    return 0;
+}
+
 /* ---- making ---- */
 static void make_rows(void) {
     const OskRecLookup *t = ui_tab("COBJ");
     for (u32 i = 0; t && i < t->hdr.count; i++) {
         OskRecCobj c;
-        if (!osk_rec_lookup_row_at(t, i, &c, sizeof c) || c.bench != craft.f.keyword || !allowed(&c, 0, c.created)) continue;
-        CraftRow *r = craft_add(c.created, c.count, craft.f.keyword == COOKING_POT ? FLAG_FOOD : 1u << metal_of(c.created));
+        if (!osk_rec_lookup_row_at(t, i, &c, sizeof c) || !made_here(c.bench) || !allowed(&c, 0, c.created)) continue;
+        CraftRow *r = craft_add(c.created, c.count, 1u << category_of(c.created));
         if (!r) break;
         r->rec = i;
         r->ok = (u8)have_parts(i);
@@ -209,9 +233,7 @@ static void make(void *user, int button) {
         return;
     }
     use_parts(r.rec);
-    /* Cooking pot does not award Smithing XP. */
-    const f32 xp = (craft.f.keyword == COOKING_POT) ? 0.f : make_xp(r.form, r.count);
-    craft_done(xp, r.form, (s32)r.count);
+    craft_done(make_xp(r.form, r.count), r.form, (s32)r.count); /* (to the station's skill: pots, ovens and building benches have none) */
 }
 static void make_choose(CraftRow *r) {
     if (r->ok) craft_ask("Do you want to create this item?", make);
@@ -230,13 +252,13 @@ static u32 quality_of(const OskInvStack *s) { /* made by the player, or found so
     return h > q ? h : q;
 }
 static u32 reachable(const OskInvStack *s) {
-    const u32 form = s->form, m = metal_of(form);
+    const u32 form = s->form, c = category_of(form);
     /* the metals' perks, what is worn and drunk: "Modify Tempering Health", over what it has */
     if (W.ctx && W.ctx->perks) return osk_pperk_temper(W.ctx->perks, osk_item_base(form), craft_skill(), quality_of(s));
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
     const f32 eff_skill = craft_skill() * (1.f + eb.fortify_smithing * 0.01f);
-    return osk_item_quality(eff_skill, m < METALS && k_metal[m].perk && craft_perk(k_metal[m].perk));
+    return osk_item_quality(eff_skill, k_cat[c].perk && craft_perk(k_cat[c].perk));
 }
 static OskMadeItem improved(const CraftRow *r) {
     const OskInventory *inv = osk_inv_player();
@@ -254,7 +276,7 @@ static void improve_rows(void) {
     const OskRecLookup *t = ui_tab("COBJ");
     for (u32 k = 0; t && k < t->hdr.count; k++) {
         OskRecCobj c;
-        if (!osk_rec_lookup_row_at(t, k, &c, sizeof c) || c.bench != craft.f.keyword) continue;
+        if (!osk_rec_lookup_row_at(t, k, &c, sizeof c) || !made_here(c.bench)) continue;
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
             if (osk_item_base(form) != c.created || !osk_item_shown(form) || reachable(&inv->s[i]) <= quality_of(&inv->s[i])) continue;

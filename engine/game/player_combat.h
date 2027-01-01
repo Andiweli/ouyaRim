@@ -32,7 +32,6 @@ typedef enum OskCrossbowState {
     OSK_XBOW_RELOADING
 } OskCrossbowState;
 /* [DLC, UESP; Dawnguard.esm is not available to check] */
-#define OSK_XBOW_RELOAD_S 1.8f      /* at weapon speed 1 */
 #define OSK_XBOW_ARMOR_PEN 0.50f    /* Dawnguard enhanced crossbows ignore half the armour */
 #define OSK_XBOW_STAGGER_CHANCE 0.50f
 

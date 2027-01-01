@@ -40,6 +40,7 @@ typedef struct OskPlayer {
     const struct OskBlocker *blockers;
     u32 blocker_count;
     /* Extended Skyrim LE movement, swimming, survival & combat slowdown state (0 = safe defaults): */
+    f32 climb_z, climb_t; /* out of the water over an edge: where his feet will stand, and the seconds he still has for it */
     f32 view_pitch;       /* radians (> 0 looks up; copied from camera for swimming/diving & 3D melee) */
     f32 water_depth;      /* water surface Z - feet Z (0 when dry) */
     f32 submersion;       /* water_depth / capsule height (0..1+; >= 0.7 negates fall damage) */
@@ -51,6 +52,7 @@ typedef struct OskPlayer {
     u8 dragging;          /* 1 = holds something heavy (a body): forced walk */
     u8 underwater;        /* 1 = eyes below water surface */
     u8 waterbreathing;    /* 1 = Argonian / Waterbreathing effect: no breath loss or drowning */
+    u8 water_walk;        /* 1 = Waterwalking: the surface carries him */
     u8 blocking;          /* 1 = currently blocking */
     u8 attacking;         /* 1 = mid melee swing, 2 = a two-handed weapon's plain one */
     u8 driven;            /* the clip of a power attack carries him, not the stick ... */
@@ -62,6 +64,9 @@ typedef struct OskPlayer {
     u8 holds;             /* OskMoveType of what is held ready: OSK_MOVE_1H, OSK_MOVE_MAGIC, else 0 */
     u8 perk_shield_charge;/* Shield Charge: allows sprinting while blocking with a shield */
     u8 lock_heading;      /* 1 = do not sync heading = view_yaw (e.g. vanity camera orbit) */
+    u8 flung;             /* thrown (a shout, a giant's blow): keeps its way through the air until it is down; whoever throws it sets it */
+    u8 falling;           /* 1 = off the ground without a jump and nothing within fUnsupportCastLength below */
+    u8 free_look;         /* 1 = the view may swing round him while he stands (third person, weapon away): walking off turns him to it */
     u8 in_jump;           /* 1 while airborne from an explicit jump (not stepping off a ledge/steep slope) */
     /* Landing impact velocity and jump animation delay (additive; 0-init safe) */
     f32 last_land_vz;     /* vertical velocity (< 0) captured in set_grounded() before vel[2] is zeroed */

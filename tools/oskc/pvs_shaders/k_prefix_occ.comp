@@ -11,7 +11,8 @@ void main() {
     for (uint t = 0u; t < pc.num_tiles; t++) {
         uint c1 = ind_occ[t].indexCount;
         ind_occ[t].firstIndex = s1;
-        ind_occ[t].instanceCount = (c1 > 0u) ? 1u : 0u;
+        ind_occ[t].instanceCount = 1u;
+        ind_occ[t].indexCount = 0u; // (counted again as the triangles are taken over)
         s1 += c1;
     }
     if (s1 > pc.cap1) {

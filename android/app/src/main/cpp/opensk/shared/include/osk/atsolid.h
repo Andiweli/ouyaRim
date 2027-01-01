@@ -30,6 +30,7 @@
 #define OSK_ATSOLID_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_ATSOLID_MAGIC OSK_FOURCC('O', 'S', 'A', 'S')
 #define OSK_ATSOLID_VERSION 1
@@ -53,5 +54,7 @@ typedef struct OskAtSolidEntry {
     u32 material_mask; /* bit i: material i's alpha test never discards */
 } OskAtSolidEntry;
 OSK_STATIC_ASSERT(sizeof(OskAtSolidEntry) == 24, "OskAtSolidEntry size");
+
+#include <osk/le_end.h>
 
 #endif

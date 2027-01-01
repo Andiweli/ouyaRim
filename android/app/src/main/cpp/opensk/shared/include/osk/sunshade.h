@@ -14,6 +14,7 @@
 #define OSK_SUNSHADE_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SUNSHADE_KEY_PATH "env/sunshade.bin"
 #define OSK_SUNSHADE_MAGIC OSK_FOURCC('O', 'S', 'K', 'U')
@@ -48,5 +49,7 @@ typedef struct OskSunVertsRef {
     u64 mesh;
 } OskSunVertsRef;
 OSK_STATIC_ASSERT(sizeof(OskSunVertsRef) == 24, "OskSunVertsRef size");
+
+#include <osk/le_end.h>
 
 #endif

@@ -225,8 +225,9 @@ typedef struct OskRecScenePhase {
     u32 pad;
 } OskRecScenePhase;     /* 6 u32 */
 
-/* a scene's actor: may be missing (LNAM); and what happens to the scene (DNAM) when they die, fight, are talked to, or watch a
+/* a scene's actor: not to be activated by the player, may be missing (LNAM); and what happens to the scene (DNAM) when they die, fight, are talked to, or watch a
  * fight */
+#define OSK_SCEN_ACTOR_NO_ACTIVATION 0x1u
 #define OSK_SCEN_ACTOR_OPTIONAL 0x2u
 #define OSK_SCEN_ACTOR_DEATH_END 0x200u
 #define OSK_SCEN_ACTOR_COMBAT_PAUSE 0x400u

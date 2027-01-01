@@ -179,10 +179,10 @@ int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_go
     if (m->list && !any_goods) {
         u32 kw[32], n, listed = 0;
         const u32 nk = osk_items_keywords(s->form, kw, 32);
-        const u32 *l = osk_rec_flst(m->list, &n);
+        const OskLeU32 *l = osk_rec_flst(m->list, &n);
         if (!nk) return 0;
         for (u32 i = 0; i < n && !listed; i++)
-            for (u32 k = 0; k < nk && !listed; k++) listed = l[i] == kw[k];
+            for (u32 k = 0; k < nk && !listed; k++) listed = l[i].v == kw[k];
         if (listed == (u32)(m->not_list != 0)) return 0;
     }
     return m->buys_stolen || any_stolen || !(s->flags & OSK_INVF_STOLEN);

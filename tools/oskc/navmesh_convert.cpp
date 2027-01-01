@@ -495,9 +495,20 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
         if (it != bases.end()) return it->second.loaded ? &it->second : nullptr;
         FurnBase &fb = bases[form];
         const Record *br = lo.winner(form);
-        if (!br || br->type != tag("FURN")) return nullptr;
+        if (!br || (br->type != tag("FURN") && br->type != tag("IDLM"))) return nullptr;
         RecordData d;
         if (!lo.read(*br, d)) return nullptr;
+        if (br->type == tag("IDLM")) {
+            if (!d.find(tag("IDLA"))) return nullptr;  // no idle: only scripts and packages know why it is there
+            u8 how = 0;
+            fb.no_sandbox = d.get(tag("IDLF"), how) && (how & 0x10);  // "ignored by sandbox"
+            fb.kind = OSK_FURN_MARKER;
+            fb.loaded = true;
+            char hd[32];
+            std::snprintf(hd, sizeof hd, "  %08X kind %2u ", form, fb.kind);
+            bases_rep += hd + lower(d.zstring(tag("EDID"))) + "\n";
+            return &fb;
+        }
         std::string model = esm::normalize_asset_path(d.zstring(tag("MODL")), "meshes/");
         nif_markers(opt.meshes, model, fb, st);
         std::string text = lower(d.zstring(tag("EDID"))) + " " + lower(model);
@@ -524,7 +535,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
         if (!d.get(tag("NAME"), name)) continue;
         u32 base = lo.resolve(r.plugin, name);
         const Record *br = lo.winner(base);
-        if (!br || br->type != tag("FURN")) continue;
+        if (!br || (br->type != tag("FURN") && br->type != tag("IDLM"))) continue;
         f32 data[6];
         if (!d.get(tag("DATA"), data)) continue;
         u64 key = 0;
@@ -700,7 +711,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
         for (const auto &s : d.subs()) st.navi_entries += s.type == tag("NVMI");
     }
     static const char *kKind[] = {"other", "chair", "bench", "bed", "bedroll", "lean", "forge", "anvil", "grindstone",
-                                  "chop", "tanning", "cook", "alchemy", "enchant", "workbench"};
+                                  "chop", "tanning", "cook", "alchemy", "enchant", "workbench", "idle marker"};
     appendf(rep, "== osk-navmesh report ==\n");
     appendf(rep, "payloads (cells): %d, NAVM converted %d (parse failures %d), triangles %d, vertices %d, %zu KB\n", st.cells,
             st.navms, st.navm_parse_fail, st.tris, st.verts, st.bytes >> 10);

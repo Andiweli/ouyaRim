@@ -21,7 +21,7 @@ struct TableOut {
 
 struct Result {
     std::vector<TableOut> tables;  // the string pool 'STRU' is the last one
-    std::set<std::string> books, screens;  // models of the open books / of the loading screens
+    std::set<std::string> books, notes, screens;  // models of the open books / of the single sheets / of the loading screens
     std::set<std::string> models;          // models of the items and spells
     size_t model_count = 0, scabbards = 0;
     u32 no_model = 0, bad_cameras = 0;

@@ -181,7 +181,7 @@ void osk_av_set_combat_health_regen(OskActorValues *v, f32 mult) {
 static f32 chrm(const OskActorValues *v) { return v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f; }
 
 f32 osk_av_regen_per_sec(const OskActorValues *v, int i, int in_combat, const OskCombatGmst *g) {
-    if (!v || !g || i < 0 || i >= OSK_AV_COUNT) return 0.f;
+    if (!v || !g || i < 0 || i >= OSK_AV_COUNT || (i == OSK_AV_HEALTH && (v->essential & 4u) && !(v->cur[i] > 0.f))) return 0.f;
     const f32 mult = 100.f + v->rate_mult_add[i];
     f32 r = v->rate[i] > 0.f && mult > 0.f ? v->rate[i] * 0.01f * v->base[i] * mult * 0.01f : 0.f;
     if (in_combat) {
@@ -242,7 +242,7 @@ int osk_av_damage_script(OskActorValues *v, int av, f32 amount, const OskCombatG
     int empty = !(v->cur[av] > 0.f);
     if (empty) v->cur[av] = 0.f;
     delay_raise(v, av, osk_av_damaged_delay(v, av, g), g);
-    return empty;
+    return empty && !(av == OSK_AV_HEALTH && (v->essential & 4u));
 }
 
 int osk_av_spend(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
@@ -829,6 +829,21 @@ int osk_combat_arm_pick(const f32 score[2], f32 blade_reach, f32 radii, f32 dist
     if (bow) bow_s += 0.1f; else blade_s += 0.1f;                       /* fCombatInventoryEquippedScoreBonus */
     return bow_s > blade_s;
 }
+f32 osk_combat_strength(f32 damage, f32 health, f32 armor_reduction) {
+    if (damage <= 0.f || health <= 0.f) return 0.f;
+    return damage * health / (1.f - (armor_reduction < 0.f ? 0.f : armor_reduction > 0.99f ? 0.99f : armor_reduction));
+}
+f32 osk_combat_nerve(int confidence, f32 nerve, const OskNerveGmst *g) {
+    f32 c = (f32)confidence + (confidence > 0 && confidence < 4 ? nerve : 0.f);
+    c = c < 0.f ? 0.f : c > 4.f ? 4.f : c;
+    const int lo = (int)c, hi = lo < 4 ? lo + 1 : 4;
+    return g->confidence[lo] + (g->confidence[hi] - g->confidence[lo]) * (c - (f32)lo);
+}
+int osk_combat_flees(int confidence, f32 nerve, f32 own, f32 theirs, f32 hurt_ago, const OskNerveGmst *g) {
+    const f32 ratio = hurt_ago < OSK_THREAT_HURT_S && own > 0.f && theirs > 0.f ? own / theirs : 100.f;
+    return ratio < osk_combat_nerve(confidence, nerve, g);
+}
+
 int osk_combat_stands_off(const OskCombatStand *s) {
     if (s->spell <= 0.f || s->spell_range <= 1024.f) return 0; /* fCombatRangedDistance: a short stream is no reason to stay away */
     if (s->both ? s->blade < 0.1f * s->spell : s->blade <= s->spell) return 1; /* fCombatInventoryEquipmentMinScoreMult: the spell alone */
@@ -884,7 +899,7 @@ OskCombatant *osk_combatant_add(u32 ref) {
     c = &s_cbt[pick];
     memset(c, 0, sizeof *c);
     c->ref_id = ref;
-    c->last_hit_t = 1e9f;
+    c->last_hit_t = c->anger_t = 1e9f;
     c->seen = s_tick;
     if (evicted) {
         cbt_hash_rebuild();
@@ -929,6 +944,16 @@ int osk_combat_area(OskCombatant *c, const f32 self[3], const f32 target[3], f32
     if (s2 >= radius * radius) c->area_back = 1;
     else if (s2 < in * in) c->area_back = 0;
     return c->area_back ? OSK_AREA_BACK : s2 >= in * in ? OSK_AREA_HOLDS : OSK_AREA_FREE;
+}
+
+int osk_combat_hold(const f32 center[3], f32 radius, const f32 self[3], const f32 target[3], u8 *back) { /* TESV.exe CombatAreaHoldPosition, FUN_007abb20 */
+    f32 s2 = 0.f, t2 = 0.f;
+    for (int k = 0; k < 3; k++) s2 += (self[k] - center[k]) * (self[k] - center[k]), t2 += (target[k] - center[k]) * (target[k] - center[k]);
+    const f32 in = radius - 64.f, edge = radius - 32.f; /* (stops short of the edge it may not cross) */
+    if (s2 >= radius * radius) *back = 1;
+    else if (s2 < in * in) *back = 0;
+    if (t2 < radius * radius && !*back) return OSK_AREA_FREE;
+    return *back ? OSK_AREA_BACK : s2 >= edge * edge ? OSK_AREA_HOLDS : OSK_AREA_FREE;
 }
 
 static int has_part(const char *e, const char *part) {
@@ -1037,6 +1062,7 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
             if (c->paralyze_t < 0.f) c->paralyze_t = 0.f;
         }
         if (c->last_hit_t < 1e8f) c->last_hit_t += dt;
+        if (c->anger_t < 1e8f) c->anger_t += dt;
         if (c->flags & OSK_CBT_F_DEAD) continue;
         if (c->bleed_t > 0.f && c->bleed_dps > 0.f && dt > 0.f) {
             f32 bt = dt < c->bleed_t ? dt : c->bleed_t;
@@ -1051,7 +1077,7 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))
             c->flags &= ~OSK_CBT_F_IN_COMBAT;
         /* TESV.exe: the combat rates while the actor IS in combat (not for a while after a blow) */
-        c->av.essential = (u8)(((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0) | ((c->flags & OSK_CBT_F_UNHURT) ? 2 : 0));
+        c->av.essential = (u8)(((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0) | ((c->flags & OSK_CBT_F_UNHURT) ? 2 : 0) | ((c->flags & OSK_CBT_F_HELD) ? 4 : 0));
         osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe, dt, g);
     }
 }

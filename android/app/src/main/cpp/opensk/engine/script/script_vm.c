@@ -82,6 +82,8 @@ typedef struct Stack {
     u32 ord;                 /* osk_script_load: its place in 'STK2' + 1 ('STKX' entries name it) */
     OskScriptInst loads;     /* runs this instance's OnLoad / OnCellLoad / OnCellAttach (event_held) */
     double loads_t;          /* since */
+    u8 timed;                /* it has waited on a clock (Utility.Wait): what it does has its time (native_pace) */
+    f32 owed;                /* seconds its natives have taken in the original and here have not yet */
 } Stack;
 #define NO_WAKE 1e300        /* a latent wait without a time limit */
 
@@ -132,7 +134,9 @@ typedef struct Native {
     void *user;
     u32 calls;
     u8 warned;
+    u8 pace; /* PACE_* */
 } Native;
+enum { PACE_FRAME = 1 /* it takes a frame */, PACE_ACTS = 2 /* and does something, which is more than an answer */ };
 
 struct OskScriptVM {
     OskScriptConfig cfg;
@@ -209,8 +213,8 @@ struct OskScriptVM {
 
 const char *osk_script_name_str(const OskScriptVM *vm, u32 id) {
     if (id >= vm->ix->name_count) return "";
-    const u32 *offs = (const u32 *)(vm->ixb + vm->ix->name_off_off);
-    return (const char *)(vm->ixb + offs[id]);
+    const OskLeU32 *offs = (const OskLeU32 *)(vm->ixb + vm->ix->name_off_off);
+    return (const char *)(vm->ixb + offs[id].v);
 }
 
 static int name_eq_ci(const char *a, const char *b, u32 blen) {
@@ -537,8 +541,7 @@ static int class_dir(const OskScriptVM *vm, u32 name, OskScrClassDir *out) {
     u32 lo = 0, hi = vm->ix->class_count;
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
-        u32 n;
-        memcpy(&n, d + (size_t)mid * sizeof *out + offsetof(OskScrClassDir, name), sizeof n);
+        const u32 n = osk_le32_at(d + (size_t)mid * sizeof *out + offsetof(OskScrClassDir, name), 0);
         if (n < name) lo = mid + 1; else hi = mid;
     }
     if (lo >= vm->ix->class_count) return 0;
@@ -610,8 +613,8 @@ static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
     if (c->h->str_count) {
         c->lit = (u32 *)vm_alloc(vm, c->h->str_count * sizeof(u32));
         if (!c->lit) { OSK_LOGE("script: out of heap loading %s", osk_script_name_str(vm, name)); c->status = 2; return NULL; }
-        const u32 *offs = (const u32 *)(c->base + c->h->str_off);
-        for (u32 i = 0; i < c->h->str_count; i++) c->lit[i] = str_static(vm, (const char *)(c->base + offs[i]));
+        const OskLeU32 *offs = (const OskLeU32 *)(c->base + c->h->str_off);
+        for (u32 i = 0; i < c->h->str_count; i++) c->lit[i] = str_static(vm, (const char *)(c->base + offs[i].v));
     }
     c->status = 1;
     c->used = vm->runs;
@@ -629,12 +632,12 @@ static u32 class_release(OskScriptVM *vm, ClassRT *c) {
         if (!t || !t->mark) continue;
         char *m = (char *)vm_alloc(vm, t->len + 1);
         if (!m) {
-            const u32 *offs = (const u32 *)(c->base + c->h->str_off);
+            const OskLeU32 *offs = (const OskLeU32 *)(c->base + c->h->str_off);
             for (u32 k = 0; k < i; k++) {
                 Str *q = c->lit[k] ? &vm->strs[c->lit[k] - 1] : NULL;
                 if (!q || !q->mark) continue;
                 vm_free(vm, (void *)q->p);
-                q->p = (const char *)(c->base + offs[k]);
+                q->p = (const char *)(c->base + offs[k].v);
                 q->dyn = 0;
             }
             return 0;
@@ -1013,6 +1016,41 @@ OskResult osk_script_form_get_var(const OskScriptVM *vm, u32 form_id, u16 alias,
     return OSK_ERR_NOT_FOUND;
 }
 
+/* Every variable of the scripts on (form, alias), base classes first: for the console's ShowQuestVars and the test scripts. */
+void osk_script_form_each_var(const OskScriptVM *vm, u32 form_id, u16 alias, void (*fn)(void *user, const char *cls, const char *name, const OskScriptValue *v), void *user) {
+    u32 *head = objmap_slot((OskScriptVM *)vm, form_id, alias, 0);
+    for (u32 h = head ? *head : 0; h; h = vm->inst[h - 1].next) {
+        const Instance *in = &vm->inst[h - 1];
+        const ClassRT *c = in->cls;
+        for (int d = 0; c && d < 64; c = c->parent, d++) {
+            const OskScrVar *v = (const OskScrVar *)(c->base + c->h->var_off);
+            for (u32 i = 0; i < c->h->var_count; i++) fn(user, osk_script_name_str(vm, in->cls->h->name), osk_script_name_str(vm, v[i].name), &in->vars[c->h->var_base + i]);
+        }
+    }
+}
+
+/* The console's SetPQV: a number or a truth value of a property or variable, by its name. */
+OskResult osk_script_form_set_number(OskScriptVM *vm, u32 form_id, const char *name, f32 x) {
+    char auto_var[128];
+    snprintf(auto_var, sizeof auto_var, "::%s_var", name);
+    const u32 id[2] = { osk_script_name(vm, auto_var), osk_script_name(vm, name) };
+    u32 *head = objmap_slot(vm, form_id, 0, 0);
+    for (u32 h = head ? *head : 0; h; h = vm->inst[h - 1].next) {
+        Instance *in = &vm->inst[h - 1];
+        for (u32 k = 0; k < 2 && in->cls; k++) {
+            const int s = id[k] != OSK_SCR_NONE ? var_slot_by_name(in->cls, id[k]) : -1;
+            if (s < 0) continue;
+            OskScriptValue *v = &in->vars[s];
+            if (v->type == OSK_SCR_T_INT) v->v.i = (s32)x;
+            else if (v->type == OSK_SCR_T_FLOAT) v->v.f = x;
+            else if (v->type == OSK_SCR_T_BOOL) v->v.i = x != 0.f;
+            else return OSK_ERR_UNSUPPORTED;
+            return OSK_OK;
+        }
+    }
+    return OSK_ERR_NOT_FOUND;
+}
+
 u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst h) {
     Instance *in = inst_get(vm, h);
     return in ? in->state : 0;
@@ -1253,6 +1291,22 @@ static inline OskScriptValue rd(OskScriptVM *vm, Stack *st, Frame *fr, u32 w) {
     }
 }
 
+#ifndef __vita__
+/* OSK_VM_TRACE=40298cb,4038b7d: what the scripts on these run, and which state they go to */
+static int traced(const Instance *in) {
+    static u32 f[16], n = 99;
+    if (n == 99) {
+        const char *e = getenv("OSK_VM_TRACE");
+        for (n = 0; e && *e && n < 16;) {
+            char *end;
+            f[n++] = (u32)strtoul(e, &end, 16);
+            e = *end ? end + 1 : end;
+        }
+    }
+    for (u32 i = 0; in && i < n; i++) if (f[i] == in->form) return 1;
+    return 0;
+}
+#endif
 static inline void wr(OskScriptVM *vm, Stack *st, Frame *fr, u32 w, OskScriptValue v) {
     u32 i = OSK_SCR_OPERAND_INDEX(w);
     switch (OSK_SCR_OPERAND_KIND(w)) {
@@ -1270,6 +1324,9 @@ static inline void wr(OskScriptVM *vm, Stack *st, Frame *fr, u32 w, OskScriptVal
         u32 id = s[0] ? name_lookup(vm, s, (u32)strlen(s)) : 0;
         in->state = id == OSK_SCR_NONE ? 0xFFFFFFF0u /* unknown state: no state functions */ : id;
         if (v.type == OSK_SCR_T_STRING && v.aux == 1) in->state = v.v.u;
+#ifndef __vita__
+        if (traced(in)) OSK_LOGI("VM %08x %s: state \"%s\"", (unsigned)in->form, osk_script_name_str(vm, in->cls->name), s);
+#endif
         return;
     }
     default: return; /* NONE / constants: discard */
@@ -1315,9 +1372,9 @@ static int push_frame(OskScriptVM *vm, Stack *st, ClassRT *c, const OskScrFunc *
         return -1;
     }
     OskScriptValue *regs = st->regs + base;
-    const u32 *rt = (const u32 *)(c->base + fn->reg_type_off);
+    const OskLeU32 *rt = (const OskLeU32 *)(c->base + fn->reg_type_off);
     for (u32 i = 0; i < fn->reg_count; i++) {
-        const OskScrTypeRef *t = typeref(c, rt[i]);
+        const OskScrTypeRef *t = typeref(c, rt[i].v);
         regs[i] = (i < fn->param_count && i < argc) ? coerce(args[i], t) : type_default(t->type, t->elem);
     }
     Frame *fr = &st->frames[st->nframes++];
@@ -1328,6 +1385,9 @@ static int push_frame(OskScriptVM *vm, Stack *st, ClassRT *c, const OskScrFunc *
     fr->inst = inst;
     fr->self = self;
     vm->st.script_calls++;
+#ifndef __vita__
+    if (traced(inst_get(vm, inst))) OSK_LOGI("VM %08x %s.%s, depth %u", (unsigned)inst_get(vm, inst)->form, osk_script_name_str(vm, c->name), osk_script_name_str(vm, fn->name), (unsigned)st->nframes);
+#endif
     if (vm->trace) vm->trace(vm->trace_user, c->name, fn->name, st->nframes);
     return 0;
 }
@@ -1369,6 +1429,8 @@ static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
             st->lt_kind = 0;
             st->fresh = 0;
             st->init = 0;
+            st->timed = 0;
+            st->owed = 0.f;
             st->gen = (u16)(st->gen + 1);
             if (!st->gen) st->gen = 1;
             *id = ((u32)st->gen << 16) | (i + 1);
@@ -1396,6 +1458,33 @@ static void do_return(OskScriptVM *vm, Stack *st, OskScriptValue v) {
     finish_call(vm, st, v);
 }
 
+/* In the original a native waits for the game's own thread, one a frame, but for a few that answer at once. Here all of them
+ * answer at once, which is what a frame's budget wants. Where a script counts time it shows: the slabs of light in Vahlok's
+ * tomb, each lit by the one before after a quarter of a second and seven natives, outran a sprinting player. So a thread that
+ * has waited on a clock pays those frames, before the next thing it does or on top of its next wait. */
+#define NATIVE_FRAME (1.f / 60.f)
+#include "script/script_instant.inc.h"
+static int word_eq(const char *w, u32 n, const char *s) { /* s in any case against a word in lower case */
+    for (u32 i = 0; i < n; i++) if ((char)(s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]) != w[i] || !s[i]) return 0;
+    return !s[n];
+}
+static u8 native_pace(const char *cls, const char *fn) {
+    static const char *const answers[] = {"get", "is", "has", "find", "count", "can", "calculate", "would", "random", "registerfor", "unregisterfor", "wait", "trace"};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_instant); i++) {
+        const char *p = k_instant[i], *e = strchr(p, ' ');
+        if (!word_eq(p, (u32)(e - p), cls)) continue;
+        for (p = e + 1; (e = strchr(p, ' ')); p = e + 1) if (word_eq(p, (u32)(e - p), fn)) return 0;
+        break;
+    }
+    if (word_eq("wait", 4, fn) || word_eq("waitmenumode", 12, fn) || word_eq("waitgametime", 12, fn)) return 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(answers); i++) {
+        u32 k = 0;
+        while (answers[i][k] && (fn[k] | 32) == answers[i][k]) k++;
+        if (!answers[i][k]) return PACE_FRAME;
+    }
+    return PACE_FRAME | PACE_ACTS;
+}
+
 /* The thread's top frame changed: a call into another object gives this one's lock up, and the object it enters or comes
  * back to has to be free. 1 = another thread holds it: the thread stops here until it is. Only asked while there are locks. */
 static int lock_moved(OskScriptVM *vm, Stack *st);
@@ -1415,10 +1504,35 @@ static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, O
     c.native_id = id;
     c.stack = sid;
     c.caller = caller;
+#ifndef __vita__
+    if (traced(inst_get(vm, fr->inst))) {
+        char t[96];
+        OSK_LOGI("VM %08x   calls %s on %08x, first argument %08x", (unsigned)inst_get(vm, fr->inst)->form, osk_script_native_label(vm, id, t, sizeof t), (unsigned)self.v.u, argc ? (unsigned)args[0].v.u : 0u);
+    }
+#endif
+    if (n->pace & PACE_FRAME) {
+        if (st->timed && n->pace & PACE_ACTS && st->owed > 0.f) { /* (what it does comes that much later: from this call on again) */
+            st->state = ST_WAIT_CLASS;
+            st->wake = vm->time + st->owed - 0.002;
+            st->owed = 0.f;
+            return 1;
+        }
+        st->owed += NATIVE_FRAME;
+    }
     n->calls++;
     vm->st.native_calls++;
     int r;
-    if (n->fn) r = n->fn(&c, n->user);
+    static int slow = -1; /* OSK_VM_SLOW=200: natives that take longer than so many us */
+    if (slow < 0) slow = getenv("OSK_VM_SLOW") ? atoi(getenv("OSK_VM_SLOW")) : 0;
+    if (n->fn) {
+        const u64 t0 = slow ? osk_time_us() : 0;
+        r = n->fn(&c, n->user);
+        const u32 took = slow ? (u32)(osk_time_us() - t0) : 0u;
+        if (took > (u32)slow) {
+            char t[96];
+            OSK_LOGI("VM slow: %s %u us on %08x", osk_script_native_label(vm, id, t, sizeof t), took, (unsigned)c.self.v.u);
+        }
+    }
     else {
         vm->st.unbound_native_calls++;
         {
@@ -1447,6 +1561,7 @@ static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, O
 #define SUSPEND_CLASS()                 \
     do {                                \
         st->state = ST_WAIT_CLASS;      \
+        st->wake = 0;                   \
         vm->st.class_suspends++;        \
         return;                         \
     } while (0)
@@ -1870,8 +1985,39 @@ void osk_script_send_event_handled(OskScriptVM *vm, OskScriptValue target, u32 n
     }
 }
 
+/* Would this load event take back what the script has come to since? It gives a variable a fixed value (or another variable's)
+ * that it has no longer, or sends the script to a state it has left. */
+static int undoes(OskScriptVM *vm, const Instance *in, const ClassRT *k, const OskScrFunc *f) {
+    const u32 *ip = code(k) + f->code_start, *end = ip + f->code_words;
+    for (; ip < end; ip += 1 + ((ip[0] >> 8) & 0xFF)) {
+        const u32 op = ip[0] & 0xFF, argc = (ip[0] >> 8) & 0xFF;
+        if (op == OSK_SCR_OP_ASSIGN && argc > 1 && OSK_SCR_OPERAND_KIND(ip[1]) == OSK_SCR_OPK_VAR && OSK_SCR_OPERAND_INDEX(ip[1]) < in->cls->total_vars) {
+            const u32 i = OSK_SCR_OPERAND_INDEX(ip[2]);
+            const OskScriptValue is = in->vars[OSK_SCR_OPERAND_INDEX(ip[1])];
+            OskScriptValue to;
+            switch (OSK_SCR_OPERAND_KIND(ip[2])) {
+            case OSK_SCR_OPK_VAR: if (i >= in->cls->total_vars) continue; to = in->vars[i]; break;
+            case OSK_SCR_OPK_CONST: to = ((const OskScrValue *)(k->base + k->h->const_off))[i]; break;
+            case OSK_SCR_OPK_IMM: to = osk_script_int(osk_scr_operand_imm(ip[2])); break;
+            case OSK_SCR_OPK_BOOL: to = osk_script_bool((int)i); break;
+            default: continue;
+            }
+            if (is.type == to.type && (is.type == OSK_SCR_T_INT || is.type == OSK_SCR_T_BOOL || is.type == OSK_SCR_T_FLOAT) && is.v.u != to.v.u) return 1;
+        } else if (op == OSK_SCR_OP_CALLMETHOD && argc > 3 && OSK_SCR_OPERAND_KIND(ip[2]) == OSK_SCR_OPK_SELF && OSK_SCR_OPERAND_KIND(ip[4]) == OSK_SCR_OPK_STR &&
+                   !strcasecmp(osk_script_name_str(vm, OSK_SCR_OPERAND_INDEX(ip[1])), "GotoState")) {
+            const u32 i = OSK_SCR_OPERAND_INDEX(ip[4]);
+            const char *to = str_of(vm, vstr(i < k->h->str_count ? k->lit[i] : 0)), *is = in->state ? osk_script_name_str(vm, in->state) : "";
+            if (strcasecmp(to ? to : "", is ? is : "")) return 1;
+        }
+    }
+    return 0;
+}
+
 /* An event for things that load again as a saved game is read: a script whose thread from the save is still in that very
- * event (a dust emitter's OnLoad is a loop until it unloads) goes on with it and gets no second one. */
+ * event (a dust emitter's OnLoad is a loop until it unloads) goes on with it and gets no second one.
+ * The original sends none at all to what was there already when the game was saved (Mzark's lenses keep their place, the forge's
+ * battle goes on). Here most things still hear it, for sounds and effects that the save does not hold; but nobody whom it would
+ * set back (undoes). */
 void osk_script_send_event_again(OskScriptVM *vm, OskScriptValue target, u32 name) {
     if (target.type != OSK_SCR_T_OBJECT || !target.v.u || name == OSK_SCR_NONE) return;
     u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
@@ -1882,7 +2028,10 @@ void osk_script_send_event_again(OskScriptVM *vm, OskScriptValue target, u32 nam
             const Stack *st = &vm->stacks[i];
             busy = st->state != ST_FREE && st->nframes && st->frames[0].inst == h && st->frames[0].fn->name == name;
         }
-        if (!busy) osk_script_send_event_to(vm, h, name, NULL, 0);
+        ClassRT *owner = NULL;
+        const OskScrFunc *f = busy ? NULL : find_method(vm->inst[h - 1].cls, vm->inst[h - 1].state, name, &owner);
+        if (busy || (f && owner && !(f->flags & OSK_SCR_FF_NATIVE) && undoes(vm, &vm->inst[h - 1], owner, f))) continue;
+        osk_script_send_event_to(vm, h, name, NULL, 0);
     }
 }
 
@@ -2035,7 +2184,8 @@ int osk_script_call_wait(OskScriptCall *call, f32 seconds) {
     Stack *st = stack_get(call->vm, call->stack);
     if (!st) return OSK_SCRIPT_DONE;
     st->state = ST_WAIT_TIME;
-    st->wake = call->vm->time + (seconds > 0 ? seconds : 0);
+    st->wake = call->vm->time + (seconds > 0 ? seconds : 0) + st->owed;
+    st->timed = 1, st->owed = 0.f;
     return OSK_SCRIPT_LATENT;
 }
 
@@ -2372,7 +2522,7 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
     vm->run_deadline = budget_us ? t0 + budget_us : 0;
     if (vm->defer_count) process_deferred(vm, t0, budget_us);
     for (u32 i = 0; i < vm->nstacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
-        if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
+        if (vm->stacks[i].state == ST_WAIT_CLASS && vm->stacks[i].wake <= vm->time) vm->stacks[i].state = ST_READY;
     vm->loop_cap = budget_us ? LOOP_CAP : 0; /* without a frame budget (tests, loading): to the end */
     for (u32 i = 0; i < vm->nstacks; i++) vm->stacks[i].yielded = 0, vm->stacks[i].loops = 0;
     u64 start_instr = vm->st.instructions;
@@ -3178,8 +3328,49 @@ OskResult osk_script_save_check(const void *data, u32 size) {
     return r.bad ? OSK_ERR_FORMAT : OSK_OK;
 }
 
+#define SAVED_VARS 1024u
+/* The value the data gives a variable of `in`, for those the save does not know: the script has got properties since (a DLC
+ * that came later, as Dragonborn's on the quest of the dragons' souls: Miraak took none and stayed a ghost). */
+static void bound_unsaved(OskScriptVM *vm, const void *bindings, u32 src_form, OskScriptInst h, const u32 *saved) {
+    const Instance *in = inst_get(vm, h);
+    const OskScrBindForm *f = src_form && in ? osk_script_bindings_find(bindings, src_form) : NULL;
+    if (!f) return;
+    const u8 *b = (const u8 *)bindings;
+    const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
+    for (u32 i = 0; i < f->attach_count; i++) {
+        if (at[i].class_name != in->cls->name || (at[i].alias != in->alias && (at[i].alias || f->kind == OSK_SCR_BK_QUST))) continue;
+        const OskScrBindProp *p = (const OskScrBindProp *)(b + at[i].prop_off);
+        for (u32 k = 0; k < at[i].prop_count; k++) {
+            ClassRT *owner;
+            const OskScrProp *cp = find_prop(in->cls, p[k].name, &owner);
+            if (cp && cp->var_slot < in->cls->total_vars && cp->var_slot < SAVED_VARS && !(saved[cp->var_slot >> 5] >> (cp->var_slot & 31) & 1))
+                osk_script_instance_set_property(vm, h, p[k].name, bind_value(vm, b, p[k].value));
+        }
+    }
+}
+u32 osk_script_attach_missing(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id, u32 event) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, src_form);
+    const u8 *b = (const u8 *)bindings;
+    const OskScrBindAttach *at = f ? (const OskScrBindAttach *)(b + f->attach_off) : NULL;
+    const int async = vm->async;
+    u32 made = 0;
+    vm->async = 0;
+    for (u32 i = 0; f && i < f->attach_count; i++) {
+        if (at[i].alias == OSK_SCR_ATTACH_REMOVED || (src_form != form_id && bound_removed(bindings, form_id, at[i].class_name)) ||
+            find_instance(vm, form_id, at[i].alias, at[i].class_name)) continue;
+        const OskScriptInst inst = osk_script_instance_create(vm, form_id, at[i].alias, at[i].class_name);
+        const OskScrBindProp *p = (const OskScrBindProp *)(b + at[i].prop_off);
+        for (u32 k = 0; inst && k < at[i].prop_count; k++) osk_script_instance_set_property(vm, inst, p[k].name, bind_value(vm, b, p[k].value));
+        if (inst && event != OSK_SCR_NONE) osk_script_send_event_to(vm, inst, event, NULL, 0);
+        made += inst != 0;
+    }
+    vm->async = async;
+    return made;
+}
+
 static void r_skip_value(R *r, int depth);
-OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
+OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) { return osk_script_load_bound(vm, data, size, NULL, NULL, NULL); }
+OskResult osk_script_load_bound(OskScriptVM *vm, const void *data, u32 size, const void *bindings, OskScriptBaseOfFn base_of, void *user) {
     R r = {(const u8 *)data, size, 0, 0, NULL};
     OskScrSaveHeader h;
     r_bytes(&r, &h, sizeof h);
@@ -3206,7 +3397,7 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 Instance *in = inst_get(vm, inst);
                 if (in) in->state = state == OSK_SCR_NONE ? 0xFFFFFFF0u : state;
                 ClassRT *vc = in ? in->cls : NULL;
-                u32 vk = 0;
+                u32 vk = 0, known = 0, saved[SAVED_VARS / 32u] = {0};
                 for (u16 k = 0; k < nv && !r.bad; k++) {
                     const char *vn = r_str(names.p ? &names : &r, &l);
                     OskScriptValue v = r_value(&r, vm);
@@ -3225,7 +3416,13 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                         }
                     }
                     if (slot < 0 && vid != OSK_SCR_NONE) slot = var_slot_by_name(in->cls, vid);
-                    if (slot >= 0) in->vars[slot] = v;
+                    if (slot >= 0) in->vars[slot] = v, known++;
+                    if (slot >= 0 && slot < (int)SAVED_VARS) saved[slot >> 5] |= 1u << (slot & 31);
+                }
+                if (in && bindings && !r.bad && known < in->cls->total_vars) {
+                    const u32 base = base_of && !alias ? base_of(user, form) : 0;
+                    if (base != form) bound_unsaved(vm, bindings, base, inst, saved);
+                    bound_unsaved(vm, bindings, form, inst, saved); /* (the reference's own word goes over its base's) */
                 }
             } else if (tag == OSK_FOURCC('T', 'I', 'M', 'R') || tag == OSK_FOURCC('T', 'I', 'M', 'G')) {
                 u32 form = r_u32(&r);
@@ -3396,6 +3593,7 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     static const char *const kLoad[3] = {"onload", "oncellload", "oncellattach"}, *const kUse[3] = {"onactivate", "ontriggerenter", "onhit"};
     for (u32 i = 0; i < 3; i++) vm->ev_load[i] = osk_script_name(vm, kLoad[i]), vm->ev_use[i] = osk_script_name(vm, kUse[i]);
     osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)c.mem_size);
+    for (u32 i = 0; i < ix->native_count; i++) vm->natives[i].pace = native_pace(osk_script_name_str(vm, native_tab(vm)[i].class_name), osk_script_name_str(vm, native_tab(vm)[i].func_name));
     bind_builtins(vm);
     { /* Utility.Random*: a different sequence every session (the game's are not repeatable either); OSK_SCRIPT_SEED=n
        * fixes it for replays / comparisons */

@@ -38,6 +38,7 @@
 #include "osk_android.h"
 #include "actor/actor.h"
 #include "app/app.h"
+#include "asset/pak.h"
 #include "app/app_script.h"
 #include "app/data_check.h"
 #include "app/app_saves.h"
@@ -667,6 +668,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->day = F->day;
     c->race_name = race_name;
     c->playtime_ms = osk_app_playtime_ms();
+    c->version = osk_app_version();
     c->quests = osk_quest_app_sys();
     c->skills = osk_app_player_skills(); /* T-SKILLS */
     c->level_up = osk_app_level_up;
@@ -690,6 +692,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->in_faction = osk_app_player_in_faction;
     c->get_av = osk_app_player_get_av;
     c->perks = osk_app_player_perks();
+    osk_app_form_menus(c);
 }
 
 static int s_scripted; /* script.txt plays */
@@ -735,7 +738,7 @@ static void apply_settings(void) {
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
     osk_mover_shadows_set(!st->no_shadows || file_present("ux0:data/opensk/body_shadows.txt")); /* (no shadow map here: bodies alone) */
-    g_osk_app_leave_out = st->no_clouds ? g_osk_app_leave_out | OSK_LEAVE_CLOUDS : g_osk_app_leave_out & ~OSK_LEAVE_CLOUDS;
+    g_osk_app_leave_out = st->mountain_clouds ? g_osk_app_leave_out & ~OSK_LEAVE_CLOUDS : g_osk_app_leave_out | OSK_LEAVE_CLOUDS;
     g_osk_app_leave_out = st->no_particles ? g_osk_app_leave_out | OSK_LEAVE_LOOSE : g_osk_app_leave_out & ~OSK_LEAVE_LOOSE;
     far_view(!st->near_view);
     osk_gfx_set_thing_shadows(st->thing_shadows);
@@ -893,7 +896,7 @@ static int open_train(u32 ref, u32 npc) {
 
 /* A menu with somebody: 1 = opened. */
 static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
-    if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
+    if (menu == OSK_QMENU_CARRY) return osk_ui_open_trade(ref, npc, name);
     if (menu == OSK_QMENU_TRAIN) return open_train(ref, npc);
     if (menu != OSK_QMENU_BARTER) return 0;
     OskMerchantInfo mi;
@@ -1056,11 +1059,11 @@ static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, 
     if (!strcmp(cmd, "switch")) { /* fps|far|people|things|clouds|particles 0|1: those of the page "Performance", until the game ends */
         OskUiSettings *st = osk_ui_settings();
         const int on = strchr(arg, '1') != NULL;
-        if (!strncmp(arg, "fps", 3)) st->show_fps = on;
+        if (!strncmp(arg, "fps", 3)) st->fps_counter = on;
         else if (!strncmp(arg, "far", 3)) st->near_view = !on;
         else if (!strncmp(arg, "people", 6)) st->no_shadows = !on;
         else if (!strncmp(arg, "things", 6)) st->thing_shadows = on;
-        else if (!strncmp(arg, "clouds", 6)) st->no_clouds = !on;
+        else if (!strncmp(arg, "clouds", 6)) st->mountain_clouds = on;
         else if (!strncmp(arg, "particles", 9)) st->no_particles = !on;
         apply_settings();
         OSK_LOGI("script: switch %s", arg);
@@ -1676,6 +1679,7 @@ int osk_android_main(void) {
                  cr == OSK_OK ? "ok" : "FAILED", ck.cpu_mhz, ck.bus_mhz, ck.gpu_mhz, ck.gpu_xbar_mhz, ck.batt_pct,
                  ck.charging, ck.batt_temp_raw);
     }
+    if (!file_present("ux0:data/opensk/data_root.txt")) osk_app_read_ahead(osk_data_root());
 
     /* T-M3 quality profile: ux0:data/opensk/quality.txt ("m1" | "m2" | "m3" [key=value ...]); absent = m3:
      * 60 fps is the shipped setting (m1, 30 fps, only when asked for) */
@@ -1808,9 +1812,11 @@ int osk_android_main(void) {
             osk_gfx_debug_text(16, 16, 0xff4040ffu, "OpenSK: app init failed - copy paks to %s", ac.data_root);
             osk_gfx_end_frame();
         }
+        osk_pak_ahead_end();
         osk_log_flush();
         return 1;
     }
+    osk_pak_ahead_end();
     osk_gfx_set_actor_lod(osk_app_actor_lod_px()); /* T-ACTORLOD */
     { /* T-SNOW: the ramps of the projected-snow table (0 = no snow.osk, or snow.txt 0) */
         u32 nr = 0;
@@ -2249,7 +2255,9 @@ int osk_android_main(void) {
         const int waits = wait_btn && (in.pressed & OSK_BTN_RIGHT);
         if (wait_btn) in.pressed &= ~(u32)OSK_BTN_RIGHT, in.buttons &= ~(u32)OSK_BTN_RIGHT;
         /* the player's own buttons (settings, Controls), where the game listens and not a menu */
-        if (!route_owns_input && !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active()) osk_ui_controls_apply(&in);
+        const int playing = !route_owns_input && !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active();
+        if (playing) osk_ui_controls_apply(&in);
+        osk_input_touch(osk_ui_controls_touch(playing));
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && /* (Skyrim's
              * "Menu Mode" controls know neither the character menu nor the journal: a conversation is left with CIRCLE) */
@@ -2259,12 +2267,20 @@ int osk_android_main(void) {
             shortcut = OSK_MENU_SHORTCUT_NONE;
             if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
         }
-        if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses */
+        if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses.
+             * A vampire lord has favorites, his powers; and what opens the character menu opens the form's perks (Dawnguard) */
+            if (ctx.form_tree && (shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_SKILLS)) {
+                osk_ui_open(OSK_UI_SKILLS);
+                osk_app_pause(1);
+                shortcut = OSK_MENU_SHORTCUT_NONE;
+            }
             const int menu = shortcut == OSK_MENU_SHORTCUT_MAGIC || shortcut == OSK_MENU_SHORTCUT_INVENTORY ||
-                             shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2;
-            if (menu || (in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
+                             shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2 ||
+                             shortcut == OSK_MENU_SHORTCUT_MAP || shortcut == OSK_MENU_SHORTCUT_SKILLS;
+            const int favs = ctx.form_powers != NULL;
+            if (menu || (!favs && in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
             if (menu) shortcut = OSK_MENU_SHORTCUT_NONE;
-            in.pressed &= ~(u32)OSK_BTN_UP;
+            if (!favs) in.pressed &= ~(u32)OSK_BTN_UP;
         }
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
@@ -2296,6 +2312,9 @@ int osk_android_main(void) {
                 osk_ui_open_inventory(); osk_app_pause(1);
             } else if (shortcut == OSK_MENU_SHORTCUT_TWEEN) {
                 osk_ui_open(OSK_UI_TWEEN); osk_app_pause(1);
+            } else if (shortcut == OSK_MENU_SHORTCUT_MAP || shortcut == OSK_MENU_SHORTCUT_SKILLS) {
+                osk_ui_open(shortcut == OSK_MENU_SHORTCUT_MAP ? OSK_UI_MAP : OSK_UI_SKILLS);
+                osk_app_pause(1);
             }
             if (in.pressed & OSK_BTN_UP && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE && !free_cam) {
                 osk_ui_open(OSK_UI_FAVORITES);
@@ -2384,8 +2403,8 @@ int osk_android_main(void) {
         }
         osk_ui_swf_picture(local);
         OSK_ZONE_END();
-        OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game) */
-        if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
+        OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game); a script's (the first use of a bookshelf) waits for the box that is up, as all below */
+        if (!osk_ui_active() && osk_app_take_loot_request(&loot) &&
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
         u32 furn, who, npc;
@@ -2394,16 +2413,16 @@ int osk_android_main(void) {
         if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
         else if (am && actor_menu(am, who, npc, name)) osk_app_pause(1);
         u32 lock_ref, lock_level;
-        if (osk_app_take_lock_request(&lock_ref, &lock_level) && !osk_ui_active()) {
+        if (!osk_ui_active() && osk_app_take_lock_request(&lock_ref, &lock_level)) {
             osk_ui_open_lock(lock_ref, lock_level);
             osk_app_pause(1);
         }
         u32 book, book_ref;
         int book_take, book_steal;
-        if (osk_app_take_book_request(&book, &book_ref, &book_take, &book_steal) && !osk_ui_active() &&
+        if (!osk_ui_active() && osk_app_take_book_request(&book, &book_ref, &book_take, &book_steal) &&
             osk_ui_open_book(book, book_ref, book_take, book_steal))
             osk_app_pause(1);
-        if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
+        if (!osk_ui_active() && osk_app_take_use_request(&furn)) use_furniture(furn);
         ui_context(&ctx, F);
         ctx.map_shown = map != NULL;
         ctx.local = map ? osk_app_local_map() : NULL;
@@ -2443,7 +2462,7 @@ int osk_android_main(void) {
                                       map ? 0.f : seen->weather_precip, seen->weather_spgd_type,
                                       seen->weather_spgd[0], {seen->weather_spgd[1], seen->weather_spgd[2]},
                                       seen->weather_spgd[3], seen->weather_spgd[4], seen->weather_spgd_tex,
-                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}, seen->weather_spgd[9]};
+                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}, seen->weather_spgd[9], seen->weather_roof};
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
@@ -2550,9 +2569,9 @@ int osk_android_main(void) {
                         osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
                                            (int)i == dv->selected ? ">" : " ", dv->choices[i]);
                 } else if (dv->subtitle && osk_ui_settings()->subtitles_general) {
-                    /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
+                    /* T-HUD: subtitles in the original font and box, the speaker's name before it (bShowSubtitleSpeakerName) */
                     s_text_list.quad_count = 0;
-                    if (osk_hud_subtitle(&s_text_list, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
+                    if (osk_hud_subtitle(&s_text_list, dv->subtitle_speaker, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
                         flush_text_list();
                     else
                         osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
@@ -2569,7 +2588,7 @@ int osk_android_main(void) {
             osk_ui_draw_status(&ud);
         }
         if (s_backdrop != 1) osk_ui_swf_draw_box();
-        if (osk_ui_settings()->show_fps && s_backdrop != 1 && !quiet) fps_draw(F->transition != OSK_APP_TRANSITION_NONE); /* (not into a menu's backdrop) */
+        if (osk_ui_settings()->fps_counter && s_backdrop != 1 && !quiet) fps_draw(F->transition != OSK_APP_TRANSITION_NONE); /* (not into a menu's backdrop) */
         if (rt_frame) osk_gfx_rt_kick(&F->view, &F->draws);
         else osk_gfx_end_frame();
         OSK_ZONE_END();

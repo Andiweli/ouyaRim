@@ -181,7 +181,7 @@ typedef struct OskRecDoor {
     u32 dest_world, dest_cell; /* the destination door's space */
     f32 dest_pos[3];   /* XTEL teleport marker (where travellers appear) */
     f32 dest_rot_z;
-    u32 flags;         /* XTEL flags | 0x100 locked (XLOC present) */
+    u32 flags;         /* XTEL flags | 0x100 locked (XLOC present) | 0x200 minimal use (DOOR FNAM 0x08) */
 } OskRecDoor;          /* 52 B */
 
 /* ---------------- DNAV, RGNR, RGNP (issue #21: quest marker routes) ----------------

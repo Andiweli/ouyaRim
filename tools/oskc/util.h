@@ -80,8 +80,15 @@ bool ends_with(const std::string &s, const std::string &suffix);
 u16 f32_to_f16(float f);  // round-to-nearest-even, handles inf/nan/denormals
 float f16_to_f32(u16 h);
 
-// Runs fn(i) for i in [0, n) on `threads` std::threads (0 = hardware concurrency).
+// How many threads a program uses if it isn't told: OSKC_JOBS, else the computer's.
+unsigned default_threads();
+
+// Runs fn(i) for i in [0, n) on `threads` std::threads (0 = default_threads()).
 void parallel_for(size_t n, unsigned threads, const std::function<void(size_t)> &fn);
+
+// Runs work(i) for i in [0, n) on default_threads() threads and done(i) one at a time and in order, on any of them; work never
+// runs more than `ahead` items before the last one done.
+void ordered_parallel(size_t n, const std::function<void(size_t)> &work, const std::function<void(size_t)> &done, size_t ahead = 256);
 
 struct Timer {
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();

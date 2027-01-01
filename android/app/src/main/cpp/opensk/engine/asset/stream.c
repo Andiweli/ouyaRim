@@ -1,3 +1,4 @@
+#include "asset/pak_native.h"
 #include "asset/stream.h"
 
 #include <stdatomic.h>
@@ -125,6 +126,8 @@ typedef struct StreamState {
     u64 window_start_us;
     u64 window_bytes;
     u8 *bounce;             /* coalesce_max bytes (T-R2), NULL when coalescing is off */
+    u32 frame_us;           /* what readings may take between two pumps, 0 = no limit */
+    volatile u32 frame_used;
     const void *last_file;  /* IO thread only: end of the previous read (sequential detection) */
     u64 last_end;
     u64 sim_clock;          /* IO thread only: storage-model device clock (end of the last modelled read) */
@@ -282,7 +285,7 @@ static void io_thread(void *arg) {
     u16 members[OSK_STREAM_COALESCE_MAX_MEMBERS];
     for (;;) {
         oskshim_mutex_lock(&S.lock);
-        while (!S.shutdown && (S.paused || S.heap_count == 0)) {
+        while (!S.shutdown && (S.paused || S.heap_count == 0 || (S.frame_us && S.frame_used >= S.frame_us + (S.heap_count < 60u ? S.heap_count : 60u) * 250u))) {
             oskshim_mutex_unlock(&S.lock);
             oskshim_sema_wait(&S.wake);
             oskshim_mutex_lock(&S.lock);
@@ -338,11 +341,18 @@ static void io_thread(void *arg) {
                 StreamReq *q = &S.reqs[members[m]];
                 if (!atomic_load_explicit(&q->cancelled, memory_order_acquire)) {
                     u8 *src = stage_base + (q->offset - lo);
+#if OSK_BIG_ENDIAN /* (turned where it goes to: two requests may share bytes of the staged read) */
+                    memcpy(q->dst, src, q->size);
+                    osk_payload_native(q->dst, q->size);
+                    if (q->io_hook) q->io_hook(q->io_user, q->dst, q->size);
+                    continue;
+#endif
                     if (q->io_hook) q->io_hook(q->io_user, src, q->size);
                     memcpy(q->dst, src, q->size);
                 }
             }
         }
+        else if (got == (s64)span) osk_payload_native(dst, span);
         if (tmp_stage) oskshim_free(tmp_stage);
         u64 t1 = oskshim_time_us();
         if (sim_us) {
@@ -363,6 +373,7 @@ static void io_thread(void *arg) {
         S.last_end = hi;
         S.in_flight = 0;
         S.stats.io_busy_us += t1 - t0;
+        S.frame_used += (u32)(t1 - t0);
         S.stats.reads_total++;
         S.stats.seq_reads += (u64)seq;
         if (got == (s64)span) {
@@ -693,9 +704,17 @@ static void slow_event(const char *what, OskStreamCallback cb, u32 us, u32 size,
              (void *)(uintptr_t)&osk_stream_pump, size, res);
 }
 
+void osk_stream_set_frame_budget(u32 us) { S.frame_us = us; }
 u32 osk_stream_pump(u32 budget_us) {
     if (!S.initialized) return 0;
     u64 t0 = oskshim_time_us();
+    if (S.frame_used) {
+        oskshim_mutex_lock(&S.lock);
+        const int waits = S.heap_count != 0; /* (whatever the limit is now: it may wait at the one before) */
+        S.frame_used = 0;
+        oskshim_mutex_unlock(&S.lock);
+        if (waits) oskshim_sema_signal(&S.wake);
+    }
     u32 ran = 0, max_cb = 0, max_lock = 0;
     for (;;) {
         u64 tl = oskshim_time_us();

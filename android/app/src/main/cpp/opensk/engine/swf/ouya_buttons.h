@@ -2,6 +2,9 @@
 #pragma once
 #include <osk/types.h>
 #define OUYA_BTN_COUNT 6
+#define BTN24_W 192u
+#define BTN48_W 256
+#define BTN48_H 128
 static const struct { const char *name; u8 u24, w24, u48, v48; } k_btn[OUYA_BTN_COUNT] = {
     {"PS3_A", 0, 24, 2, 2},
     {"PS3_B", 24, 24, 54, 2},

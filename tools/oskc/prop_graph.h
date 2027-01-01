@@ -12,6 +12,8 @@ struct PropGraphState {
     std::vector<std::string> beside;               // clips that run all the while, in a state around it
     bool start = false;
     std::vector<std::pair<std::string, u32>> to;   // event -> state, the first that has it
+    f32 blend = 0;                                 // seconds in which one comes over into it from another
+    std::vector<std::string> hello, bye;           // what else it says as it begins, and when it has gone (BSEventOnDeactivateModifier: at the end of the blend)
 };
 // `project`: the model's BSBehaviorGraphExtraData ("meshes/....hkx"). Machines inside a state are laid flat; of several that run
 // side by side each has a start of its own. False: no clip of a NIF is played (`report` says when it could not be read).
@@ -26,6 +28,8 @@ struct HavokState {
     f32 from = 0;                 // seconds into the clip where it begins
     std::vector<Says> says;       // on its way
     std::vector<std::pair<std::string, u32>> to;
+    f32 blend = 0;                // these three as above
+    std::vector<std::string> hello, bye;
 };
 struct HavokGraph {
     std::string rig;              // the skeleton's file

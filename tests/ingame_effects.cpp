@@ -79,7 +79,9 @@ static void perks() {
     const auto crouch = [&] { bool was = false; ig_press(OSK_BTN_DOWN, 0); for (int i = 0; i < 20; i++) ig_idle(1), was |= unseen(); ig_press(OSK_BTN_DOWN, 40); return was; };
     IG_CHECK(!crouch(), "he crouches and is seen");
     ig_console("player.addperk 58214");
-    IG_CHECK(crouch(), "with Shadow Warrior he is not, for a moment");
+    bool gone = crouch();
+    for (int i = 0; i < 3 && !gone; i++) ig_idle(90), gone = crouch(); // (a blow that staggers him keeps him up)
+    IG_CHECK(gone, "with Shadow Warrior he is not, for a moment");
     ig_idle(60);
     IG_CHECK(!unseen(), "only for a moment");
 
@@ -258,7 +260,10 @@ static void at_their_posts() {
         {0xD77A6, 0, 0x15276, {-333.f, -226.f, -512.f}, "one stands guard indoors"},
         {0xD77B7, 0, 0x563E2, {-781.f, -145.f, -513.f}, "one in the prison"},
     };
-    for (const auto &w : k) IG_CHECK(near(w.ref, w.world, w.cell, w.post, w.ref == 0xD5C52 ? 1800.f : 600.f), "%s", w.what);
+    for (const auto &w : k) { // (the bowman walks up and down the wall)
+        const bool walks = w.ref == 0xD5C52;
+        IG_CHECK(walks ? ig_until(900, [&] { OskActorSimInfo i{}; return osk_actors_sim_info(w.ref, &i) && ig_dist({i.pos[0], i.pos[1], i.pos[2]}, w.post) < 600.f; }) : near(w.ref, w.world, w.cell, w.post, 600.f), "%s", w.what);
+    }
     constexpr u32 NECRO = 0xD5C66u;
     f32 cross = 0.f;
     osk_quest_actor_value(ig_qs(), NECRO, OSK_AV_AGGRESSION, 0, &cross);
@@ -446,11 +451,11 @@ static void mzark() { // the machine of the elder scroll: its rings and its hub 
     push(0x1BA5Du, RINGS, "Pos02", 3.f, "the rings"), push(0x1BA5Du, RINGS, "Pos03", 3.f, "the rings"), push(0x1BA5Du, RINGS, "Pos04", 3.f, "the rings");
     push(0x1BA5Bu, RINGS, "Rev03", 3.f, "the rings back"), push(0x1BA5Du, RINGS, "Pos04", 3.f, "the rings"), push(0x1BA5Du, RINGS, "Pos05", 3.f, "the rings");
     push(0x1BA5Cu, HUB, "Trigger01", 4.f, "the hub");
-    const std::vector<u8> img = ig_save(); // its script counts from one again (OnLoad), so it stands as at first; the rings stay
+    const std::vector<u8> img = ig_save(); // no OnLoad for what was there when the game was saved: all stays as it is
     const u32 done = ig_frame()->transitions_done;
-    IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done) && (ig_idle(60), plays(HUB).empty() || plays(HUB) == "@rest") && plays(RINGS) == "Pos05",
+    IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done) && (ig_idle(60), plays(HUB) == "Trigger01") && plays(RINGS) == "Pos05",
              "after a load: the hub %s, the rings %s", plays(HUB).c_str(), plays(RINGS).c_str());
-    push(0x1BA5Cu, HUB, "Trigger01", 4.f, "the hub"), push(0x1BA5Cu, HUB, "Trigger02", 7.23f, "the hub");
+    push(0x1BA5Cu, HUB, "Trigger02", 7.23f, "the hub");
     push(0x1BA5Eu, HUB, "Complete", 3.3f, "the hub opens");
     IG_CHECK(ig_until(1200, [&] { return plays(LENS) == "Lower"; }), "the lens comes down (%s)", plays(LENS).c_str());
 }

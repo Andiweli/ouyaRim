@@ -3,14 +3,19 @@
 // Backends:
 //  - Vulkan GPU (default when a Vulkan 1.0/1.1 GPU is available; dynamically loaded with zero build-time SDK deps):
 //    exact 2-level CPU BVH reachability + position-welded normal-cone meshlets + spatial per-cell culling +
-//    2-stage solid-angle front-to-back Hi-Z occluders + textureGather Hi-Z + depth-tested atomicOr visibility.
+//    2-stage solid-angle front-to-back Hi-Z occluders + triangles culled one by one + textureGather Hi-Z + depth-tested
+//    atomicOr visibility.
 //  - Fast portable CPU fallback (--cpu, or automatic when no Vulkan ICD is present):
 //    exact 2-level BVH reachability + welded normal-cone meshlets + 2-stage software Hi-Z + NEON/SSE2 SIMD rasterizer.
 //
 // Usage:
 //   osk-pvs --data DIR --world 0x1A26F [--world ...] --out pvs.osk
 //           [--view 256] [--view-z 128] [--res 320] [--samples 2] [--threads N] [--cpu] [--only X Y Z]
+//   osk-pvs --data DIR --world ... --parts DIR2 [--read FILE] --out pvs.osk
+//     the worlds side by side, as many at a time on the GPU as its memory takes; each is kept in DIR2 when it is done, and not
+//     made again if it is there. FILE appears once the paks of DIR are read and closed.
 //   osk-pvs --merge A.osk [--merge B.osk ...] --out pvs.osk
+#include "util.h"
 #include "pak_read.h"
 #include "pvs_vk_abi.h"
 #include "pvs_vk_spv.h"
@@ -24,15 +29,21 @@
 #include <osk/pvs.h>
 #include <osk/world.h>
 
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -1186,11 +1197,17 @@ static void solve_cpu(const World &w, const Params &pa, std::vector<ViewJob> &jo
 
 // ---------------- Cross-Platform Vulkan 1.1 GPU Backend ----------------
 
-static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, std::vector<ViewJob> &jobs,
+// A world's view cells in several parts, for several threads with a queue each; what they saw is put together here.
+struct Share {
+    std::mutex mutex;
+    std::vector<u32> vis, tested;  // a bit per view cell and object
+};
+
+static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, const std::vector<ViewJob> &jobs,
                          const std::map<std::pair<int, int>, std::vector<u32>> &occ_by_cell,
                          const std::map<std::pair<int, int>, std::vector<u32>> &vis_by_cell,
                          const std::vector<u32> &lod_objs,
-                         u32 batch_try) {
+                         u32 batch_try, u32 part, u32 parts, Share &share) {
     using namespace pvs_vk;
     using clk = std::chrono::steady_clock;
 
@@ -1252,6 +1269,7 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
     std::vector<SamplePt> all_samples;
     struct BatchSlice { u32 first, count, occ_first, occ_count, vis_first, vis_count; };
     std::vector<BatchSlice> batches;
+    std::vector<size_t> group_first;
     for (size_t g0 = 0; g0 < active_views.size(); g0 += BATCH) {
         size_t g1 = std::min(active_views.size(), g0 + BATCH);
         size_t max_s = 0;
@@ -1264,6 +1282,7 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
         std::vector<std::pair<int, int>> cvec(gcells.begin(), gcells.end());
         auto [of, oc] = get_occ_range(cvec);
         auto [vf, vc] = get_vis_range(cvec);
+        group_first.push_back(batches.size());
         for (size_t s = 0; s < max_s; s++) {
             // Sample 0 of each view cell has all objects undecided (worst-case vis_tris); sub-batch to <=4 samples
             // so even giant open-skyline LOD views stay well within POOL_VIS_CAP.
@@ -1280,6 +1299,16 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
             }
         }
     }
+
+    // this part of the world: whole groups, as a view cell's later samples only look for what the earlier ones haven't seen
+    const auto cut = [&](u32 k) {
+        const auto it = std::lower_bound(group_first.begin(), group_first.end(), batches.size() * k / parts);
+        return k == 0 ? 0 : it == group_first.end() ? batches.size() : *it;
+    };
+    const size_t batch_first = cut(part), batch_end = cut(part + 1);
+    if (batch_first == batch_end) return true;
+    size_t part_samples = 0;
+    for (size_t b = batch_first; b < batch_end; b++) part_samples += batches[b].count;
 
     // RAII cleanup of all per-world GPU resources
     struct CompPipe { VkDescriptorSetLayout dsl = 0; VkPipelineLayout pl = 0; VkPipeline p = 0; VkDescriptorSet ds = 0; };
@@ -1464,12 +1493,12 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
     auto cpCullOccNear = make_comp(kPvsSpv_k_cull_occ_near_comp, sizeof(kPvsSpv_k_cull_occ_near_comp), 28, {SB, SB, SB, SB, SB, SB, SB, SB, SB});
     auto cpCullOccFar  = make_comp(kPvsSpv_k_cull_occ_far_comp, sizeof(kPvsSpv_k_cull_occ_far_comp), 12, {SB, SB, SB, SB, SB, SB, SB, CS, SI, SI});
     auto cpPrefixOcc   = make_comp(kPvsSpv_k_prefix_occ_comp, sizeof(kPvsSpv_k_prefix_occ_comp), 16, {SB, SB, SB});
-    auto cpCopyOcc     = make_comp(kPvsSpv_k_copy_occ_comp, sizeof(kPvsSpv_k_copy_occ_comp), 0, {SB, SB, SB, SB, SB});
+    auto cpCopyOcc     = make_comp(kPvsSpv_k_copy_occ_comp, sizeof(kPvsSpv_k_copy_occ_comp), 8, {SB, SB, SB, SB, SB, SB, SB, CS, SI, SI});
     auto cpHizAll      = make_comp(kPvsSpv_k_hiz_all_comp, sizeof(kPvsSpv_k_hiz_all_comp), 8, {CS, SI, SI, SB});
     auto cpCullVisObj  = make_comp(kPvsSpv_k_cull_vis_obj_comp, sizeof(kPvsSpv_k_cull_vis_obj_comp), 28, {SB, SB, SB, SB, SB, SB, SB, SB, SB, SB, SB, CS, SI, SI});
     auto cpCullVisCl   = make_comp(kPvsSpv_k_cull_vis_cl_comp, sizeof(kPvsSpv_k_cull_vis_cl_comp), 12, {SB, SB, SB, SB, SB, SB, SB, SB, CS, SI, SI});
     auto cpPrefixVis   = make_comp(kPvsSpv_k_prefix_vis_comp, sizeof(kPvsSpv_k_prefix_vis_comp), 12, {SB, SB, SB});
-    auto cpCopyVis     = make_comp(kPvsSpv_k_copy_vis_comp, sizeof(kPvsSpv_k_copy_vis_comp), 0, {SB, SB, SB, SB, SB});
+    auto cpCopyVis     = make_comp(kPvsSpv_k_copy_vis_comp, sizeof(kPvsSpv_k_copy_vis_comp), 4, {SB, SB, SB, SB, SB, SB, SB, CS, SI, SI});
 
     VkDescriptorSetLayoutBinding gbinds[4] = {
         {0, SB, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
@@ -1559,6 +1588,11 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
     wi(cpCullVisCl.ds, 9, SI, R.imgHiz4.v, VK_IMAGE_LAYOUT_GENERAL); wi(cpCullVisCl.ds, 10, SI, R.imgHiz16.v, VK_IMAGE_LAYOUT_GENERAL);
     wb(cpPrefixVis.ds, 0, R.bIndVis.b); wb(cpPrefixVis.ds, 1, R.bDisp.b); wb(cpPrefixVis.ds, 2, R.bOvf.b);
     wb(cpCopyVis.ds, 0, R.bClusters.b); wb(cpCopyVis.ds, 1, R.bIndices.b); wb(cpCopyVis.ds, 2, R.bIndVis.b); wb(cpCopyVis.ds, 3, R.bWorkV.b); wb(cpCopyVis.ds, 4, R.bDstVis.b);
+    for (const CompPipe *cp : {&cpCopyOcc, &cpCopyVis}) {
+        wb(cp->ds, 5, R.bVerts.b); wb(cp->ds, 6, R.bSamples.b);
+        wi(cp->ds, 7, CS, R.imgDepth.v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, R.samp);
+        wi(cp->ds, 8, SI, R.imgHiz4.v, VK_IMAGE_LAYOUT_GENERAL); wi(cp->ds, 9, SI, R.imgHiz16.v, VK_IMAGE_LAYOUT_GENERAL);
+    }
     wb(gDsOcc, 0, R.bVerts.b); wb(gDsOcc, 1, R.bSamples.b); wb(gDsOcc, 2, R.bDstOcc.b); wb(gDsOcc, 3, R.bVisBits.b);
     wb(gDsVis, 0, R.bVerts.b); wb(gDsVis, 1, R.bSamples.b); wb(gDsVis, 2, R.bDstVis.b); wb(gDsVis, 3, R.bVisBits.b);
 
@@ -1617,7 +1651,7 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
     int slot = 0;
     size_t done_samples = 0;
 
-    for (size_t b0 = 0; b0 < batches.size(); b0 += CB_BATCHES) {
+    for (size_t b0 = batch_first; b0 < batch_end; b0 += CB_BATCHES) {
         vk.vkWaitForFences(vk.dev, 1, &R.fences[slot], VK_TRUE, UINT64_MAX);
         vk.vkResetFences(vk.dev, 1, &R.fences[slot]);
         vk.vkResetCommandPool(vk.dev, R.pools[slot], 0);
@@ -1625,7 +1659,7 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
         VkCommandBufferBeginInfo bi{}; bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vk.vkBeginCommandBuffer(cb, &bi);
 
-        size_t b1 = std::min(batches.size(), b0 + CB_BATCHES);
+        size_t b1 = std::min(batch_end, b0 + CB_BATCHES);
         for (size_t bi_idx = b0; bi_idx < b1; bi_idx++) {
             const BatchSlice &bs = batches[bi_idx];
             u32 s0 = bs.first, n_s = bs.count;
@@ -1662,6 +1696,8 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
 
             vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cpCopyOcc.p);
             vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cpCopyOcc.pl, 0, 1, &cpCopyOcc.ds, 0, nullptr);
+            u32 pc_co[2] = {(u32)pa.res, 0u}; // (no depth to test against yet)
+            vk.vkCmdPushConstants(cb, cpCopyOcc.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc_co);
             vk.vkCmdDispatchIndirect(cb, R.bDisp.b, 0);
             mem_bar(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
                     VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT);
@@ -1704,6 +1740,8 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
 
             vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cpCopyOcc.p);
             vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cpCopyOcc.pl, 0, 1, &cpCopyOcc.ds, 0, nullptr);
+            pc_co[1] = 1u;
+            vk.vkCmdPushConstants(cb, cpCopyOcc.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc_co);
             vk.vkCmdDispatchIndirect(cb, R.bDisp.b, 0);
             img_bar(cb, R.imgDepth.im, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -1749,6 +1787,7 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
 
             vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cpCopyVis.p);
             vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cpCopyVis.pl, 0, 1, &cpCopyVis.ds, 0, nullptr);
+            vk.vkCmdPushConstants(cb, cpCopyVis.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, pc_co);
             vk.vkCmdDispatchIndirect(cb, R.bDisp.b, 32);
 
             img_bar(cb, R.imgDepth.im, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1787,11 +1826,11 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
         slot ^= 1;
 
         auto now = clk::now();
-        if (std::chrono::duration<double>(now - Tprog).count() >= 5.0 || b1 == batches.size()) {
+        if (std::chrono::duration<double>(now - Tprog).count() >= 5.0 || b1 == batch_end) {
             Tprog = now;
             double sec = std::chrono::duration<double>(now - Tgpu).count();
             std::printf("osk-pvs: %zu/%zu samples (%.0f%%, %.1fs)\n",
-                        done_samples, all_samples.size(), 100.0 * done_samples / all_samples.size(), sec);
+                        done_samples, part_samples, 100.0 * done_samples / part_samples, sec);
             std::fflush(stdout);
         }
     }
@@ -1822,6 +1861,18 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
 
     const u32 *vis_p = (const u32 *)R.bVisRead.mapped;
     const u32 *tst_p = (const u32 *)R.bTestRead.mapped;
+    std::lock_guard<std::mutex> lock(share.mutex);
+    share.vis.resize(jobs.size() * words_per_view);
+    share.tested.resize(jobs.size() * words_per_view);
+    for (size_t i = 0; i < share.vis.size(); i++) share.vis[i] |= vis_p[i], share.tested[i] |= tst_p[i];
+    return true;
+}
+
+// What the parts of a world saw together, as the view cells' bits
+void take_bits(const World &w, std::vector<ViewJob> &jobs, const Share &share) {
+    const u32 words_per_view = ((u32)w.objs.size() + 31u) / 32u;
+    if (share.vis.empty()) return;
+    const u32 *vis_p = share.vis.data(), *tst_p = share.tested.data();
     for (size_t ji = 0; ji < jobs.size(); ji++) {
         ViewJob &j = jobs[ji];
         j.bits.assign((w.bits + 7) / 8, 0xFF);
@@ -1840,10 +1891,18 @@ static bool solve_vulkan(pvs_vk::Context &vk, const World &w, const Params &pa, 
             }
         }
     }
-    return true;
 }
 
-bool build(World &w, const Params &pa, pvs_vk::Context *vk, std::vector<u8> &payload) {
+// A world on its way through the passes: prepare, solve_vulkan for each part (or solve_cpu), finish
+struct Baking {
+    std::vector<ViewJob> jobs;
+    std::map<std::pair<int, int>, std::vector<u32>> occ_by_cell, vis_by_cell;
+    std::vector<u32> lod_objs;
+    size_t samples = 0;
+    Share share;
+};
+
+void prepare(const World &w, const Params &pa, Baking &bk) {
     NavGrid ng(w.nav);
     std::map<ViewKey, u64> want;
     const float sx = pa.view_xy / 4, sz = pa.view_z / 4;
@@ -1863,7 +1922,7 @@ bool build(World &w, const Params &pa, pvs_vk::Context *vk, std::vector<u8> &pay
             want[k] |= 1ull << ((x - k.x * 4) + 4 * (y - k.y * 4) + 16 * (z - k.z * 4));
         }
     }
-    std::vector<ViewJob> jobs;
+    std::vector<ViewJob> &jobs = bk.jobs;
     for (const auto &kv : want) {
         ViewJob j;
         j.k = kv.first;
@@ -1875,7 +1934,7 @@ bool build(World &w, const Params &pa, pvs_vk::Context *vk, std::vector<u8> &pay
     std::printf("osk-pvs: %zu view cells to try\n", jobs.size());
     std::fflush(stdout);
 
-    const unsigned nt = pa.threads ? pa.threads : std::max(1u, std::thread::hardware_concurrency());
+    const unsigned nt = pa.threads ? pa.threads : oska::default_threads();
     {
         std::atomic<size_t> next{0};
         std::vector<std::thread> th;
@@ -1923,32 +1982,36 @@ bool build(World &w, const Params &pa, pvs_vk::Context *vk, std::vector<u8> &pay
         for (auto &t : th) t.join();
     }
 
-    std::map<std::pair<int, int>, std::vector<u32>> occ_by_cell, vis_by_cell;
-    std::vector<u32> lod_objs;
+    for (const ViewJob &j : jobs) bk.samples += j.valid_samples.size();
     for (u32 cid : w.occ_cluster_ids) {
         const Obj &o = w.objs[w.clusters[cid].obj_idx];
-        occ_by_cell[{o.cx, o.cy}].push_back(cid);
+        bk.occ_by_cell[{o.cx, o.cy}].push_back(cid);
     }
     for (u32 oi = 0; oi < w.objs.size(); oi++) {
         const Obj &o = w.objs[oi];
         if (o.bit < 0) continue;
-        if (o.lod) lod_objs.push_back(oi);
-        else vis_by_cell[{o.cx, o.cy}].push_back(oi);
+        if (o.lod) bk.lod_objs.push_back(oi);
+        else bk.vis_by_cell[{o.cx, o.cy}].push_back(oi);
     }
 
+}
+
+// All of a world by one thread
+void solve(const World &w, const Params &pa, pvs_vk::Context *vk, Baking &bk) {
     bool gpu_ok = false;
     if (vk && !pa.force_cpu) {
         for (u32 b = pa.gpu_batch; b >= 1 && !gpu_ok; b = (b > 1 ? b / 2 : 0)) {
-            for (auto &j : jobs) { j.tested = 0; j.hidden = 0; j.bits.clear(); }
-            gpu_ok = solve_vulkan(*vk, w, pa, jobs, occ_by_cell, vis_by_cell, lod_objs, b);
+            bk.share.vis.clear();
+            bk.share.tested.clear();
+            gpu_ok = solve_vulkan(*vk, w, pa, bk.jobs, bk.occ_by_cell, bk.vis_by_cell, bk.lod_objs, b, 0, 1, bk.share);
         }
         if (!gpu_ok) std::fprintf(stderr, "osk-pvs: Vulkan GPU pass failed; falling back to CPU\n");
     }
-    if (!gpu_ok) {
-        for (auto &j : jobs) { j.tested = 0; j.hidden = 0; j.bits.clear(); }
-        solve_cpu(w, pa, jobs, occ_by_cell, vis_by_cell, lod_objs, nt);
-    }
+    if (gpu_ok) take_bits(w, bk.jobs, bk.share);
+    else solve_cpu(w, pa, bk.jobs, bk.occ_by_cell, bk.vis_by_cell, bk.lod_objs, pa.threads ? pa.threads : oska::default_threads());
+}
 
+bool finish(World &w, const Params &pa, std::vector<ViewJob> &jobs, std::vector<u8> &payload) {
     std::vector<u8> ever((w.bits + 7) / 8, 0);
     for (const ViewJob &j : jobs)
         if (j.covered)
@@ -2050,10 +2113,162 @@ int merge_tables(const std::vector<std::string> &in, const std::string &out) {
     return 0;
 }
 
+bool open_data(Data &d, const std::string &dir) {
+    for (const char *n : {"worlds.osk", "world_tamriel.osk"}) {
+        auto p = std::make_unique<oska::PakReader>();
+        if (p->open(dir + n)) d.worlds.push_back(std::move(p));
+    }
+    for (const char *n : {"meshes.osk", "meshes_lodblk.osk"}) {
+        auto p = std::make_unique<oska::PakReader>();
+        if (p->open(dir + n)) d.meshes.push_back(std::move(p));
+    }
+    d.has_nav = d.nav.open(dir + "navmesh.osk");
+    d.has_hide = d.hide.open(dir + "landhide.osk");
+    if (d.worlds.empty() || d.meshes.empty() || !d.has_nav) {
+        std::fprintf(stderr, "error: %s: worlds / meshes / navmesh paks missing\n", dir.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool write_part(const std::string &out, u32 id, const std::vector<u8> &payload) {
+    PakWriter pw;
+    const std::string tmp = out + ".tmp";
+    char nm[32];
+    std::snprintf(nm, sizeof nm, "pvs/%08x", id);
+    if (!pw.open(tmp, 1) || !pw.add(osk_synth_key(OSK_ASSET_PVS, id, 0, 0), OSK_ASSET_PVS, payload.data(), payload.size(), nm) ||
+        !pw.finish() || std::rename(tmp.c_str(), out.c_str()) != 0) {
+        std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
+        return false;
+    }
+    std::printf("osk-pvs: world %08x -> %s\n", id, out.c_str());
+    std::fflush(stdout);
+    return true;
+}
+
+// Without a graphics card every core is busy here for an hour or more: the other converters go first then.
+static void step_back() {
+#if defined(_WIN32)
+    SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
+#else
+    setpriority(PRIO_PROCESS, 0, 15);
+#endif
+}
+
+// The passes of a batch wait for one another inside the GPU (cull, draw, reduce, cull ...), so one queue alone leaves it idle for
+// about half the time; several fill the gaps. Each has buffers of its own, about 700 MB. They take the worlds in parts, so all
+// of them have work to the end.
+int bake_parts(const std::string &dir, const std::vector<u32> &ids, const Params &pa, const std::string &parts,
+               const std::string &read_mark, const std::string &out) {
+    std::vector<std::string> files;
+    std::vector<size_t> todo;
+    for (size_t i = 0; i < ids.size(); i++) {
+        char nm[32];
+        std::snprintf(nm, sizeof nm, "/%X.osk", ids[i]);
+        files.push_back(parts + nm);
+        oska::PakReader have;
+        if (!have.open(files[i])) todo.push_back(i);
+    }
+    std::vector<std::unique_ptr<World>> worlds(todo.size());
+    std::atomic<bool> ok{true};
+    oska::parallel_for(todo.size(), pa.threads, [&](size_t i) {
+        Data d;
+        auto w = std::make_unique<World>();
+        if (!open_data(d, dir)) ok = false;
+        else if (!load_world(d, ids[todo[i]], *w)) std::fprintf(stderr, "error: world %08x: no data or no navmesh\n", ids[todo[i]]);
+        else worlds[i] = std::move(w);
+    });
+    if (!ok) return 1;
+    if (!read_mark.empty())
+        if (std::FILE *f = std::fopen(read_mark.c_str(), "wb")) std::fclose(f);
+
+    std::vector<std::unique_ptr<pvs_vk::Context>> gpus;
+    if (!pa.force_cpu && !todo.empty()) {
+        for (size_t most = 1; gpus.size() < most;) {
+            auto vk = std::make_unique<pvs_vk::Context>();
+            if (!vk->init()) break;
+            if (gpus.empty()) {
+                most = vk->deviceLocalBytes >= (7000ull << 20) ? 4 : vk->deviceLocalBytes >= (5000ull << 20) ? 3 : vk->deviceLocalBytes >= (3500ull << 20) ? 2 : 1;
+                most = std::min(most, todo.size());
+            }
+            gpus.push_back(std::move(vk));
+        }
+    }
+    if (gpus.empty()) std::printf("osk-pvs: no Vulkan GPU used, using fast CPU backend\n");
+    else std::printf("osk-pvs: using Vulkan GPU (%s), %zu worlds at a time\n", gpus[0]->gpuName.c_str(), gpus.size());
+    std::fflush(stdout);
+    if (gpus.empty()) {
+        step_back();
+        gpus.emplace_back(nullptr);
+    }
+    struct Step { size_t world; u32 part, parts; };
+    std::vector<std::unique_ptr<Baking>> bakings(todo.size());
+    std::vector<u32> left(todo.size(), 0);
+    std::vector<char> gpu_failed(todo.size(), 0);
+    std::deque<Step> steps;
+    std::mutex m;
+    std::condition_variable more;
+    size_t next = 0, preparing = 0;
+    const auto done = [&](size_t i, pvs_vk::Context *vk) {
+        std::vector<u8> payload;
+        if (gpu_failed[i]) solve(*worlds[i], pa, vk, *bakings[i]);  // (smaller batches, then the processor)
+        else take_bits(*worlds[i], bakings[i]->jobs, bakings[i]->share);
+        if (!finish(*worlds[i], pa, bakings[i]->jobs, payload)) std::fprintf(stderr, "error: world %08x: no view cells\n", ids[todo[i]]);
+        else if (!write_part(files[todo[i]], ids[todo[i]], payload)) ok = false;
+        bakings[i].reset();
+        worlds[i].reset();
+    };
+    const auto run = [&](pvs_vk::Context *vk) {
+        std::unique_lock<std::mutex> lock(m);
+        for (;;) {
+            if (next < todo.size()) {
+                const size_t i = next++;
+                if (!worlds[i]) continue;
+                preparing++;
+                lock.unlock();
+                auto bk = std::make_unique<Baking>();
+                prepare(*worlds[i], pa, *bk);
+                lock.lock();
+                bakings[i] = std::move(bk);
+                left[i] = vk ? (u32)std::max<size_t>(1, bakings[i]->samples / 100000) : 1;
+                for (u32 k = 0; k < left[i]; k++) steps.push_back({i, k, left[i]});
+                gpu_failed[i] = !vk;
+                preparing--;
+                more.notify_all();
+            } else if (!steps.empty()) {
+                const Step st = steps.front();
+                const size_t i = st.world;
+                steps.pop_front();
+                const bool failed = gpu_failed[i];
+                lock.unlock();
+                Baking &bk = *bakings[i];
+                const bool good = !failed && solve_vulkan(*vk, *worlds[i], pa, bk.jobs, bk.occ_by_cell, bk.vis_by_cell, bk.lod_objs,
+                                                                 pa.gpu_batch, st.part, st.parts, bk.share);
+                lock.lock();
+                if (!good) gpu_failed[i] = 1;
+                if (--left[i] == 0) {
+                    lock.unlock();
+                    done(i, vk);
+                    lock.lock();
+                }
+            } else if (preparing) {
+                more.wait(lock);
+            } else {
+                return;
+            }
+        }
+    };
+    std::vector<std::thread> th;
+    for (size_t k = 1; k < gpus.size(); k++) th.emplace_back(run, gpus[k].get());
+    run(gpus[0].get());
+    for (auto &t : th) t.join();
+    return ok ? merge_tables(files, out) : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string dir, out;
+    std::string dir, out, parts, read_mark;
     std::vector<u32> ids;
     std::vector<std::string> merge;
     Params pa;
@@ -2067,6 +2282,8 @@ int main(int argc, char **argv) {
         else if (a == "--world") ids.push_back((u32)std::strtoul(next(), nullptr, 0));
         else if (a == "--out") out = next();
         else if (a == "--merge") merge.push_back(next());
+        else if (a == "--parts") parts = next();
+        else if (a == "--read") read_mark = next();
         else if (a == "--view") pa.view_xy = (float)std::atof(next());
         else if (a == "--view-z") pa.view_z = (float)std::atof(next());
         else if (a == "--res") pa.res = std::atoi(next());
@@ -2085,21 +2302,9 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (dir.back() != '/') dir += '/';
+    if (!parts.empty()) return bake_parts(dir, ids, pa, parts, read_mark, out);
     Data d;
-    for (const char *n : {"worlds.osk", "world_tamriel.osk"}) {
-        auto p = std::make_unique<oska::PakReader>();
-        if (p->open(dir + n)) d.worlds.push_back(std::move(p));
-    }
-    for (const char *n : {"meshes.osk", "meshes_lodblk.osk"}) {
-        auto p = std::make_unique<oska::PakReader>();
-        if (p->open(dir + n)) d.meshes.push_back(std::move(p));
-    }
-    d.has_nav = d.nav.open(dir + "navmesh.osk");
-    d.has_hide = d.hide.open(dir + "landhide.osk");
-    if (d.worlds.empty() || d.meshes.empty() || !d.has_nav) {
-        std::fprintf(stderr, "error: %s: worlds / meshes / navmesh paks missing\n", dir.c_str());
-        return 1;
-    }
+    if (!open_data(d, dir)) return 1;
 
     pvs_vk::Context vk;
     pvs_vk::Context *vk_ptr = nullptr;
@@ -2123,7 +2328,10 @@ int main(int argc, char **argv) {
         World w;
         std::vector<u8> payload;
         if (!load_world(d, id, w)) { std::fprintf(stderr, "error: world %08x: no data or no navmesh\n", id); continue; }
-        if (!build(w, pa, vk_ptr, payload)) { std::fprintf(stderr, "error: world %08x: no view cells\n", id); continue; }
+        Baking bk;
+        prepare(w, pa, bk);
+        solve(w, pa, vk_ptr, bk);
+        if (!finish(w, pa, bk.jobs, payload)) { std::fprintf(stderr, "error: world %08x: no view cells\n", id); continue; }
         char nm[32];
         std::snprintf(nm, sizeof nm, "pvs/%08x", id);
         if (pw.add(osk_synth_key(OSK_ASSET_PVS, id, 0, 0), OSK_ASSET_PVS, payload.data(), payload.size(), nm)) n++;

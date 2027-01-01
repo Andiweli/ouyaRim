@@ -63,8 +63,8 @@ u8 osk_world_snow_lookup(u32 base_form_id) {
 
 /* ---- what the sun does not reach (osk/sunshade.h) ---- */
 static struct {
-    const u32 *ref;
-    const u32 *shade;
+    const OskLeU32 *ref;
+    const OskLeU32 *shade;
     u32 count;
 } U;
 
@@ -73,7 +73,7 @@ int osk_world_shade_set(const void *payload, u32 size) {
     if (!payload) return 0;
     const OskSunShadeHeader *h = (const OskSunShadeHeader *)payload;
     if (size < sizeof *h || h->magic != OSK_SUNSHADE_MAGIC || h->version != OSK_SUNSHADE_VERSION || (u64)sizeof *h + (u64)h->count * 8u > size) return -1;
-    U.ref = (const u32 *)(h + 1);
+    U.ref = (const OskLeU32 *)(h + 1);
     U.shade = U.ref + h->count;
     U.count = h->count;
     return (int)U.count;
@@ -83,8 +83,8 @@ u32 osk_world_shade_lookup(u32 form_id) {
     u32 lo = 0, hi = U.count;
     while (lo < hi) {
         const u32 mid = (lo + hi) >> 1;
-        if (U.ref[mid] < form_id) lo = mid + 1;
+        if (U.ref[mid].v < form_id) lo = mid + 1;
         else hi = mid;
     }
-    return lo < U.count && U.ref[lo] == form_id ? U.shade[lo] : 0;
+    return lo < U.count && U.ref[lo].v == form_id ? U.shade[lo].v : 0;
 }

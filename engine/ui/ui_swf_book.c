@@ -168,6 +168,7 @@ static char *text_of(u32 form, u32 ref) {
         free(named);
     }
     free(raw);
+    if (!out && t && ui_row("BOOK", form, &r, sizeof r)) out = calloc(1, 1); /* a blank book, a map that is drawn on its sheet: it opens all the same */
     return out;
 }
 

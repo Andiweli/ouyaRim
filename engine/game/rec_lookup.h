@@ -5,7 +5,8 @@
  *   - the whole payload in RAM when it is <= OSK_REC_RESIDENT_FULL_KB (512 KB: every item/combat table but NPC_/STRP),
  *   - the row block only for keyed tables whose rows are <= OSK_REC_RESIDENT_ROWS_KB (1280 KB: NPC_ rows, 1.1 MB),
  * shared between lookups of the same pak entry (refcounted; open/close on the game thread only). Lists and strings
- * outside the resident range (NPC_ lists, STRP names) are still read from the pak. Total for the slice: ~2.4 MB,
+ * outside the resident range (NPC_ lists, STRP names) come from the quest system's copy (osk_rec_lookup_set_kept), before it is up
+ * from the pak. Total for the slice: ~2.4 MB,
  * read once at init (one sequential read per table). */
 #ifndef OSK_GAME_REC_LOOKUP_H
 #define OSK_GAME_REC_LOOKUP_H
@@ -31,6 +32,9 @@ typedef struct OskRecLookup {
     u32 slot;           /* 1 + the place among the open tables, 0 = its own (rec_lookup.c) */
     u64 again;          /* osk_rec_lookup_need: not asked for before this time (us) */
 } OskRecLookup;
+
+/* The quest system keeps some tables whole (NPC_, STRP): fn(entry) = its copy of that pak entry's payload, or NULL. */
+void osk_rec_lookup_set_kept(const u8 *(*fn)(const void *entry));
 
 #define OSK_REC_RESIDENT_FULL_KB 1536u
 #define OSK_REC_RESIDENT_ROWS_KB 1536u

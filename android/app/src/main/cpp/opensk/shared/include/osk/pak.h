@@ -16,6 +16,7 @@
 #define OSK_PAK_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_PAK_MAGIC OSK_FOURCC('O', 'S', 'K', 'P')
 #define OSK_PAK_VERSION 1
@@ -71,5 +72,7 @@ typedef struct OskPakEntry {
     u32 name_offset;  /* offset into names table, 0xFFFFFFFF if none */
 } OskPakEntry;
 OSK_STATIC_ASSERT(sizeof(OskPakEntry) == 32, "OskPakEntry size");
+
+#include <osk/le_end.h>
 
 #endif

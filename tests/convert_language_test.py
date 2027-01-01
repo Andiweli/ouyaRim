@@ -146,6 +146,37 @@ if [ "$tool" = osk-soundscape ]; then echo x > "$out/soundscape.osk"; fi
             self.assertIn('completed stages will be rebuilt', run())
             self.assertEqual((root / 'out/.stages/language').read_text(), 'English 3\n')
 
+    def test_translated_signs(self):
+        """A translation's own signs arrive, change or go: what shows them is made again, the rest is kept."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmd = self.make(root, ['Skyrim - Voices.bsa'], ['Chinese'])
+            signs, bsa = root / 'signs', root / 'bin' / 'osk-bsa'
+            signs.write_text('')
+            bsa.unlink()
+            bsa.write_text(f'#!/bin/bash\necho "$*" > "{root}/asked"\n[ "$1" = writing ] && cat "{signs}"\nexit 0\n')
+            bsa.chmod(0o755)
+            tell = root / 'bin' / 'osk-occmesh'
+            tell.unlink()
+            tell.write_text(f'#!/bin/bash\necho "$OSK_LANG" > "{root}/lang"\nwhile [ "$#" -gt 0 ]; do case "$1" in --out) shift; echo new > "$1" ;; esac; shift; done\n')
+            tell.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+            def run(only):
+                return subprocess.run(cmd[:-1] + [only], text=True, capture_output=True, check=True, env=env).stdout
+            self.assertIn('@@ DONE occmesh', run('occmesh'))
+            self.assertEqual((root / 'lang').read_text(), 'Chinese\n')
+            self.assertEqual((root / 'asked').read_text(), f"writing {root / 'Data'} Chinese\n")
+            run('audio')
+            self.assertIn('@@ SKIP occmesh', run('occmesh'))
+            signs.write_text('0123456789abcdef textures/clutter/signage/a.dds /x/Data (loose files)\n')
+            text = run('occmesh')
+            self.assertIn('@@ DONE occmesh', text)
+            self.assertIn('1 signs, books and maps', text)
+            self.assertIn('@@ SKIP occmesh', run('occmesh'))
+            self.assertIn('@@ SKIP audio', run('audio'))
+            signs.write_text('')
+            self.assertIn('@@ DONE occmesh', run('occmesh'))
+
     def test_upgrade_remakes_the_occluders(self):
         """v0.6.0 left occmesh at format 2; its file is made from meshes and cells that changed since."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,6 +192,34 @@ if [ "$tool" = osk-soundscape ]; then echo x > "$out/soundscape.osk"; fi
             self.assertIn('@@ DONE occmesh', run())
             self.assertEqual((out / 'occmesh.osk').read_text(), 'new\n')
             self.assertIn('@@ SKIP occmesh', run())
+
+    def test_the_logo_film(self):
+        """Made when the game has one; without it, or with an ffmpeg that cannot, the conversion goes on."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmd = self.make(root, ['Skyrim - Voices.bsa'], ['English'])
+            cmd[-1] = 'film'
+            out, ffmpeg = root / 'out', root / 'ffmpeg'
+            def run(does, *extra):
+                ffmpeg.write_text(f'#!/bin/bash\n{does}\n')
+                ffmpeg.chmod(0o755)
+                r = subprocess.run(cmd + list(extra), text=True, capture_output=True, check=True, env=dict(os.environ, FFMPEG=str(ffmpeg)))
+                self.assertFalse((out / 'intro.mp4.tmp').exists())
+                return r.stdout, (out / 'opensk_manifest.txt').read_text()
+            makes = 'echo "$*" > "$(dirname "$0")/told"; echo film > "${@: -1}"'
+            text, listed = run(makes)
+            self.assertIn('@@ DONE film', text)
+            self.assertFalse((out / 'intro.mp4').exists() or 'intro.mp4' in listed or (root / 'told').exists())
+            (root / 'Data' / 'Video').mkdir()
+            (root / 'Data' / 'Video' / 'BGS_LOGO.BIK').write_bytes(b'x')
+            text, listed = run('echo half > "${@: -1}"; exit 1', '--redo', 'film')
+            self.assertIn('could not make the logo film', text)
+            self.assertFalse((out / 'intro.mp4').exists() or 'intro.mp4' in listed)
+            text, listed = run(makes, '--redo', 'film')
+            self.assertEqual((out / 'intro.mp4').read_text(), 'film\n')
+            self.assertIn('Data/Video/BGS_LOGO.BIK', (root / 'told').read_text())
+            self.assertIn('extra intro.mp4 5\n', listed)
+            self.assertIn('@@ SKIP film', run('exit 1')[0])
 
     def test_unclear_installs_are_refused(self):
         code, out, _ = self.convert(['Skyrim - Voices.bsa'], ['German', 'French'])

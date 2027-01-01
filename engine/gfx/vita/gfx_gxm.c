@@ -211,15 +211,7 @@ static atomic_int s_flip_late_us = -1; /* worst arrival after a vblank since gfx
 /* osk_gov_feedback's measure (gfx_governor.h). */
 int gfx_flip_late_take(void) { return atomic_exchange_explicit(&s_flip_late_us, -1, memory_order_relaxed); }
 
-static void display_callback(const void *data) {
-    const DisplayData *d = (const DisplayData *)data;
-    static u64 last_flip_us;
-    if (d->vblanks && last_flip_us) { /* called when the frame is rendered and the previous flip is done */
-        const u64 el = gfx_time_us() - last_flip_us;
-        const int late = el < 100000u ? (int)el : 100000;
-        if (late > atomic_load_explicit(&s_flip_late_us, memory_order_relaxed))
-            atomic_store_explicit(&s_flip_late_us, late, memory_order_relaxed);
-    }
+static void display_show(const DisplayData *d) {
     SceDisplayFrameBuf fb;
     memset(&fb, 0, sizeof fb);
     fb.size = sizeof fb;
@@ -229,6 +221,18 @@ static void display_callback(const void *data) {
     fb.width = d->width;
     fb.height = d->height;
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+}
+
+static void display_callback(const void *data) {
+    const DisplayData *d = (const DisplayData *)data;
+    static u64 last_flip_us;
+    if (d->vblanks && last_flip_us) { /* called when the frame is rendered and the previous flip is done */
+        const u64 el = gfx_time_us() - last_flip_us;
+        const int late = el < 100000u ? (int)el : 100000;
+        if (late > atomic_load_explicit(&s_flip_late_us, memory_order_relaxed))
+            atomic_store_explicit(&s_flip_late_us, late, memory_order_relaxed);
+    }
+    display_show(d);
     if (d->vblanks) {
         static int last_vc;
         sceDisplayWaitSetFrameBufMulti(d->vblanks);
@@ -305,24 +309,24 @@ static u32 os_free_cdram_kb(void) {
 /* T-VMEM: secondary CDRAM pool from the CDRAM still free after init (created last, so GXM's own allocations come
  * first). Leaves `gfx_cdram2_margin_mb` (default 4) free for the system; at most 32 MB; halves the request down to 2 MB
  * when the free space is fragmented. Off with ux0:data/opensk/gfx_cdram2_off (A/B). */
-static void cdram2_create(void) {
+static u32 cdram2_size(u32 more) { /* `more` = what comes back on top of what is free now */
     SceIoStat st;
-    if (sceIoGetstat("ux0:data/opensk/gfx_cdram2_off", &st) >= 0) {
-        GFX_LOGI("CDRAM2 pool: off (gfx_cdram2_off)");
-        return;
-    }
-    const u32 gran = 256u << 10, margin = diag_file_u32("gfx_cdram2_margin_mb", 4, NULL) << 20;
-    u32 free_b = os_free_cdram_kb() << 10;
-    u32 want = free_b > margin ? free_b - margin : 0;
-    if (want > (32u << 20)) want = 32u << 20;
-    want &= ~(gran - 1);
+    if (sceIoGetstat("ux0:data/opensk/gfx_cdram2_off", &st) >= 0) return 0;
+    const u32 margin = diag_file_u32("gfx_cdram2_margin_mb", 4, NULL) << 20, free_b = (os_free_cdram_kb() << 10) + more;
+    const u32 want = free_b > margin ? free_b - margin : 0;
+    return (want > (32u << 20) ? 32u << 20 : want) & ~((256u << 10) - 1u);
+}
+
+static void cdram2_create(void) {
+    const u32 gran = 256u << 10;
+    u32 want = cdram2_size(0);
     while (want >= (2u << 20)) {
         if (pool_create(&g_gfx.pool[GFX_POOL_CDRAM2], "osk_cdram2", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, want, gran,
                         s_nodes_cdram2, GFX_CDRAM2_NODES) == 0)
             return;
         want = (want / 2) & ~(gran - 1);
     }
-    GFX_LOGI("CDRAM2 pool: none (OS free CDRAM %u KB, margin %u KB)", free_b >> 10, margin >> 10);
+    GFX_LOGI("CDRAM2 pool: none (OS free CDRAM %u KB, or gfx_cdram2_off)", os_free_cdram_kb());
 }
 
 /* T-ALPHA switch file: a decimal number, "0" included (diag_file_u32 maps 0 to the default). `def` when absent / not a
@@ -865,7 +869,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     g_gfx_extra.scene_ms = -1.0f;
     gfx_publish_frame();
     g_gfx.initialised = 1;
-    cdram2_create(); /* T-VMEM: last, after every fixed GXM / gfx allocation */
+    if (!g_gfx.cfg.boot_cdram_bytes) cdram2_create(); /* T-VMEM: last, after every fixed GXM / gfx allocation */
     g_gfx.os_free_cdram_kb[1] = os_free_cdram_kb();
     for (int i = 0; i < GFX_POOL_COUNT; i++) g_gfx.fixed_kb[i] = g_gfx.pool[i].range.used_bytes >> 10;
     GFX_LOGI("init OK: %ux%u (display buffers), %u display buffers, CDRAM %u + %u KB, main %u KB (gfx-held %u + %u KB), ring %u KB x %u, "
@@ -880,6 +884,28 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     GFX_LOGI("T-VMEM: OS free CDRAM %u KB after sceGxmInitialize, %u KB after the pools; main %u KB, phycont %u KB",
              g_gfx.os_free_cdram_kb[0], g_gfx.os_free_cdram_kb[1], (u32)fm.size_user >> 10, (u32)fm.size_phycont >> 10);
     return OSK_OK;
+}
+
+u32 gfx_cdram2_kb(void) {
+    if (g_gfx.pool[GFX_POOL_CDRAM2].base || !g_gfx.cfg.boot_cdram_bytes) return g_gfx.pool[GFX_POOL_CDRAM2].size >> 10;
+    return cdram2_size(g_gfx.cfg.boot_cdram_bytes) >> 10;
+}
+
+void osk_gfx_boot_over(void (*give_back)(void)) {
+    DisplayData d;
+    memset(&d, 0, sizeof d);
+    d.address = g_gfx.disp_mem[g_gfx.front].ptr; /* black since init */
+    d.pitch = GFX_STRIDE;
+    d.width = GFX_W;
+    d.height = GFX_H;
+    display_show(&d);
+    sceDisplayWaitSetFrameBufMulti(1);
+    if (give_back) give_back();
+    if (!g_gfx.cfg.boot_cdram_bytes) return;
+    g_gfx.cfg.boot_cdram_bytes = 0;
+    cdram2_create();
+    g_gfx.os_free_cdram_kb[1] = os_free_cdram_kb();
+    GFX_LOGI("T-VMEM: CDRAM2 %u KB after the film, OS free CDRAM %u KB", g_gfx.pool[GFX_POOL_CDRAM2].size >> 10, g_gfx.os_free_cdram_kb[1]);
 }
 
 void osk_gfx_shutdown(void) {

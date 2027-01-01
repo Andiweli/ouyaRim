@@ -12,6 +12,7 @@
 #define OSK_COMBATSND_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_CSND_KEY_PATH "combat/sounds.bin"
 #define OSK_CSND_MAGIC OSK_FOURCC('O', 'C', 'S', 'N')
@@ -96,5 +97,7 @@ static inline u32 osk_csnd_tag(const char *s) {
 OSK_STATIC_ASSERT(sizeof(OskCsndWeapon) == 16, "OskCsndWeapon size");
 OSK_STATIC_ASSERT(sizeof(OskCsndRace) == 12, "OskCsndRace size");
 OSK_STATIC_ASSERT(sizeof(OskCsndStep) == 12, "OskCsndStep size");
+
+#include <osk/le_end.h>
 
 #endif

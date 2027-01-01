@@ -1,5 +1,23 @@
 # ouyaRim changelog
 
+## 1.5.0
+
+- Engine updated to OpenSK-Vita 1.5.0. Everything ouyaRim corrected or added is still in it, 1.4.0c included. The most noticeable of it:
+  - **The add-ons: Dawnguard, Hearthfire and Dragonborn** are played when your Skyrim has them and the game data were converted again. Solstheim has its own map, and the vampire lord and his powers are there.
+  - The Special Edition and the Anniversary Edition can be converted as well.
+  - People use what stands around: they hoe, sweep, warm their hands, browse, pray and feed chickens. They choose doors by the whole way, wait for you when they guide you, and put a quest's order before their day's plan.
+  - Enemies come after you through doors, and guards let go of you when they should.
+  - Rain and snow stay out from under roofs, bridges and arches, and still fall beyond them.
+  - The eyes of people near a fire or a lamp are no longer black.
+  - Subtitles name who speaks. Goals of which one is enough have an "OR" between them.
+  - Controls: favorites, waiting, inventory, magic, map and skills can have a button of their own, and the two sticks can be swapped.
+  - Claw doors, lifts, load doors and lines of scenes that could stop a quest are corrected.
+  - The version is shown on the title screen and under System.
+- New: the **ouyaRim-Converter** for Windows makes the folder for the USB drive from your own Skyrim, without the detour over the Vita's installer.
+- Your saves carry on. Data made for 1.1.0 or later still work, without the add-ons and what else is new. A game saved with the add-ons needs them from then on.
+- New data can lie beside the old: a folder `ouyaRim-1.5.0` on the USB drive is used before `ouyaRim`, and your saves are copied into it at the first start. The old folder is not touched.
+- Not included, as they are made for the Vita: its graphics modes, its touchscreen buttons and its live shadows.
+
 ## 1.4.0c
 
 - You can talk to people through the bars of a locked cell: point at them, and the crosshair offers to talk instead of the lock. Point beside them for the lock. The Alik'r prisoner in the dungeon of Dragonsreach could not be asked before, and it was the same in the other jails.

@@ -446,6 +446,13 @@ void we_update(u32 frame) {
     }
 }
 
+void osk_world_enable_catch_up(void) {
+    if (!E.init || !E.gen_fn || (E.has_gen && E.gen_fn(E.gen_user) == E.last_gen && !E.dirty)) return;
+    E.dirty = E.full_dirty = 1;
+    we_update(E.last_eval);
+    E.last_gen = E.gen_fn(E.gen_user), E.has_gen = 1;
+}
+
 const u8 *we_mask(u32 id) {
     if (!E.init || !id || id > E.max_cells) return NULL;
     const EnableCell *ec = &E.cells[id - 1];

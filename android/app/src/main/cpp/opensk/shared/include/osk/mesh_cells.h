@@ -2,6 +2,7 @@
 #ifndef OSK_MESH_CELLS_H
 #define OSK_MESH_CELLS_H
 #include "mesh.h"
+#include <osk/le_begin.h>
 
 /* NULL means absent or malformed; consumers retain the old cut path. Validate every level, including the base. */
 static inline const OskMeshCellRange *osk_mesh_cell_table(const OskMeshHeader *h, u32 size) {
@@ -21,13 +22,13 @@ static inline const OskMeshCellRange *osk_mesh_cell_table(const OskMeshHeader *h
     const OskMeshLodRange *lr = (const OskMeshLodRange *)(t + 1);
     for (u32 l = 0; l <= t->level_count; l++)
         for (u32 s = 0; s < t->submesh_count; s++) {
-            const u32 *a = cells[l * t->submesh_count + s].offsets;
+            const OskLeU32 *a = (const OskLeU32 *)(const void *)&cells[l * t->submesh_count + s];
             u32 first = l ? lr[(l - 1) * t->submesh_count + s].index_first : sm[s].index_first;
             u32 count = l ? lr[(l - 1) * t->submesh_count + s].index_count : sm[s].index_count;
-            if ((u64)first + count > 0xFFFFFFFFu || a[0] != first || a[16] != first + count ||
-                (u64)h->index_offset + (u64)a[16] * 2u > size) return NULL;
+            if ((u64)first + count > 0xFFFFFFFFu || a[0].v != first || a[16].v != first + count ||
+                (u64)h->index_offset + (u64)a[16].v * 2u > size) return NULL;
             for (u32 c = 0; c < 16; c++)
-                if (a[c] > a[c + 1] || a[c] % 3u || a[c + 1] % 3u) return NULL;
+                if (a[c].v > a[c + 1].v || a[c].v % 3u || a[c + 1].v % 3u) return NULL;
         }
     return cells;
 }
@@ -35,16 +36,18 @@ static inline const OskMeshCellRange *osk_mesh_cell_table(const OskMeshHeader *h
 /* Expand a covered-cell mask to nonempty contiguous uncovered index runs. At most 8 runs (16 cells).
  * Adjacent ranges separated only by empty cells also merge. out has room for 16 ranges. */
 static inline u32 osk_mesh_cell_runs(const OskMeshCellRange *cells, u32 covered, OskMeshLodRange out[16], u32 *skipped) {
-    const u32 *a = cells->offsets;
+    const OskLeU32 *a = (const OskLeU32 *)(const void *)cells;
     u32 n = 0, skip = 0;
     for (u32 c = 0; c < 16; c++) {
-        u32 count = a[c + 1] - a[c];
+        u32 count = a[c + 1].v - a[c].v;
         if (covered & (1u << c)) { skip += count; continue; }
         if (!count) continue;
-        if (n && out[n - 1].index_first + out[n - 1].index_count == a[c]) out[n - 1].index_count += count;
-        else { out[n].index_first = a[c]; out[n++].index_count = count; }
+        if (n && out[n - 1].index_first + out[n - 1].index_count == a[c].v) out[n - 1].index_count += count;
+        else { out[n].index_first = a[c].v; out[n++].index_count = count; }
     }
     if (skipped) *skipped = skip / 3u;
     return n;
 }
+#include <osk/le_end.h>
+
 #endif

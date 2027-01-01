@@ -7,6 +7,8 @@
   scripts/side_quests.py --only companions,DA05   some lines or quests, again
   scripts/side_quests.py --stuck              again those that did not finish
   scripts/side_quests.py --table              only writes docs/parity/SIDE_QUESTS.md from the results
+  scripts/side_quests.py --dlc ...            the same for the quests of Dawnguard, Hearthfire and Dragonborn (data converted with them;
+                                              its own results in ~/.opensk/side-dlc and its own table, docs/parity/SIDE_QUESTS_DLC.md)
 
 A line of quests is one game: each goes on from the save its next quest began with (~/.opensk/side/saves), so nothing is played
 twice. Results: ~/.opensk/side/results.json, logs: ~/.opensk/side/logs. A run is about half a minute. The saves come from the
@@ -33,7 +35,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform"),
     "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA"),
     "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
-    "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
+    "hold_pale": ("", "FreeformShipsDawnstar Favor205 DA16 Favor256"),
     "hold_winterhold": ("", "MGRAppJzargo01 MGRAppOnmund01 MGRAppBrelyna01 Favor158 Favor018 Favor257 FreeformWinterholdA"),
     "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
     "treasure": ("", "WE100ObjA WE100ObjB WE100ObjC WE100ObjD WE100ObjE WE100ObjF WE100ObjG WE100ObjH WE100ObjI WE100ObjJ"),  # (the ten letters the hunters of the wayside carry)
@@ -63,9 +65,12 @@ STARTS = {"silver": "companions/C03", "hold_winterhold": "college/MG04",  # (mos
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
+    ("hold_pale/end", "Favor153"),  # (the Jarl speaks of giants once his people sleep again: DA16)
     ("stormcloak/end", "Favor253 Favor254"),  # (Whiterun's Jarl offers it only when it is Vignar; Ulfric only to one who won holds for him)
     ("companions/C04", "CR10 CR11"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
+    ("MS01/end", "MS02"),  # (it ends with his arrest)
+    ("imperial/CW01A", "DialogueSolitudeGuardIntro"),  # (the guard speaks of the Legion once he is sworn in)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR CompanionsMisc"),
     ("college/MG03", "dunGauldursonQST"),  # (the third part of the amulet lies in Saarthal, shut until the College digs there)
@@ -100,6 +105,8 @@ SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR
 
 # what a wizard brings: Magicka for an atronach, the skill a challenger or a student has heard of
 # (bitten by a vampire some days ago; the gem is what the necromancers sell)
+# (each town has its great job once five small ones were done in it, which the drawn TGR... quests show one by one)
+SETUP["guild"] = "".join(f";setpqv TGRShell pTGR{_n}Count 5" for _n in ("Markarth", "Solitude", "Whiterun", "Windhelm"))
 SETUP["VC01"] = ";player.addspell b8780;player.additem 2e504 1"
 SETUP["college"] = SETUP["hold_winterhold"] = SETUP["crown"] = ";player.setav Magicka 300"
 SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03": ";player.advskill Alteration 60000",
@@ -108,15 +115,20 @@ SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03"
 
 FRAMES = {"TGBan": 24, "TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2, "CR11": 2}  # a long way (the Guild's small jobs, over and over): that many times --frames
 REDRAW = {"silver"}  # (from its start each time: what comes last is drawn on the way)
-ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
+ROUNDS = {"CR13": 2, "MS01": 1}  # played more than once, and its last save kept for others
 
 
 def path_of(save):
     """a save of the main quest (scripts/mq_chapters.py), or of one of the lines here"""
-    return f"{os.path.dirname(START) if save.startswith('mq/') else SIDE + '/saves'}/{save}.sav"
+    d = os.path.dirname(START) if save.startswith("mq/") else SIDE + "/saves"
+    if DLC and not os.path.exists(f"{d}/{save}.sav") and os.path.exists(f"{BASE}/saves/{save}.sav"):
+        d = BASE + "/saves"  # (a line of the base game)
+    return f"{d}/{save}.sav"
 
 
 def start_of(q):
+    if q in STARTS:
+        return path_of(STARTS[q])
     for save, names in AFTER:
         if any(q.startswith(n) for n in names.split()):
             return path_of(save)
@@ -141,13 +153,78 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
 
 ENDS_AT = {"CWFinale": 400, "C06PostQuest": 200, "MG03_dunFellglowKeepQST": 255, "WIGamesTag": 255}  # over, though the quest itself runs on
 
+# The quests of the three DLCs (--dlc): their lines, what they start from, and what is cut there
+DLC = "--dlc" in sys.argv
+if DLC:
+    BASE = SIDE
+    SIDE = os.path.expanduser(os.environ.get("OSK_SIDE_DIR") or "~/.opensk/side-dlc")  # (a folder of its own for who plays next to another)
+    LINES = {
+        "dawnguard": ("Dawnguard", "DLC1VQ00 DLC1VQ01MiscObjective DLC1VQ01 DLC1VQ02 DLC1HunterBaseIntro DLC1VQ03Hunter DLC1VQElder DLC1VQElderHandler DLC1VQ04 DLC1VQ05 DLC1VQ06 DLC1VQ07 DLC1VQ08"),
+        "volkihar": ("Dawnguard, the vampires' side", "DLC1VQ02 DLC1VampireTutorial DLC1VampireBaseIntro DLC1VQ03Vampire DLC1VQElder DLC1VQElderHandler DLC1VQ04 DLC1VQ05 DLC1VQ06 DLC1VQ07 DLC1VQ08"),
+        "aetherium": ("", "DLC1LD_Misc DLC1LD"),
+        "dragonborn": ("Dragonborn", "DLC2MQ01 DLC2MQ02 DLC2MQ03 DLC2MQ03B DLC2MQ04 DLC2MQ05 DLC2MQ06"),
+        "ravenrock": ("", "DLC2RR01 DLC2RR03Intro DLC2RR03 DLC2RR02"),
+        "florentius": ("", "DLC1HunterBaseStage2"),
+        "telmithryn": ("", "DLC2TT1 DLC2TT1b DLC2BlackBook07Quest DLC2TTR5 DLC2TT2"), "neloth": ("", "DLC2TTR3a DLC2TTR2 DLC2TTR4a DLC2TTR3b DLC2TTR7 DLC2TTR4b DLC2TTF1 DLC2TTF2 DLC2TTR8"), "blackbooks": ("", "DLC2TTR1"),
+        "thirsk": ("", "DLC2MH01 DLC2ThirskFFElmusBack DLC2ThirskFFHalbarn DLC2ThirskFFHilund"), "skaal": ("", "DLC2SV02Misc DLC2SV02 DLC2SV01 DLC2SkaalVillageFreeform1 DLC2SkaalVillageFreeform2 DLC2WB01"),
+        "deathbrand": ("", "DLC2dunHaknirTreasureQSTMisc DLC2dunHaknirTreasureQST"), "kolbjorn": ("", "DLC2dunKolbjornMiscQST DLC2dunKolbjornQST"), "ancarion": ("", "DLC2SV02 DLC2SV02AncarionMerchant"), "glover": ("", "TG02B DLC2TGQuest"),
+        "homestead": ("Hearthfire", "BYOHHouseFalkreath BYOHHouseBuilding"), "raids": ("", "BYOHHouseSkeeverInfestation BYOHHouseBanditAttack BYOHHouseStewardOffer BYOHHouseWolfAttack BYOHHouseGiantAttack"), "heljarchen": ("", "BYOHHousePale BYOHHouseBuilding"), "windstad": ("", "BYOHHouseHjaalmarch BYOHHouseBuilding"),
+    }
+    STARTS = {"volkihar": "dawnguard/DLC1VQ02", "florentius": "dawnguard/DLC1VQ03Hunter", "dragonborn": "mq/1/MQ201", "neloth": "telmithryn/DLC2TT2", "blackbooks": "dragonborn/end", "skaal": "dragonborn/DLC2MQ04", "ancarion": "skaal/DLC2SV02", "glover": "thieves/TG04",
+              "homestead": "hold_falkreath/end", "raids": "homestead/end", "heljarchen": "hold_pale/end", "windstad": "hold_hjaalmarch/end"}
+    # (land for who has helped the jarl; the cultists come once the Greybeards have spoken; Neloth's errands after his stewards; the Skaal after Miraak's hold on them)
+    AFTER = [("florentius/end", "DLC1RH06 DLC1RH08"), ("dawnguard/DLC1VQ03Hunter", "DLC1RH DLC1HunterBaseStage2"), ("volkihar/DLC1VQ03Vampire", "DLC1RV DLC1Radiant"),
+             ("dawnguard/DLC1VQ06", "DLC1VQDragon"), ("dawnguard/DLC1VQ05", "DLC01SoulCairnHorse DLC1VQSaint DLC1VQ05Soul"), ("dawnguard/DLC1VQ08", "DLC1VQFV"),
+             ("ravenrock/end", "DLC2RRFavor01"), ("ravenrock/end", "DLC2BlackBook04"), ("kolbjorn/end", "DLC2BlackBook06"), ("ravenrock/DLC2RR03_30", "DLC2RR03Priest"), ("dragonborn/DLC2MQ04", "DLC2RRFavor06"), ("dragonborn/DLC2MQ02", "DLC2")]
+    HOME = {}
+    for _n, (_, _l) in LINES.items():
+        for _q in _l.split():
+            HOME.setdefault(_q, _n)
+    CUT, SETUP, FRAMES, REDRAW, ROUNDS, SAVE_AT, ENDS_AT = {}, {}, {}, set(), {}, {}, {}
+    CUT["DLC2MHMisc"] = "the one line that starts it, a rumour of Geldis Sadri's, asks that it runs already"
+    CUT["DLC2RR03Priest"] = "DLC2Init keeps the mine for itself, and this quest's alias may not take what another keeps: it never starts"
+    SAVE_AT["ravenrock"] = "DLC2RR03:30"  # (who leaves Bloodskal Barrow while its dragon priest lives is told to go back)
+    SAVE_AT["dragonborn"] = "DLC2MQ04:320,DLC2MQ04:440,DLC2MQ06:200,DLC2MQ06:250,DLC2MQ06:400"  # (Nchardak's workshop; Apocrypha, the dragon, Miraak)
+    FRAMES.update(DLC2TTR3a=20, DLC2MQ01=16, DLC2BlackBook03Quest=4, DLC2BlackBook04Quest=4, DLC2BlackBook05Quest=4, DLC2BlackBook06Quest=4, DLC2KagrumezQST=6)
+    ENDS_AT["DLC2SV02AncarionMerchant"] = 10  # (he buys for as long as there is any)
+    SETUP["ancarion"] = ";player.advskill Speechcraft 500000"
+    SETUP["DLC2EbonyWarriorQuest"] = ";player.setlevel 80;player.setav attackdamagemult 12;player.modav health 600"  # (he comes to nobody below 80)
+    ENDS_AT["DLC2RRFavor05"] = 30  # (a pendant found: Fethis buys them for as long as there are any)
+    SETUP["neloth"] = ";player.advskill Conjuration 60000;player.advskill Destruction 60000;player.additem 3ad71 3" + "".join(f";player.additem {f} 2" for f in ("3ad5b", "3ad64", "6b689", "3ad76", "3ad61", "3ad60"))  # (what Elynea's soup may want; two of his errands are for adepts, and his house wants three taproots; they come in the order of his story node)
+    SETUP["DLC2KagrumezQST"] = ";player.additem 402145a 2"  # (those that lie at the ends of Nchardak and Fahlbtharz)
+    SETUP["DLC2dunFrostmoonQSTMisc"] = ";player.addspell 92c48"  # (Beast Form: the hunters at the crag talk to their own kind and turn on anybody else)
+    ENDS_AT.update(DLC1VampireTutorial=200)  # (it stops there; no stage says it is complete)
+    ENDS_AT.update(BYOHHouseFalkreath=1010, BYOHHousePale=1010, BYOHHouseHjaalmarch=1010)  # (the house stands: what is built on comes as the player likes)
+    ENDS_AT.update({_q: 200 for _q in "BYOHHouseSkeeverInfestation BYOHHouseBanditAttack BYOHHouseStewardOffer BYOHHouseWolfAttack BYOHHouseGiantAttack".split()})  # (no objectives: they come and are over)
+    for _q in "06 08".split():  # (the fort as well: Florentius, whom that line brings in, has these two, and has to be there as they start)
+        SETUP["DLC1RH" + _q] = f";coc 2001dba|400:startquest DLC1RH{_q}"
+    for _q in "03 04 05 07 08".split():  # (the court gives the one or the other, as it is drawn)
+        SETUP["DLC1RV" + _q] = f";startquest DLC1RV{_q}"
+    SETUP["DLC1RV06"] = ";a2c94.addfac c6472 1;startquest DLC1RV06"  # (it is about the player's spouse: Lydia)
+    SETUP["DLC1RV09"] = ";player.addperk 2016908;startquest DLC1RV09"  # (who can call a gargoyle)
+    CUT["DLC1Radiant"] = "hands out the errands (DLC1RH, DLC1RV) and never ends"
+    SETUP["DLC1RV10"] = ";set DLC1HarkonDead to 1;startquest DLC1RV10"
+    SETUP["dawnguard"] = ";player.additem c8868 2"  # (the gyros Sorine misses)
+    for _n in ("thirsk", "DLC2MH02", "deathbrand", "kolbjorn", "aetherium"):  # Haknir has 1200 health and steals his; a player of that level has better blades than the test player's
+        SETUP[_n] = ";player.setav attackdamagemult 3"
+    SETUP["deathbrand"] += ";player.additem 40206f2 1"  # (the old Nordic pickaxe, the only kind that Stalhrim gives way to)
+    SETUP["thirsk"] += ";player.additem 402b06b 10;player.additem 5ad9d 15;player.additem 4017720 50"  # (Stalhrim, ebony, the rieklings' spears: what the hall's people ask for)
+    SETUP["DLC2MH02"] += ";player.additem 4017e97 10"  # (the scathecraw the rieklings' chief wants)
+    HOUSE_TROPHIES = ("34cdd 3ad70 6bc00 34182 c886a 6bc02 3ad68 6bc04 3ad66 6bc0a 3ad90 3ad5d 5ace3 3ad8e 3ad72 319e4 5ad9e 5ad9f 3ad52 3ad74 3ad57 5ad99 2e6d1 3ada4 5ad9d e41b8 302ca 3ad6d 6b689 d284d "
+                      "3ad53 c8915 6bc0b 2c66f 878bb cc846 3ada3 c891b c8911 6851e cc848 cc844 c8919 68523 c8917 3ad76 3ad6f 52695 3ad75 3ad8f 3ad54 3ad71 af5fd 2e4e2 3ad6e 2e4ff")
+    for _n in ("homestead", "heljarchen", "windstad"):  # what a whole house takes: logs, stone, clay, nails, hinges, locks, fittings, horns, glass, straw, ingots, leather
+        SETUP[_n] = "".join(f";player.additem {f} {k}" for f, k in (("300300e", 900), ("300306c", 900), ("3003043", 900), ("300300f", 4000), ("3003011", 300), ("3003012", 300), ("3003035", 400), ("300303f", 150),
+                            ("3005a69", 60), ("3005a68", 100), ("800e4", 100), ("5ace4", 600), ("5ace5", 100), ("5ad93", 100), ("5ada0", 100), ("5ada1", 20), ("33760", 100)))
+        SETUP[_n] += "".join(f";player.additem {f} 9" for f in HOUSE_TROPHIES.split())
+    FRAMES.update(BYOHHouseFalkreath=12, BYOHHousePale=12, BYOHHouseHjaalmarch=12)
+
 NO_END = set()  # quests that no stage completes: they just stop
 
 
 def quests():
     """[(quest, group)] of quests.txt: every quest with a journal entry that is not of the main quest"""
     out = []
-    for l in open(os.path.join(ROOT, "scripts", "side_quests.txt")):
+    for l in open(os.path.join(ROOT, "scripts", "side_quests_dlc.txt" if DLC else "side_quests.txt")):
         l = l.split("#")[0].strip()
         if l.endswith(":"):
             group = l[:-1]
@@ -239,7 +316,7 @@ def parse(log, line):
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--sim", default=f"{ROOT}/build/host/engine/app/osk-sim")
-    a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or os.path.expanduser("~/OpenSK-Vita-data"))
+    a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or os.path.expanduser("~/OpenSK-Vita-data" + "-v25" * DLC))
     a.add_argument("--only", default="")
     a.add_argument("--stuck", action="store_true")
     a.add_argument("--helped", action="store_true", help="again those that were finished with a hand only")
@@ -250,6 +327,7 @@ def main():
     a.add_argument("--all", action="store_true", help="everything again from the beginning")
     a.add_argument("--fresh", action="store_true", help="a line from its beginning, not from the save of the quest it stopped in")
     a.add_argument("--from", dest="start", default="", help="a line on from this quest (its save), whatever the results say")
+    a.add_argument("--dlc", action="store_true", help="the quests of the three DLCs")
     a.add_argument("--jobs", type=int, default=2)
     a.add_argument("--frames", type=int, default=200000)
     a.add_argument("--tries", type=int, default=1, help="again when it did not finish by itself, from the same save")
@@ -336,7 +414,7 @@ def run_all(o, todo, res, rf):
                 env["OSK_SIDE_SKIP"] = "1"
             if n in ROUNDS:
                 env["OSK_SIDE_ROUNDS"] = str(ROUNDS[n])
-            if len(line) > 1 or n in ROUNDS:
+            if len(line) > 1 or n in ROUNDS or n in LINES:
                 env["OSK_MQ_SAVES"] = d + "/new"
                 env["OSK_MQ_SAVE_AT"] = SAVE_AT.get(n, "")
                 shutil.rmtree(d + "/new", ignore_errors=True)
@@ -420,9 +498,9 @@ def table(res, allq):
         g.setdefault(group, []).append(q)
     v = {q: verdict(q, res) for q, _ in allq}
     n = collections.Counter(x[0] for x in v.values())
-    out = ["# Side quests in the test player", "",
-           "Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer); `scripts/side_quests.py --all` plays the whole set again.",
-           "Every quest with a journal entry outside the main quest has its row. No stage is ever set and no quest started for the player.", "",
+    out = ["# Side quests in the test player" + ": Dawnguard, Hearthfire and Dragonborn" * DLC, "",
+           "Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer); `scripts/side_quests.py" + " --dlc" * DLC + " --all` plays the whole set again.",
+           "Every quest with a journal entry" + " outside the main quest" * (not DLC) + " has its row. No stage is ever set and no quest started for the player.", "",
            "- **yes**: played from its own start to its end, all by himself.",
            "- **helped**: from its own start to its end, but there was something he could not do himself (get a thing under the crosshair, find the way",
            "  on foot), so that one thing was done for him. The reason names it. Not counted as played.",
@@ -437,7 +515,7 @@ def table(res, allq):
         out += [f"## {group}: {sum(v[q][0] == 'yes' for q in qs)} of {sum(v[q][0] != 'cut' for q in qs)}", "", "| quest | played to the end | stage | reason |", "|---|---|---|---|"]
         out += [f"| {q} | {v[q][0]} | {v[q][1]} | {v[q][2].replace('|', '/')} |" for q in qs] + [""]
     os.makedirs(f"{ROOT}/docs/parity", exist_ok=True)
-    open(f"{ROOT}/docs/parity/SIDE_QUESTS.md", "w").write("\n".join(out))
+    open(f"{ROOT}/docs/parity/SIDE_QUESTS{'_DLC' * DLC}.md", "w").write("\n".join(out))
     print(next(x for x in out if "are played to the end" in x))
 
 

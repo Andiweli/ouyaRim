@@ -71,7 +71,10 @@ static u32 race_skin_look(void *user, u32 race, int female) {
         for (u32 i = 0; i < 10u && i < 32u; i++) {
             const OskCgRace *r = osk_cg_race(i);
             if (!r || (r->form != race && osk_cg_vampire_race_form(r->form) != race)) continue;
-            for (int h = 0; h < 2; h++) osk_cg_race_skin(r->form, female, h ? 0x8u : 0x4u, s.tex[female][h]);
+            for (int h = 0; h < 2; h++) {
+                u64 t[3];
+                if (osk_cg_race_skin(r->form, female, h ? 0x8u : 0x4u, t)) for (int k = 0; k < 3; k++) s.tex[female][h][k] = t[k];
+            }
         }
     }
     OskResSkinSwap w[12];
@@ -79,7 +82,7 @@ static u32 race_skin_look(void *user, u32 race, int female) {
     for (u32 k = 0; k < 12; k++) {
         char p[96];
         snprintf(p, sizeof p, "textures/actors/character/%s.dds", from[k]);
-        const u64 *t = s.tex[female][k >= 6], f = osk_path_key(p);
+        const u64 t[3] = {s.tex[female][k >= 6][0], s.tex[female][k >= 6][1], s.tex[female][k >= 6][2]}, f = osk_path_key(p);
         /* (a race whose set is the models' own, or a texture the data has not: as they are) */
         if (!t[0] || t[0] == f || !osk_assets_find(t[0], NULL) || (t[1] && !osk_assets_find(t[1], NULL))) continue;
         w[nw++] = (OskResSkinSwap){f, t[0], t[1], t[2] && osk_assets_find(t[2], NULL) ? t[2] : 0};

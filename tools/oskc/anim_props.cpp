@@ -3,6 +3,7 @@
 
 #include "hkx_bsa.h"
 #include "nif.h"
+#include "skin.h"
 
 #include <osk/anim.h>
 #include <osk/hash.h>
@@ -80,14 +81,14 @@ struct Graph {
     struct Trigger { f32 t; std::string event, object; };
     std::vector<Trigger> triggers(u32 clip) const {
         std::vector<Trigger> r;
-        const u32 stride = al(8) + 2 * pk.ptr_size();
+        const u32 P = pk.ptr_size(), stride = 4 * P; // hkbClipTrigger { hkReal localTime; { hkInt32 id; payload* }; hkBool relativeToEnd ... }
         for (u32 k : kids(clip)) {
             u32 d = 0, n = 0;
             if (!is(k, "hkbClipTriggerArray") || !pk.array(k + body(), d, n)) continue;
             for (u32 i = 0; i < n; i++) {
                 const u32 at = d + i * stride;
-                Trigger t{pk.f32_at(at), event(pk.s32_at(at + 4)), payload(at + 8)};
-                const bool from_end = pk.u8_at(at + 8 + pk.ptr_size()) != 0;
+                Trigger t{pk.f32_at(at), event(pk.s32_at(at + P)), payload(at + 2 * P)};
+                const bool from_end = pk.u8_at(at + 3 * P) != 0;
                 if (from_end) t.t = std::min(-std::fabs(t.t), -1e-3f);
                 r.push_back(std::move(t));
             }
@@ -199,16 +200,7 @@ bool graph_props(const HkxPack &pk, std::vector<GraphClip> &out) {
 std::string prop_node(const std::vector<u8> &nif) {
     oska::NifFile f;
     std::string err;
-    if (!oska::nif_parse(nif.data(), nif.size(), f, err)) return std::string();
-    const auto &b = f.blocks;
-    for (size_t i = 0; i < b.type_of.size(); i++) {
-        if (b.type((s32)i) != "NiStringExtraData" || b.offs[i] + 8 > nif.size()) continue;
-        u32 name = 0, value = 0;
-        std::memcpy(&name, nif.data() + b.offs[i], 4);
-        std::memcpy(&value, nif.data() + b.offs[i] + 4, 4);
-        if (name < b.strings.size() && value < b.strings.size() && b.strings[name] == "Prn") return b.strings[value];
-    }
-    return std::string();
+    return oska::nif_parse(nif.data(), nif.size(), f, err) ? oska::hung_on(f, nif.data(), nif.size()) : std::string();
 }
 
 void convert_props(const std::vector<std::string> &files, const ReadFile &read, const std::map<std::string, std::string> &anio,

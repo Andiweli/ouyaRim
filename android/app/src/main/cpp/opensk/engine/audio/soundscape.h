@@ -57,7 +57,8 @@ typedef struct OskSoundscapeInput {
     int in_menu;                      /* 1 while a menu is open (0.5s menu attenuation fade) */
     int in_dialogue;                  /* 1 during NPC dialogue (1.0s in / 1.5s out non-dialog ducking) */
     int underwater;                   /* 1 when listener is submerged (3.0s in / 5.0s out water fade) */
-    int no_world;                     /* 1 behind the title and a loading screen: placed sounds that are no loop wait for the end of it */
+    int no_world;                     /* 1 behind the title and a loading screen: of the place itself nothing is heard, music is */
+    int loading;                      /* 1 behind a loading screen: what is heard only once waits */
 } OskSoundscapeInput;
 
 typedef struct OskSoundscapeStats {

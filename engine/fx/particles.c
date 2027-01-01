@@ -1776,15 +1776,16 @@ static int set_find(u64 key) {
     }
     return P.h && lo < P.h->set_count && P.sets[lo].mesh_key == key ? (int)lo : -1;
 }
-int osk_particles_fx_has_clip(u64 mesh_key, u32 clip) {
+f32 osk_particles_fx_clip_takes(u64 mesh_key, u32 clip) {
     const int si = P.ok && s_p == s_state ? set_find(mesh_key) : -1;
     for (u32 j = 0; si >= 0 && P.more && j < P.sets[si].emitter_count; j++) {
         const u32 e = P.sets[si].emitter_first + j;
         for (u32 i = more_first(P.clips, P.more->clip_count, sizeof *P.clips, e); i < P.more->clip_count && P.clips[i].emitter == e; i++)
-            if (P.clips[i].name == clip) return 1;
+            if (P.clips[i].name == clip) return (P.clips[i].stop - P.clips[i].start) / (P.clips[i].frequency > 0.f ? P.clips[i].frequency : 1.f);
     }
-    return 0;
+    return -1.f;
 }
+int osk_particles_fx_has_clip(u64 mesh_key, u32 clip) { return osk_particles_fx_clip_takes(mesh_key, clip) >= 0.f; }
 f32 osk_particles_fx_lasts(u64 mesh_key) {
     const int si = P.ok && s_p == s_state ? set_find(mesh_key) : -1;
     return si < 0 ? 0.f : (f32)(P.sets[si].flags >> OSK_PSYS_SET_LASTS_SHIFT) * 0.1f;

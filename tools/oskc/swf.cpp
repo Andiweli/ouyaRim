@@ -520,6 +520,7 @@ struct Parser {
                 a.init = tag == 59;
                 size_t begin = pos + (tag == 59 ? 2 : 0);
                 a.bytes.assign(data + begin, data + pos + len);
+                not_sony(a.bytes);
                 mv.actions.push_back(std::move(a));
                 break;
             }
@@ -532,6 +533,42 @@ struct Parser {
         }
         if (spr.frames.empty()) spr.frames.push_back(dl);
         return true;
+    }
+
+    // The Special Edition's menus: on a PlayStation 4 they show no pictures of the saves and ask the console to delete one. The button
+    // pictures come from the same platform number, so it stays, and their function IsPlatformSony says no instead.
+    static void not_sony(std::vector<u8> &b) {
+        static const char name[] = "IsPlatformSony";
+        if (std::search(b.begin(), b.end(), name, name + sizeof name) == b.end()) return;
+        const auto u16_at = [&](size_t p) { return (size_t)(b[p] | b[p + 1] << 8); };
+        std::vector<std::string> words;  // the block's own constants
+        bool named = false;              // the last thing pushed was that name
+        for (size_t p = 0; p < b.size();) {
+            const u8 op = b[p++];
+            if (op < 0x80) { named = false; continue; }
+            if (p + 2 > b.size()) return;
+            const size_t n = u16_at(p), at = p + 2, end = at + n;
+            if (end > b.size()) return;
+            p = end;
+            if (op == 0x88 && n >= 2) {
+                words.clear();
+                for (size_t q = at + 2, k = u16_at(at); k-- && q < end;) {
+                    const size_t z = (size_t)(std::find(b.begin() + (ptrdiff_t)q, b.begin() + (ptrdiff_t)end, (u8)0) - b.begin());
+                    words.emplace_back(b.begin() + (ptrdiff_t)q, b.begin() + (ptrdiff_t)z);
+                    q = z + 1;
+                }
+            } else if (op == 0x96) {  // the name is the last value: a constant by a byte or a word
+                const size_t i = n >= 3 && b[end - 3] == 9 ? u16_at(end - 2) : n >= 2 && b[end - 2] == 8 ? b[end - 1] : words.size();
+                named = i < words.size() && words[i] == name;
+            } else {
+                if ((op == 0x8E || op == 0x9B) && n >= 2) {
+                    const size_t body = u16_at(end - 2);
+                    static const u8 no[] = {0x96, 2, 0, 5, 0, 0x3E};  // push false, return
+                    if (named && body >= sizeof no && end + body <= b.size()) std::copy(no, no + sizeof no, b.begin() + (ptrdiff_t)end);
+                }
+                named = false;
+            }
+        }
     }
 
     void font(Bits &b, int tag, size_t start, size_t end) {

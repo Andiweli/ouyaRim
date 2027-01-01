@@ -21,6 +21,12 @@ extern "C" {
 #define OSK_BOW_LET_GO_S 1.0f  /* InitiateWinBegin */
 #define OSK_BOW_FLIES_S 0.0333f /* Bow_Release arrowRelease; crouched and in the first person 0.0667 */
 #define OSK_BOW_FLIES_LATE_S 0.0667f
+/* CrossBow_Release: one clip of 2.8333 s from the shot to the crossbow spanned again, at the weapon's speed or 1.3 with Quick
+ * Shot (the ability's 30%): arrowRelease, the sound of the crank, arrowAttach. The shot is its first 0.2 s, the rest the reload. */
+#define OSK_XBOW_FLIES_S 0.1333f
+#define OSK_XBOW_LOOSE_S 0.2f
+#define OSK_XBOW_BOLT_S 0.5333f
+#define OSK_XBOW_RELOAD_S 2.6333f /* at weapon speed 1 */
 #define OSK_BOW_AGAIN_S 0.58f  /* Bow_Release AttackWinStart */
 #define OSK_BOW_DRAW_S 1.6667f /* bowDrawn */
 
@@ -46,6 +52,9 @@ u64 osk_bow_skin_mesh(const OskBowSkin *s);
 const f32 *osk_bow_palette(const OskBowSkin *s, OskBowState st, f32 t, f32 ease);
 /* The bones of submesh sm within that palette. */
 const f32 *osk_bow_submesh_bones(const OskBowSkin *s, const f32 *palette, u32 sm);
+/* 0 a bow, 1 the bound bow, 2 a crossbow, 3 a dwarven crossbow (each has clips of its own). A crossbow at REST or HOLD is
+ * spanned; RELEASE lets the bolt go and leaves it slack; DRAW spans it. */
+int osk_bow_kind(const OskBowSkin *s);
 /* How far the string is from its rest, in units along the bow's own axes (tests). */
 f32 osk_bow_string_pull(const OskBowSkin *s, OskBowState st, f32 t);
 

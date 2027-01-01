@@ -168,7 +168,7 @@ int osk_hud_view_anchor_font(const OskHudView *v, OskHudList *o, const char *anc
     const OskHudFont *f = font(v, a->aux[2], name);
     if (!f) return 0;
     u32 col;
-    memcpy(&col, &a->fill_x0, 4);
+    col = osk_le32_at(a, offsetof(OskHudSprite, fill_x0));
     if (rgba) col = (rgba & 0x00FFFFFFu) | (col & 0xFF000000u);
     col = mul_alpha(col, alpha);
     f32 spacing = a->fill_x1;

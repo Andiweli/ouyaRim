@@ -182,6 +182,12 @@ static std::string pool(const char (&t)[5], u32 off) {
     const u8 *p = table(t);
     return p ? std::string((const char *)p + ((const OskRecTableHeader *)p)->rows_offset + off) : std::string();
 }
+static std::vector<u32> info_order(u32 topic) {
+    const OskRecList l = row<OskRecDial>("DIAL", topic).infos;
+    std::vector<u32> out;
+    for (u32 i = 0; i < l.count; i++) out.push_back(form("DIAL", l, i));
+    return out;
+}
 static std::string strp(u32 off) { return pool("STRP", off); }
 static std::string strl(u32 off) { return pool("STRL", off); }
 static std::string strd(u32 off) { return pool("STRD", off); }
@@ -958,7 +964,11 @@ static Bytes quests_plugin() {
                 S("EDID", "InfoTest"), S("ENAM", pack(h16(4), h16(24))), S("PNAM", pack(0x43u)), S("CNAM", pack(b8(2))), S("TCLT", pack(0x41u)), S("DNAM", pack(0xE41u)),
                 S("TRDT", pack(5u, 80u, 0u, b8(1), b8(0), h16(0), 0xE42u, 0u)), S("NAM1", "Need something?"), S("SNAM", pack(0xE43u)), S("LNAM", pack(0xE44u)), S("CTDA", ctda(6.f)), S("CIS1", "alpha"),
                 S("CTDA", ctda(6.5f)), S("CIS2", "beta"), S("RNAM", "What do you need?"), S("ANAM", pack(0xE45u)), S("TWAT", pack(0xE46u)), S("ONAM", pack(0xE47u))}),
-                raw("INFO", 0x43, {S("EDID", "InfoOld"), S("DATA", pack(h16(0), h16(1), 0.f))})}))})),
+                raw("INFO", 0x43, {S("EDID", "InfoOld"), S("DATA", pack(h16(0), h16(1), 0.f))})})),
+            // the lines' order: 0x47 0x48 as they come, 0x49 after 0x47, 0x4A before all
+            raw("DIAL", 0x46, {S("EDID", "DialOrder"), S("QNAM", pack(0x20u)), S("SNAM", "HELO")}),
+            group(0x46, 7, cat({raw("INFO", 0x47, {S("NAM1", "a")}), raw("INFO", 0x48, {S("NAM1", "b")}), raw("INFO", 0x49, {S("PNAM", pack(0x47u))}),
+                                raw("INFO", 0x4A, {S("PNAM", pack(0u))})}))})),
         grp("DLVW", 0x45, {S("EDID", "DlvwTest"), S("QNAM", pack(0x20u)), S("BNAM", pack(0x40u)), S("BNAM", pack(0xE51u)), S("TNAM", pack(0x41u)), S("ENAM", pack(2u)), S("DNAM", pack(b8(1)))}),
         grp("SCEN", 0x50, {
             S("EDID", "ScenTest"), S("FNAM", pack(3u)), S("HNAM"), S("NAM0", "Start"), S("CTDA", ctda(7.f)), S("CIS1", "gate"), S("NEXT"), S("CTDA", ctda(8.f)), S("CIS2", "done"), S("NEXT"), S("HNAM"),
@@ -1076,6 +1086,7 @@ static const std::vector<Case> kQuests = {
     T("INFO", "ENAM", INFO_.flags == 4 && INFO_.reset_hours == 24),
     T("INFO", "DATA", row<OskRecInfo>("INFO", 0x43).flags == 1),
     T("INFO", "PNAM", INFO_.prev == 0x43),
+    T("INFO", "PNAM", info_order(0x46) == std::vector<u32>({0x4A, 0x47, 0x49, 0x48})),
     T("INFO", "CNAM", fs(0x42, "CNAM") == 2),
     T("INFO", "TCLT", form("INFO", INFO_.choices) == 0x41),
     T("INFO", "DNAM", INFO_.shared == 0xE41),

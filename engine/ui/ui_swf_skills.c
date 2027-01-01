@@ -1,5 +1,5 @@
 /* The skills menu: Skyrim's statsmenu movie in front of its sky (skillsky.osk), the skills' perk trees as stars on a ring
- * around the viewer; and the level-up question over it. Units and camera measured on the original's screen. */
+ * around the viewer (as a werewolf or vampire lord that form's perks alone); and the level-up question over it. Units and camera measured on the original's screen. */
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -37,7 +37,8 @@ typedef struct Tree {
 } Tree;
 
 static struct {
-    Tree *tree; /* [SKILLS], ring order */
+    Tree *tree; /* [SKILLS], ring order; as a werewolf or vampire lord that form's alone */
+    u32 form;   /* its AVIF, 0 = the skills */
     int at;     /* the skill in front */
     f32 yaw;    /* degrees; runs on past 360 */
     int perks, sel;
@@ -55,12 +56,15 @@ static struct {
     OskFile f;
     OskThread *th;
     atomic_int read; /* 0 reading, 1 read, -1 failed */
-    int busy, ready;
+    int busy, ready, forms; /* forms: it is their sky */
     u8 *px;
     u32 size;
     OskSkillArt art[SKILLS];
     int img[OSK_SKILLSKY_IMAGES];
 } F;
+/* Where a tree stands on the ring, in degrees. The forms have a sky of their own (skillsky_forms.osk): the wolf's moon ahead,
+ * the vampire opposite. */
+static f32 ring_deg(int ring) { return V.form ? V.form == UI_TREE_VLORD ? 180.f : 0.f : 20.f * (f32)ring; }
 static int sky_reader(void *arg) {
     u32 at = 0;
     (void)arg;
@@ -74,8 +78,11 @@ static int sky_reader(void *arg) {
 }
 static void sky_start(void) {
     char path[300];
-    snprintf(path, sizeof path, "%sskillsky.osk", ui_swf_root());
-    if (osk_file_open(&F.f, path) != OSK_OK && osk_file_open(&F.f, "ux0:data/opensk/skillsky.osk") != OSK_OK) return;
+    snprintf(path, sizeof path, "%sskillsky%s.osk", ui_swf_root(), V.form ? "_forms" : "");
+    int there = osk_file_open(&F.f, path) == OSK_OK;
+    F.forms = there && V.form;
+    if (!there && V.form) snprintf(path, sizeof path, "%sskillsky.osk", ui_swf_root()), there = osk_file_open(&F.f, path) == OSK_OK;
+    if (!there && osk_file_open(&F.f, "ux0:data/opensk/skillsky.osk") != OSK_OK) return;
     F.size = (u32)osk_file_size(&F.f);
     F.px = F.size > sizeof(OskSkillSkyHeader) && F.size < 8u << 20 ? malloc(F.size) : NULL;
     F.busy = 1;
@@ -115,6 +122,9 @@ static void sky_close(void) {
 }
 
 /* ---- perks ---- */
+static int trees(void) { return V.form ? 1 : SKILLS; }
+static u32 avif_of(int ring) { return V.form ? V.form : 0x44Cu + k_ring[ring]; }
+static int points(void) { return V.form ? W.ctx->form_points : W.ctx->skills ? (int)W.ctx->skills->perk_points : 0; }
 static int owned(u32 perk) { return W.ctx && W.ctx->has_perk && W.ctx->has_perk(perk); }
 void swfm_skill_name(int k, char *out, size_t cap) {
     OskRecTree row;
@@ -140,11 +150,11 @@ static void node_state(Node *n) {
 static void load_trees(void) {
     const OskRecLookup *t = ui_tab("PTRE");
     if (!t || !(V.tree = calloc(SKILLS, sizeof *V.tree))) return;
-    for (int s = 0; s < SKILLS; s++) {
+    for (int s = 0; s < trees(); s++) {
         Tree *q = &V.tree[s];
         OskRecTree row;
         u32 raw[MAX_NODES][6], link[MAX_LINKS][2], index[MAX_NODES];
-        if (!ui_row("PTRE", 0x44Cu + k_ring[s], &row, sizeof row)) continue;
+        if (!ui_row("PTRE", avif_of(s), &row, sizeof row)) continue;
         const u32 n = osk_rec_lookup_list(t, row.nodes, 6, raw[0], MAX_NODES), nl = osk_rec_lookup_list(t, row.links, 2, link[0], MAX_LINKS);
         f32 lo = 1e9f, hi = -1e9f;
         for (u32 i = 0; i < n; i++) {
@@ -195,7 +205,7 @@ static void refresh_bar(void) {
         a[6 + i * 3] = white;
     }
     swf_delegate(W.p, "SetPlayerInfo", 13, a);
-    SwfVal m[2] = {swf_bool(1), swf_num(s ? s->perk_points : 0)};
+    SwfVal m[2] = {swf_bool(1), swf_num(points())};
     swf_delegate(W.p, "SetStatsMode", 2, m);
 }
 static void refresh_ring(void) {
@@ -215,17 +225,39 @@ static void refresh_ring(void) {
     swf_set(W.p, swf_path(W.p, "_global.StatsMenu"), "SkillStatsA", list);
     swf_delegate(W.p, "UpdateSkillList", 0, NULL);
 }
+/* The form's own label and bar in the ring's place (StatsMenu, FUN_0088e200): the bar is empty at frame 200, full at 1. */
+#define BEAST "StatsMenuBaseInstance.BeastSkillHolder"
+static void refresh_form(int on) {
+    OskRecTree row;
+    char name[96] = "";
+    u32 left = 0;
+    const Tree *q = V.tree;
+    for (u32 i = 0; q && i < q->nn; i++) left += (u32)(q->n[i].ranks - q->n[i].owned);
+    const f32 k = left <= (u32)W.ctx->form_points ? 1.f : fmaxf(0.f, fminf(1.f, W.ctx->form_progress * 0.01f));
+    const SwfVal frame = swf_num(floorf(200.f - 199.f * k + 0.5f)), one = swf_num(1);
+    if (ui_row("PTRE", V.form, &row, sizeof row)) ui_stru(row.name, name, sizeof name);
+    swf_delegate(W.p, "HideRing", 0, NULL);
+    if (on) swfm_call(BEAST ".gotoAndStop", 1, &one);
+    swfm_setb(swf_path(W.p, BEAST), "_visible", on);
+    if (!on) return;
+    swfm_call(BEAST ".BeastSkillInstance.ShortBar.gotoAndStop", 1, &frame);
+    swfm_sets(swf_path(W.p, BEAST ".BeastSkillInstance.LabelInstance"), "htmlText", name);
+}
 static Node *selected(void) {
     Tree *q = V.tree ? &V.tree[V.at] : NULL;
     return q && V.perks && (u32)V.sel < q->nn ? &q->n[V.sel] : NULL;
 }
 static void card(void) {
-    const int k = k_ring[V.at];
-    const OskPlayerSkills *s = W.ctx->skills;
+    const int k = V.form ? -1 : k_ring[V.at];
+    const OskPlayerSkills *s = V.form ? NULL : W.ctx->skills;
     const f32 base = s ? osk_skills_base(s, k) : 15.f;
     const int level = (int)floorf(s ? osk_skills_value(s, k) : 15.f);
     char desc[1200] = "", name[OSK_NAME_LEN] = "", req[200] = "", skill[200], sname[64];
-    swfm_skill_name(k, sname, sizeof sname);
+    if (V.form) {
+        OskRecTree row;
+        sname[0] = 0;
+        if (ui_row("PTRE", V.form, &row, sizeof row)) ui_stru(row.name, sname, sizeof sname);
+    } else swfm_skill_name(k, sname, sizeof sname);
     const Node *n = selected();
     snprintf(skill, sizeof skill, "%s", sname);
     if (n) {
@@ -242,8 +274,8 @@ static void card(void) {
             if (n->ranks > 1) snprintf(name, sizeof name, "%s (%d/%d)", raw_name, n->owned, n->ranks);
             else snprintf(name, sizeof name, "%s", raw_name);
         }
-        snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", sname, level);
-        if (!maxed) {
+        if (!V.form) snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", sname, level);
+        if (!maxed && !V.form) { /* (nothing of the kind for a form's perks: TESV.exe 0x88e5e0) */
             if (need > 0.f && base < need) {
                 snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need_perk) {
@@ -258,9 +290,9 @@ static void card(void) {
         }
     } else {
         OskRecTree row;
-        if (ui_row("PTRE", 0x44Cu + (u32)k, &row, sizeof row)) ui_stru(row.desc, desc, sizeof desc);
+        if (ui_row("PTRE", avif_of(V.at), &row, sizeof row)) ui_stru(row.desc, desc, sizeof desc);
         snprintf(name, sizeof name, "%s", sname);
-        if (base >= OSK_SKILL_MAX) snprintf(req, sizeof req, "Press Triangle to make Legendary");
+        if (!V.form && base >= OSK_SKILL_MAX) snprintf(req, sizeof req, "Press Triangle to make Legendary");
     }
     SwfVal a[8] = {swf_bool(n != NULL), swfm_str(name), swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0), swfm_str(desc),
                    swfm_str(req), swf_num(level), swfm_str(skill), swf_num(s ? s->legendary[k] : 0)};
@@ -268,10 +300,11 @@ static void card(void) {
 }
 static void refresh(void) {
     V.rev = W.ctx->skills ? W.ctx->skills->rev : 0;
-    for (int s = 0; V.tree && s < SKILLS; s++)
+    for (int s = 0; V.tree && s < trees(); s++)
         for (u32 i = 0; i < V.tree[s].nn; i++) node_state(&V.tree[s].n[i]);
     refresh_bar();
-    if (V.perks) swf_delegate(W.p, "HideRing", 0, NULL);
+    if (V.form) refresh_form(!V.perks);
+    else if (V.perks) swf_delegate(W.p, "HideRing", 0, NULL);
     else refresh_ring();
     card();
 }
@@ -280,8 +313,9 @@ static void skills_open(void) {
     SwfVal plat[2] = {swf_num(3), swf_bool(0)}, in = swfm_str("FadeIn");
     const int at = V.at;
     memset(&V, 0, sizeof V);
-    V.at = at;
-    V.yaw = 20.f * (f32)at;
+    V.form = W.ctx->form_tree;
+    V.at = V.form ? 0 : at;
+    V.yaw = ring_deg(V.at);
     sky_start();
     load_trees();
     swfm_call("InitExtensions", 0, NULL);
@@ -300,8 +334,10 @@ static void to_perks(int on) {
     if (on) {
         const Node *n = &V.tree[V.at].n[V.sel = (int)V.tree[V.at].first];
         V.r = n->right, V.o = n->out, V.u = n->up;
-        swf_delegate(W.p, "HideRing", 0, NULL);
-    } else
+        if (V.form) refresh_form(0);
+        else swf_delegate(W.p, "HideRing", 0, NULL);
+    } else if (V.form) refresh_form(1);
+    else
         refresh_ring();
     card();
 }
@@ -340,6 +376,7 @@ static void make_legendary_cb(void *user, int button) {
     }
 }
 static int try_prompt_legendary(void) {
+    if (V.form) return 0;
     const int k = k_ring[V.at];
     const OskPlayerSkills *s = W.ctx ? W.ctx->skills : NULL;
     if (!s || osk_skills_base(s, k) < OSK_SKILL_MAX) return 0;
@@ -361,9 +398,9 @@ static int skills_buttons(u32 pressed) {
     }
     if ((pressed & OSK_BTN_TRIANGLE) && try_prompt_legendary()) return 1;
     if (!V.perks) {
-        const int d = (pressed & OSK_BTN_RIGHT ? 1 : 0) - (pressed & OSK_BTN_LEFT ? 1 : 0);
-        const int wait_lv = W.ctx && W.ctx->level_up && W.ctx->skills && osk_skills_level_waiting(W.ctx->skills);
-        if (pressed & OSK_BTN_CIRCLE) swfm_go(OSK_UI_TWEEN);
+        const int d = V.form ? 0 : (pressed & OSK_BTN_RIGHT ? 1 : 0) - (pressed & OSK_BTN_LEFT ? 1 : 0);
+        const int wait_lv = !V.form && W.ctx && W.ctx->level_up && W.ctx->skills && osk_skills_level_waiting(W.ctx->skills);
+        if (pressed & OSK_BTN_CIRCLE) swfm_go(V.form ? OSK_UI_NONE : OSK_UI_TWEEN);
         else if ((pressed & (OSK_BTN_UP | OSK_BTN_CROSS)) && !wait_lv) to_perks(1);
         else if (d) {
             V.at = (V.at + d + SKILLS) % SKILLS;
@@ -382,7 +419,7 @@ static int skills_buttons(u32 pressed) {
             card();
         } else if (pressed & OSK_BTN_DOWN) {
             to_perks(0);
-        } else if (pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT)) {
+        } else if (!V.form && pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT)) {
             const int d = (pressed & OSK_BTN_RIGHT) ? 1 : -1;
             V.at = (V.at + d + SKILLS) % SKILLS;
             to_perks(1);
@@ -390,7 +427,7 @@ static int skills_buttons(u32 pressed) {
     }
     const Node *n = selected();
     if (pressed & OSK_BTN_CROSS) {
-        if (n && n->open && n->next < n->ranks && W.ctx && W.ctx->skills && W.ctx->skills->perk_points) {
+        if (n && n->open && n->next < n->ranks && W.ctx && points() > 0) {
             static const char *const b[] = {"Yes", "No"};
             V.ask = n->perk[n->next];
             V.take_fn = W.ctx->take_perk;
@@ -406,7 +443,7 @@ static int skills_buttons(u32 pressed) {
 typedef struct P3 { f32 x, y, z; } P3; /* right, away, up of the camera */
 static f32 up_of(const Node *n) { return -0.35f + (7.77f - 0.37f * V.k) * n->up; }
 static P3 place(int ring, const Node *n, f32 up) {
-    const f32 d = (20.f * (f32)ring - V.yaw) * RAD, s = sinf(d), c = cosf(d);
+    const f32 d = (ring_deg(ring) - V.yaw) * RAD, s = sinf(d), c = cosf(d);
     const f32 eye_up = -0.35f + 7.4f * V.u + 1.12f;
     return (P3){n->out * s + n->right * c - V.k * V.r, n->out * c - n->right * s - V.k * (V.o - 8.9f), up - V.k * eye_up};
 }
@@ -460,10 +497,10 @@ static void draw_sky(void) {
         }
     }
     /* the drawing of the skill in front */
-    f32 off = fabsf(20.f * (f32)V.at - V.yaw);
+    f32 off = fabsf(ring_deg(V.at) - V.yaw);
     off = fabsf(off - 360.f * floorf(off / 360.f + 0.5f));
-    const f32 show = fmaxf(0.f, 1.f - off / 10.f) * (1.f - V.k);
-    const OskSkillArt *art = &F.art[V.at];
+    const f32 show = V.form && !F.forms ? 0.f : fmaxf(0.f, 1.f - off / 10.f) * (1.f - V.k);
+    const OskSkillArt *art = &F.art[V.form ? V.form == UI_TREE_VLORD : V.at];
     const u32 rgba = 0x00ffffffu | (u32)(show * 255.f) << 24;
     const f32 whole = 2.f * 3.14159265f * floorf((c.yaw - 0.5f * (art->th0 + art->th1)) / (2.f * 3.14159265f) + 0.5f);
     for (int i = 0; show > 0.01f && i < 32; i++) { /* twice: it glows */
@@ -525,8 +562,8 @@ static void skills_draw(void) {
     quad(0, sx, sy, 0, 0, 0, 0, 0xff000000u);
     if (!F.ready) return;
     draw_sky();
-    for (int s = 0; V.tree && s < SKILLS; s++) {
-        f32 off = 20.f * (f32)s - V.yaw;
+    for (int s = 0; V.tree && s < trees(); s++) {
+        f32 off = ring_deg(s) - V.yaw;
         off -= 360.f * floorf(off / 360.f + 0.5f);
         if (fabsf(off) > (V.k > 0.f ? 75.f : 52.f)) continue;
         const Tree *q = &V.tree[s];
@@ -567,9 +604,9 @@ static void names(void) {
 }
 static void skills_tick(f32 dt) {
     V.t += dt;
-    if (ui_levelup_wanted(W.ctx)) osk_ui_help_first(OSK_HELP_LEVEL_UP);
+    if (!V.form && ui_levelup_wanted(W.ctx)) osk_ui_help_first(OSK_HELP_LEVEL_UP);
     if (W.ctx->skills && V.rev != W.ctx->skills->rev) refresh();
-    f32 d = 20.f * (f32)V.at - V.yaw;
+    f32 d = ring_deg(V.at) - V.yaw;
     d -= 360.f * floorf(d / 360.f + 0.5f);
     const f32 far = 180.f * dt, go = d * fminf(1.f, 10.f * dt); /* quick, and settling */
     V.yaw += fabsf(d) < 0.02f ? d : fabsf(go) > far ? (go > 0 ? far : -far) : go;
@@ -583,10 +620,12 @@ static void skills_tick(f32 dt) {
         V.u += (n->up - V.u) * k;
     }
     f32 a = V.yaw - 360.f * floorf(V.yaw / 360.f);
-    if (!V.perks) {
+    if (!V.perks && !V.form) {
         SwfVal v = swf_num(a > 359.99f ? 0.f : a);
         swf_delegate(W.p, "SetDirection", 1, &v);
     }
+    /* the movie makes its label anew, unseen, when the card changes */
+    if (V.form && !V.perks && swfm_getn(BEAST "._visible") != 1.0) refresh_form(1);
     names();
 }
 const SwfMenu swf_menu_skills = {skills_open, NULL, skills_buttons, skills_tick, skills_close, skills_draw};
@@ -594,7 +633,7 @@ const SwfMenu swf_menu_skills = {skills_open, NULL, skills_buttons, skills_tick,
 /* ---- a new level: one attribute to raise ---- */
 static int s_attribute; /* Magicka, Health, Stamina */
 int ui_levelup_wanted(const OskUiContext *c) {
-    return osk_ui_screen() == OSK_UI_SKILLS && V.tree && V.t > 1.f && c->level_up && c->skills && osk_skills_level_waiting(c->skills);
+    return osk_ui_screen() == OSK_UI_SKILLS && !V.form && V.tree && V.t > 1.f && c->level_up && c->skills && osk_skills_level_waiting(c->skills);
 }
 static void levelup_focus(void) {
     static const char *const k[] = {"LevelUpMenu_mc.MagickaButton", "LevelUpMenu_mc.HealthButton", "LevelUpMenu_mc.StaminaButton"};

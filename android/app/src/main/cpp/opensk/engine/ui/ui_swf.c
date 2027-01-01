@@ -94,6 +94,18 @@ static void turn_to(int i) {
     s_at = i;
 }
 
+/* A menu wants up to 2.8 MB in one piece, and what it is unpacked from besides. After hours of play there may be ten times that free and
+ * no such piece (#275: from the third hour on every other menu was the built-in one), so a piece is held for them while none is open. */
+#define SPARE (3400u << 10)
+static void *volatile s_spare;
+static void spare_hold(void) {
+    if (!s_spare) s_spare = malloc(SPARE);
+}
+static void spare_give(void) {
+    free(s_spare);
+    s_spare = NULL;
+}
+
 static int menu_of(OskUiScreen s) {
     if (!L.ready) return -1;
     for (int i = 0; i < (int)OSK_ARRAY_COUNT(k_menus); i++)
@@ -105,6 +117,7 @@ void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
     L.host = *host;
     snprintf(L.root, sizeof L.root, "%s", root ? root : "ux0:data/opensk/");
     L.ready = 1;
+    spare_hold();
     osk_ui_titles_prewarm();
 }
 
@@ -169,6 +182,7 @@ static void close_movie(void) {
     }
     for (u32 i = 0; i < M.nimg; i++) L.host.image_free(M.img[i]);
     free(M.pak);
+    spare_hold();
     M.pak = NULL;
     M.nimg = M.nkey_up = 0;
     M.cur = -1;
@@ -212,6 +226,7 @@ static int start(int m) {
         return -1;
     }
     if (r < 0) return came_not(m, "the file cannot be opened") ? 1 : -1;
+    spare_give();
     M.cur = m;
     M.reading = 1;
     M.t0 = osk_time_us();
@@ -224,18 +239,18 @@ static int start(int m) {
 
 /* A movie's pictures go to the GPU; what is left of the file (its tables and scripts) stays. 0 = the file is no good. */
 static int pictures(u8 **pak, u32 size, int *img, u32 *nimg) {
-    const u32 *h = (const u32 *)(const void *)*pak;
-    if (h[0] != 0x4657534Fu || h[19] != size || h[20] < 128 || h[20] > size || h[13] > MAX_IMAGES || h[14] + h[13] * 16u > h[20]) return 0;
-    for (u32 i = 0; i < h[13]; i++) {
-        const u32 *e = (const u32 *)(const void *)(*pak + h[14]) + i * 4;
-        const u32 bytes = e[0] * e[1] * (e[2] == 0 ? 4u : 1u);
-        if (e[3] > size || bytes > size - e[3]) return 0;
-        SwfImage im = {e[0], e[1], e[2], *pak + e[3]};
+    const OskLeU32 *h = (const OskLeU32 *)(const void *)*pak;
+    if (h[0].v != 0x4657534Fu || h[19].v != size || h[20].v < 128 || h[20].v > size || h[13].v > MAX_IMAGES || h[14].v + h[13].v * 16u > h[20].v) return 0;
+    for (u32 i = 0; i < h[13].v; i++) {
+        const OskLeU32 *e = (const OskLeU32 *)(const void *)(*pak + h[14].v) + i * 4;
+        const u32 bytes = e[0].v * e[1].v * (e[2].v == 0 ? 4u : 1u);
+        if (e[3].v > size || bytes > size - e[3].v) return 0;
+        SwfImage im = {e[0].v, e[1].v, e[2].v, *pak + e[3].v};
         const int id = L.host.image(&im);
         if (id <= 0) return 0;
         img[(*nimg)++] = id;
     }
-    u8 *code = realloc(*pak, h[20]);
+    u8 *code = realloc(*pak, h[20].v);
     if (code) *pak = code;
     return 1;
 }
@@ -292,7 +307,7 @@ static int load(void) {
     if (!M.pak) return -1;
     u64 t1 = osk_time_us();
     if (!pictures(&M.pak, M.size, M.img, &M.nimg)) return -1;
-    const u32 kept = ((const u32 *)(const void *)M.pak)[20];
+    const u32 kept = osk_le32_at(M.pak, 80);
     u64 t2 = osk_time_us();
     W.menu = k_menus[M.cur].menu;
     W.p = swf_open(M.pak, M.size, request, NULL);
@@ -359,6 +374,8 @@ void osk_ui_swf_tick(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menus); i++) /* closed: the next time from the beginning */
         if ((L.plain[i] || L.failed[i]) && k_menus[i].screen != on_screen() && (s_box_gone || s_movie[1].cur < 0)) L.plain[i] = L.failed[i] = 0, L.wait[i] = 0.f;
     if (M.cur >= 0 && on_screen() != k_menus[M.cur].screen) close_movie();
+    static u32 calls;
+    if (!s_spare && L.ready && s_movie[0].cur < 0 && s_movie[1].cur < 0 && ++calls % 64u == 0) spare_hold();
     if (s_movie[1].cur < 0 || !s_box_gone) return;
     turn_to(1);
     close_movie();
@@ -402,7 +419,7 @@ const u32 *osk_ouya_btn24(void) { return k_btn24; }
 int ui_swf_buttons(void) {
     static int img;
     if (!img) {
-        const SwfImage im = {256, 128, 0, (const u8 *)k_btn48};
+        const SwfImage im = {BTN48_W, BTN48_H, 0, (const u8 *)k_btn48};
         img = L.host.image(&im);
         if (img <= 0) img = -1;
     }
@@ -429,7 +446,8 @@ int osk_ui_swf_draw(void) {
        frame of the built-in menu. */
     if (M.cur < 0 || s != k_menus[M.cur].screen) return menu_of(s) >= 0;
     if (W.p && W.menu->draw) W.menu->draw();
-    if (W.p) swf_draw(W.p, emit, NULL);
+    /* the map's places and the title's smoke go beyond the stage; other movies have things there which wait for their turn */
+    if (W.p) (s == OSK_UI_MAP || s == OSK_UI_TITLE ? swf_draw_wide : swf_draw)(W.p, emit, NULL);
     if (W.p && W.menu->over) W.menu->over();
     return 1;
 }

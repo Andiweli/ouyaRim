@@ -10,14 +10,14 @@
 
 typedef struct PropGraph {
     const OskRecPropState *state; /* NULL = it has none */
-    const u32 *all;               /* the same, as the u32 that `to` counts */
+    const OskLeU32 *all;               /* the same, as the u32 that `to` counts */
     u32 states, size;
     const char *pool;
     u32 pool_size;
 } PropGraph;
 
 /* list: 'PGRF' of the base. 0 = there is none, or it does not fit together. */
-static inline int prop_graph_bind(PropGraph *g, const u32 *list, u32 size, const char *pool, u32 pool_size) {
+static inline int prop_graph_bind(PropGraph *g, const OskLeU32 *list, u32 size, const char *pool, u32 pool_size) {
     const u32 unit = (u32)(sizeof(OskRecPropState) / 4u);
     memset(g, 0, sizeof *g);
     if (!list || size < unit || !pool || !pool_size || pool[pool_size - 1u]) return 0;

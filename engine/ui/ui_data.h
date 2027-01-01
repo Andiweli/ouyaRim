@@ -32,18 +32,26 @@ int ui_item_in_list(u32 item, const char type[5], u32 flst);
 u32 ui_item_keywords(u32 item, u32 *out, u32 cap);
 void ui_strp(OskRecStr s, char *out, u32 cap); /* records.osk strings */
 void ui_stru(OskRecStr s, char *out, u32 cap); /* ui_records.osk strings */
+int ui_cond_player(const struct OskQuestSys *qs, const u32 c[8]); /* a menu's condition, asked of the player by the quests' own evaluator */
 
 /* One sentence per effect as the item cards show them (html). Returns the number shown. */
 void ui_desc_text(OskRecStr s, const UiEffect *e, char *out, u32 cap); /* a record's DESC with its numbers */
 void ui_desc_text_u(OskRecStr s, char *out, u32 cap); /* the same of ui_records.osk's */
-u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap);
+u32 ui_effects_text(u32 item /* the spell, enchantment or potion they are of, for the player's perks; 0 = as given */, const UiEffect *e, u32 n, char *out, u32 cap);
 u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap);
 /* The enchantment on an item (ENCH, 0 = none) and what one does. */
 u32 ui_item_ench(u32 item);
 u32 ui_ench_effects(u32 ench, UiEffect *out, u32 cap);
+const char *ui_school_name(int av); /* "" = no school */
 void ui_spell_name(const OskUiSpell *s, char *out, u32 cap);
 void ui_mgef_name(u32 mgef, char *out, u32 cap);
 
+/* Dawnguard's trees of the two forms: AVIF AVHealRatePowerMod "Werewolf" and AVMagickaRateMod "Vampire Lord" */
+#define UI_TREE_WEREWOLF 0x645u
+#define UI_TREE_VLORD 0x646u
+#define FORM_POINTS_WEREWOLF 0x02006939u /* GLOB DLC1WerewolfPerkPoints */
+#define FORM_POINTS_VLORD 0x02006938u    /* GLOB DLC1VampirePerkPoints */
+u32 ui_perk_tree(u32 perk); /* the tree (AVIF) a perk is in, 0 = none */
 /* Authoritative Skyrim perk requirement check (used by both the Skills UI and osk_app_take_perk):
  * evaluates PERK CTDA conditions (GetBaseActorValue, GetActorValue, HasPerk, GetLevel; AND/OR chaining)
  * AND enforces multi-rank NNAM chain order via PTRE.

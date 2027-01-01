@@ -185,6 +185,20 @@ int main(void) {
         we_update(++frame);
         CHECK(osk_world_enable_eval_count() == ev0 + 3);
         CHECK(hidden(1, 2));
+        /* Who asks in between (the collision) gets what is so now, with the gate and without; nothing is done while nothing changed */
+        for (int gate = 1; gate >= 0; gate--) {
+            osk_world_enable_set_gen_gate(gate);
+            osk_world_enable_catch_up();
+            const int off = !hidden(1, 0);
+            set_state(R_PERS_OFF, off);
+            g_test_gen++;
+            CHECK(hidden(1, 0) == !off);
+            osk_world_enable_catch_up();
+            CHECK(hidden(1, 0) == off);
+            const u32 ev = osk_world_enable_eval_count();
+            osk_world_enable_catch_up();
+            CHECK(osk_world_enable_eval_count() == ev);
+        }
         osk_world_enable_set_gen_gate(0);
         osk_world_set_ref_gen_fn(NULL, NULL);
         osk_world_set_ref_state_fn(NULL, NULL);

@@ -139,7 +139,7 @@ static u32 wanted(const Pick *p, const OskWorldCell *c, u32 ri) {
 static int shaped(u64 mesh) { return s_has_col && s_col.solid && mesh && s_col.solid(s_col.user, mesh); }
 static u64 ref_mesh_key(const OskWorldCell *c, u32 ri) {
     const u16 m = c->refs[ri].mesh_index;
-    return m < c->mesh_count ? c->mesh_keys[m] : 0;
+    return m < c->mesh_count ? c->mesh_keys[m].v : 0;
 }
 static void try_at(Pick *p, const OskWorldCell *c, u32 ri, u64 key, OskResMesh m, const f32 world[12], const f32 sphere[4]) {
     f32 t, n[3];
@@ -187,7 +187,7 @@ int osk_world_pick_ref(const f32 origin[3], const f32 dir[3], f32 max_dist, u32 
             if ((v.bits[0] && v.bits[0][ri >> 5] >> (ri & 31u) & 1u) || (v.bits[1] && v.bits[1][ri >> 5] >> (ri & 31u) & 1u)) continue;
             const OskCellRef *ref = &v.cell->refs[ri];
             if (w_script_moved(ref->form_id, pos, rot)) continue;
-            try_at(&p, v.cell, ri, ref_mesh_key(v.cell, ri), w_ref_mesh(v.cell->id, ri), ref->world, ref->sphere);
+            try_at(&p, v.cell, ri, ref_mesh_key(v.cell, ri), w_ref_mesh(v.cell->id, ri), ref->world, OSK_F4(ref->sphere));
         }
     }
     /* what moved: props, what the physics threw about, what a script put elsewhere */

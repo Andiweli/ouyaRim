@@ -22,3 +22,12 @@ auto 000372BC Sightless Pit: the hole one falls in by, 1364 units up
 auto 000847E8 the E3 demo's cell
 door 000847E8 the E3 demo's cell
 step WarehouseBookshelves a test cell
+auto 00015B24 Shimmermist Cave: a winding way out past rocks; OSK_REACH="0001521c -148 -888 -354 -257 -1627 -146 walk" gets there on foot
+auto 0002A166 Dustman's Cairn: the same (OSK_REACH ... walk)
+auto 0001573D Haemar's Cavern: the same (OSK_REACH ... walk)
+auto 00015D12 Wolfskull Cave: the same (OSK_REACH ... walk)
+auto 000AC649 Wolfskull Ruins: the same (OSK_REACH ... walk)
+auto 00015EAE Soljund's Sinkhole: the same (OSK_REACH ... walk)
+auto 000819F9 Sightless Pit: the same (OSK_REACH ... walk)
+auto 00025094 Fort Neugrad: the hole one falls in by, 900 units up
+auto 02008487 Darkfall Grotto: a door far from where its other side lets out

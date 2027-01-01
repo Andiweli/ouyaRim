@@ -20,6 +20,7 @@
 #define OSK_EFFPAL_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_EFFPAL_KEY_PATH "fx/effpal.bin"
 #define OSK_EFFPAL_MAGIC OSK_FOURCC('O', 'S', 'F', 'P')
@@ -40,6 +41,8 @@ typedef struct OskEffPal {
     u16 rms, max_err;   /* of the fit, 1/65535, for tools */
 } OskEffPal;            /* 24 B */
 OSK_STATIC_ASSERT(sizeof(OskEffPal) == 24, "OskEffPal size");
+
+#include <osk/le_end.h>
 
 static inline u64 osk_edge_key(u64 texture_key) { return texture_key ? texture_key ^ 0x65646765206c6967ull : 0; }
 

@@ -14,6 +14,7 @@
 
 #define SS_MAX_BEDS 12
 #define SS_MAX_EMIT 12            /* concurrent positional emitters [M] */
+#define SS_MAX_ONCE 64            /* placed one-shot sounds near by */
 #define SS_EMIT_SCAN_PERIOD 0.25f /* seconds between emitter range scans */
 #define SS_ROLL_PERIOD 4.0f       /* region one-shot chance is rolled once per this many seconds [M] */
 #define SS_BED_FADE_IN 6.0f       /* fRegionLoopFadeInTime:Audio */
@@ -49,7 +50,7 @@ typedef struct Bed {
 typedef struct Emit {
     u32 ref;        /* ref form id, 0 = free */
     OskVoice voice;
-    f32 retrigger;  /* seconds until a one-shot emitter plays again */
+    f32 retrigger;  /* seconds until a loop that could not start is tried again */
     u8 keep;
     u8 looping;
 } Emit;
@@ -135,6 +136,7 @@ static struct {
     u32 attached_interior;
     /* emitters */
     Emit emit[SS_MAX_EMIT];
+    struct { u32 ref; u8 here, heard; } once[SS_MAX_ONCE]; /* the placed one-shots that are there and switched on */
     f32 scan_timer;
     /* footsteps */
     f32 step_dist;
@@ -224,6 +226,7 @@ static void reset_state(void)
     S.cached_ac_aspc_idx = OSK_SSC_NONE;
     memset(S.beds, 0, sizeof S.beds);
     memset(S.emit, 0, sizeof S.emit);
+    memset(S.once, 0, sizeof S.once);
     S.roll_timer = SS_ROLL_PERIOD * 0.5f;
     S.mus_fade_next = SS_DEFAULT_MUSIC_FADE;
     S.mus_fade_out_next = SS_DEFAULT_MUSIC_FADE;
@@ -1043,7 +1046,24 @@ void osk_soundscape_set_ref_enabled_fn(OskSoundscapeRefEnabledFn fn, void *user)
 }
 
 /* ------------------------------------------------------------------ emitters */
-static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32 *n, u32 cap)
+/* A placed sound that is no loop is heard once: when its place comes in, or as a script switches it on (the blow with which a
+ * word of the Greybeards comes to the floor, the rumble of Ustengrav's statues, a stab in the back). It is due again once it
+ * was switched off, or its place was left. NULL: no room, it is not heard. */
+static u8 *once_heard(u32 ref)
+{
+    u32 at = SS_MAX_ONCE;
+    for (u32 i = 0; i < SS_MAX_ONCE; i++) {
+        if (S.once[i].ref == ref) { at = i; break; }
+        if (!S.once[i].ref && at == SS_MAX_ONCE) at = i;
+    }
+    if (at == SS_MAX_ONCE)
+        return NULL;
+    if (S.once[at].ref != ref)
+        S.once[at].ref = ref, S.once[at].heard = 0;
+    S.once[at].here = 1;
+    return &S.once[at].heard;
+}
+static void add_cell_cands(const OskSscCell *c, const f32 lp[3], int loading, Cand *cand, u32 *n, u32 cap)
 {
     if (!c)
         return;
@@ -1062,6 +1082,16 @@ static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32
         const f32 dx = e->pos[0] - lp[0], dy = e->pos[1] - lp[1], dz = e->pos[2] - lp[2];
         f32 d2 = dx * dx + dy * dy + dz * dz;
         const f32 range = (d->flags & OSK_SDESC_3D) ? d->max_distance : 1024.0f;
+        if (!(d->flags & OSK_SDESC_LOOP)) {
+            if (loading)
+                continue; /* nobody would hear it, and the listener is still where he was */
+            u8 *heard = once_heard(e->ref_form_id);
+            int sounds = 0;
+            for (u32 k = 0; k < SS_MAX_EMIT && !sounds; k++) sounds = S.emit[k].ref == e->ref_form_id;
+            if (!heard || (*heard && !sounds))
+                continue;
+            if (d2 > range * range) *heard = 1; /* it sounded too far away */
+        }
         if (d2 > range * range)
             continue;
         for (u32 k = 0; k < SS_MAX_EMIT; k++) /* one that sounds keeps its place against an equally near one */
@@ -1094,14 +1124,19 @@ static void emitters_update(const OskSoundscapeInput *in, const OskSscCell *cell
     const f32 *lp = in->listener->pos;
     Cand cand[SS_MAX_EMIT];
     u32 n = 0;
+    for (u32 i = 0; i < SS_MAX_ONCE; i++)
+        S.once[i].here = 0;
     if (in->world_form_id) {
         const s32 gx = (s32)floorf(lp[0] / 4096.0f), gy = (s32)floorf(lp[1] / 4096.0f);
         for (s32 dy = -1; dy <= 1; dy++)
             for (s32 dx = -1; dx <= 1; dx++)
-                add_cell_cands(find_ext_cell(in->world_form_id, gx + dx, gy + dy), lp, cand, &n, SS_MAX_EMIT);
+                add_cell_cands(find_ext_cell(in->world_form_id, gx + dx, gy + dy), lp, in->loading, cand, &n, SS_MAX_EMIT);
     } else {
-        add_cell_cands(cell, lp, cand, &n, SS_MAX_EMIT);
+        add_cell_cands(cell, lp, in->loading, cand, &n, SS_MAX_EMIT);
     }
+    for (u32 i = 0; i < SS_MAX_ONCE; i++)
+        if (!S.once[i].here)
+            S.once[i].ref = 0;
     S.st.emitters_in_range = n;
     for (u32 i = 0; i < SS_MAX_EMIT; i++)
         S.emit[i].keep = 0;
@@ -1118,16 +1153,21 @@ static void emitters_update(const OskSoundscapeInput *in, const OskSscCell *cell
             memset(slot, 0, sizeof *slot);
             slot->ref = cand[c].e->ref_form_id;
             slot->looping = (cand[c].d->flags & OSK_SDESC_LOOP) != 0;
-            slot->retrigger = slot->looping ? 0.0f : 3.0f * rnd(); /* desynchronise one-shot emitters */
         }
         slot->keep = 1;
         if (!osk_audio_is_playing(slot->voice)) {
+            u8 *heard = slot->looping ? NULL : once_heard(slot->ref);
             slot->voice = 0;
-            if (slot->retrigger <= 0.0f) {
+            if (heard && *heard) {
+                slot->keep = 0; /* it is over */
+            } else if (slot->retrigger <= 0.0f) {
                 slot->voice = osk_audio_play_desc_ex(cand[c].d, cand[c].e->pos, 1.0f, slot->looping ? 1.0f : 0.0f);
-                if (slot->voice)
+                if (slot->voice) {
                     S.st.emitters_started++;
-                slot->retrigger = slot->looping ? 1.0f : 4.0f + 8.0f * rnd(); /* [M] one-shot repeat 4..12 s */
+                    if (heard)
+                        *heard = 1;
+                }
+                slot->retrigger = 1.0f;
             }
         }
     }

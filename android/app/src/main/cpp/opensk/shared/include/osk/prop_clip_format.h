@@ -28,6 +28,7 @@
 #define OSKC_PROP_CLIP_FORMAT_H
 
 #include <osk/records.h>
+#include <osk/le_begin.h>
 
 #define OSK_PROP_KEYS 9
 
@@ -77,7 +78,7 @@ typedef struct OskRecPropPart {
 } OskRecPropPart;                   /* 32 B */
 #define OSK_PROP_PART_U32S 8u
 
-enum { OSK_PROPS_START = 1u << 0 /* what it stands in before anything happened */ };
+enum { OSK_PROPS_START = 1u << 0 /* what it stands in before anything happened */, OSK_PROPS_PLAYS = 1u << 1 /* it is played when one comes back to it, too */ };
 typedef struct OskRecPropState {
     u32 clip;                       /* 'PCLS': the clip it plays */
     u32 sound;                      /* 'PCLS': "SoundPlay.<SNDR editor id>" as it begins, 0 = none */
@@ -92,5 +93,7 @@ typedef struct OskRecPropTo {
 OSK_STATIC_ASSERT(sizeof(OskRecPropModel) == 16 && sizeof(OskRecPropClip) == 32, "OskRecPropClip size");
 OSK_STATIC_ASSERT(sizeof(OskRecPropNode) == 260 && sizeof(OskRecPropText) == 8, "OskRecPropNode size");
 OSK_STATIC_ASSERT(sizeof(OskRecPropPart) == 32 && sizeof(OskRecPropState) == 20, "OskRecPropPart size");
+
+#include <osk/le_end.h>
 
 #endif

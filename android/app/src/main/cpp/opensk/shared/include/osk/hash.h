@@ -52,7 +52,7 @@ static inline u64 osk_part_key(u64 path_key, u32 part) {
 
 /* Synthetic key for generated assets. kind = OskAssetType. */
 static inline u64 osk_synth_key(u32 kind, u32 a, u32 b, u32 c) {
-    u32 v[4] = {kind, a, b, c};
+    const OskLeU32 v[4] = {{kind}, {a}, {b}, {c}}; /* hashed as a file has them */
     return osk_fnv1a64(v, sizeof(v), OSK_FNV64_OFFSET) | 0x8000000000000000ULL;
 }
 

@@ -186,8 +186,9 @@ static void ride_pose(BRig *r, const OskBodyFrame *f, f32 dt) {
         if (B.ride_x >= 1.f) B.ride_from = 0;
         OskAnimPose *p = B.pb;
         f32 sum = 0.f;
-        const f32 act_w = B.ride_act_w, base = 1.f - act_w;
-        for (u32 i = 0; i < R->pose->n; i++) {
+        const f32 act_w = R->clip ? 0.f : B.ride_act_w, base = 1.f - act_w;
+        if (R->clip) ride_mix(r, p, &sum, R->clip, B.t_idle, 1, R->saddle, 1.f);
+        for (u32 i = 0; !R->clip && i < R->pose->n; i++) {
             const OskRideLayer *l = &R->pose->l[i];
             const f32 *root = osk_ride_root(l->clip);
             if (!root) root = R->saddle;

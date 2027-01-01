@@ -133,6 +133,9 @@ void osk_stream_set_priority(OskStreamId id, u32 priority);
 
 /* Runs completion callbacks on the calling (main) thread until budget_us is spent. Returns count. */
 u32 osk_stream_pump(u32 budget_us);
+/* On a machine with one processor every reading is time taken from the frame: from now on readings may take about so many us
+ * between two pumps, more while many wait. 0 = no limit (loading screens). */
+void osk_stream_set_frame_budget(u32 us);
 
 /* Test/loading-screen control: while paused the IO thread starts no new reads. */
 void osk_stream_pause(int paused);

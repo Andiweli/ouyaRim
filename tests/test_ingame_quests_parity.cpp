@@ -35,6 +35,27 @@ void ig_finish(const std::string &data);   // 30 finishing moves
 void ig_alike(const std::string &data);    // 33 what the side-by-side check found
 void ig_rest(const std::string &data);     // 34 animals at their idle markers
 void ig_gates(const std::string &data);    // 35 gates across saved games
+void ig_visions(const std::string &data);  // 36 scenes that take the controls, interrupted
+void ig_visions_others(const std::string &data); // 37 ... in other quests
+void ig_arrival(const std::string &data); // 38 from Helgen to Riverwood
+void ig_lessons(const std::string &data); // 39 the smiths' lessons
+void ig_gear(const std::string &data); // 40 what followers wear
+void ig_pickup(const std::string &data); // 41 things picked up
+void ig_fines(const std::string &data); // 42 fines and jails
+void ig_letgo(const std::string &data); // 52 guards let go
+void ig_doors(const std::string &data); // 53 through the door
+void ig_home(const std::string &data);   // 60 a home of Hearthfire's
+void ig_addons(const std::string &data); // 61 the add-ons' stations and menus
+void ig_works(const std::string &data); // 43 veins and chopping blocks
+void ig_eating(const std::string &data); // 44 eating ingredients
+void ig_falls(const std::string &data); // 45 down from a bridge
+void ig_cries(const std::string &data); // 46 what is let out in a fight
+void ig_bodies(const std::string &data); // 47 dragons and mammoths are solid
+void ig_bucket(const std::string &data); // 48 a bucket over a merchant's head
+void ig_strays(const std::string &data); // 49 nobody comes along who is somewhere else
+void ig_restoration(const std::string &data); // 50 what Fortify Restoration raises
+void ig_markers(const std::string &data); // 54 people hoe, sweep, look about where the markers are
+void ig_roars(const std::string &data); // 51 the shouts and roars of dragons
 void ig_brawl(const std::string &data);    // 29 a fist fight with a mage
 void ig_mages(const std::string &data);    // 5 mages fight with spells
 void ig_combat(const std::string &data); // 6 blows, bars, what comes back
@@ -48,7 +69,7 @@ void ig_gate(const std::string &data);     // 12 into Whiterun the first time
 // (a number may be missing: its scenario is on another branch)
 static const struct { int n; const char *name; void (*run)(const std::string &); } k_scenario[] = {
     {1, "Bleak Falls Barrow", ig_dungeon}, {2, "Riverwood", ig_town}, {3, "Whiterun and night shops", ig_whiterun}, {4, "quest lines", ig_quests},
-    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}, {13, "bows and staffs", ig_ranged}, {14, "carrying", ig_grab}, {15, "swimming", ig_water}, {16, "horses", ig_horses}, {17, "horses to buy", ig_stables}, {18, "one's own horse", ig_own_horse}, {19, "carriages", ig_carriage}, {20, "a follower's orders", ig_orders}, {21, "the werewolf", ig_werewolf}, {22, "disarmed, frightened", ig_disarm}, {23, "steps to every side", ig_steps}, {24, "what blows and spells carry", ig_effects}, {25, "every kind's attacks", ig_attacks}, {26, "guards", ig_guards}, {27, "vampirism", ig_vampire}, {28, "ways out", ig_ways}, {29, "a brawl", ig_brawl}, {30, "finishing moves", ig_finish}, {31, "who warns first", ig_threats}, {32, "an arrow's flight", ig_shot_shown}, {33, "as the original", ig_alike}, {34, "animals at rest", ig_rest}, {35, "gates and saves", ig_gates}};
+    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}, {13, "bows and staffs", ig_ranged}, {14, "carrying", ig_grab}, {15, "swimming", ig_water}, {16, "horses", ig_horses}, {17, "horses to buy", ig_stables}, {18, "one's own horse", ig_own_horse}, {19, "carriages", ig_carriage}, {20, "a follower's orders", ig_orders}, {21, "the werewolf", ig_werewolf}, {22, "disarmed, frightened", ig_disarm}, {23, "steps to every side", ig_steps}, {24, "what blows and spells carry", ig_effects}, {25, "every kind's attacks", ig_attacks}, {26, "guards", ig_guards}, {27, "vampirism", ig_vampire}, {28, "ways out", ig_ways}, {29, "a brawl", ig_brawl}, {30, "finishing moves", ig_finish}, {31, "who warns first", ig_threats}, {32, "an arrow's flight", ig_shot_shown}, {33, "as the original", ig_alike}, {34, "animals at rest", ig_rest}, {35, "gates and saves", ig_gates}, {36, "visions", ig_visions}, {37, "more visions", ig_visions_others}, {38, "arriving in Riverwood", ig_arrival}, {39, "the craftsmen's lessons", ig_lessons}, {40, "what followers wear", ig_gear}, {41, "things picked up", ig_pickup}, {42, "fines and jails", ig_fines}, {43, "veins and chopping blocks", ig_works}, {44, "eating ingredients", ig_eating}, {45, "falling", ig_falls}, {46, "cries in a fight", ig_cries}, {47, "large bodies", ig_bodies}, {48, "a bucket over his head", ig_bucket}, {49, "strays", ig_strays}, {50, "Fortify Restoration", ig_restoration}, {51, "the roars of dragons", ig_roars}, {52, "guards let go", ig_letgo}, {53, "through the door", ig_doors}, {54, "people at the idle markers", ig_markers}, {60, "a home of Hearthfire's", ig_home}, {61, "the add-ons' stations and menus", ig_addons}};
 
 static bool has(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 

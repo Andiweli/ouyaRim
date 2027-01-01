@@ -10,6 +10,7 @@
 #include "hash.h"
 #include "pak.h"
 #include "types.h"
+#include <osk/le_begin.h>
 
 /* =====================================================================================================
  * Tree LOD (Skyrim meshes/terrain/<ws>/trees/<ws>.4.X.Y.btt + <ws>.lst + textures/terrain/<ws>/trees/<ws>treelod.dds)
@@ -231,5 +232,7 @@ typedef struct OskGrassHeader {
     u32 reserved[6];
 } OskGrassHeader;              /* 80 B */
 OSK_STATIC_ASSERT(sizeof(OskGrassHeader) == 80, "OskGrassHeader size");
+
+#include <osk/le_end.h>
 
 #endif

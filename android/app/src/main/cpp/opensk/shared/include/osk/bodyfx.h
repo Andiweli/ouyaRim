@@ -16,6 +16,8 @@
 #define OSK_BODYFX_H
 
 #include <osk/types.h>
+#include <osk/le.h>
+#include <osk/le_begin.h>
 
 #define OSK_BODYFX_KEY_PATH "fx/bodyfx.bin"
 #define OSK_BODYFX_MAGIC OSK_FOURCC('O', 'S', 'B', 'F')
@@ -74,7 +76,7 @@ typedef struct OskBodyFxTable {
     const OskBodyFxModel *model;
     const OskBodyFxClip *clip;
     const OskBodyFxTrack *track;
-    const f32 (*key)[4];
+    const OskLeF32 (*key)[4];
     u32 models;
 } OskBodyFxTable;
 
@@ -91,7 +93,7 @@ static inline const char *osk_bodyfx_open(OskBodyFxTable *t, const void *p, u32 
     t->model = (const OskBodyFxModel *)(const void *)(b + h->model_offset);
     t->clip = (const OskBodyFxClip *)(const void *)(b + h->clip_offset);
     t->track = (const OskBodyFxTrack *)(const void *)(b + h->track_offset);
-    t->key = (const f32(*)[4])(const void *)(b + h->key_offset);
+    t->key = (const OskLeF32(*)[4])(const void *)(b + h->key_offset);
     for (u32 i = 0; i < h->model_count; i++)
         if ((u64)t->model[i].clip_first + t->model[i].clip_count > h->clip_count || (i && t->model[i].key <= t->model[i - 1].key)) return "a bad model";
     for (u32 i = 0; i < h->clip_count; i++)
@@ -119,12 +121,13 @@ static inline const OskBodyFxClip *osk_bodyfx_clip(const OskBodyFxTable *t, cons
     return NULL;
 }
 static inline void osk_bodyfx_value(const OskBodyFxTable *t, const OskBodyFxTrack *r, f32 x, f32 out[3]) {
-    const f32(*k)[4] = t->key + r->key_first;
+    const OskLeF32(*k)[4] = t->key + r->key_first;
     u32 i = 0;
-    while (i + 1 < r->key_count && k[i + 1][0] <= x) i++;
-    const u32 j = i + 1 < r->key_count && x > k[i][0] ? i + 1 : i;
-    const f32 d = k[j][0] - k[i][0], u = d > 0.f ? (x - k[i][0]) / d : 0.f;
-    for (int c = 0; c < 3; c++) out[c] = k[i][1 + c] + (k[j][1 + c] - k[i][1 + c]) * u;
+    while (i + 1 < r->key_count && k[i + 1][0].v <= x) i++;
+    const u32 j = i + 1 < r->key_count && x > k[i][0].v ? i + 1 : i;
+    const f32 d = k[j][0].v - k[i][0].v, u = d > 0.f ? (x - k[i][0].v) / d : 0.f;
+    for (int c = 0; c < 3; c++) out[c] = k[i][1 + c].v + (k[j][1 + c].v - k[i][1 + c].v) * u;
 }
 
+#include <osk/le_end.h>
 #endif

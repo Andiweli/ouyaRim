@@ -52,6 +52,10 @@ f32 osk_phys_gameplay_impulse(f32 force, u8 layer, f32 mass, int whole);
 /* A hand holds body h at the world point `at` and wants that point at `to` (pull.h), until told otherwise (once a frame with a new
  * `to`; at only counts when it is taken). h OSK_PHYS_NONE: lets go. Returns 0 when there is no such body to hold. */
 int osk_phys_hold(u32 h, const f32 at[3], const f32 to[3]);
+int osk_phys_held(f32 at[3]); /* where the held point is now. 0: nothing is held */
+/* 1 = something loose is on the way of the ray (dir a unit vector): the pieces of a hollow thing, not the room in it. */
+int osk_phys_ray_def(const OskPhysBody *def, const f32 world[12], const f32 from[3], const f32 dir[3], f32 len);
+int osk_phys_ray(const f32 from[3], const f32 dir[3], f32 len);
 /* Havok's damping (1/s) of a body (a ball that is no ball, e.g. a head, rolls only a little: high angular damping). */
 void osk_phys_set_damping(u32 h, f32 lin, f32 ang);
 /* Object -> world now (the mesh's own space, as placed). 0: no such body. */
@@ -68,7 +72,18 @@ int osk_phys_sphere(u32 h, f32 c[3], f32 *r);
 /* Characters push bodies about (not the other way round). */
 typedef struct OskPhysChar {
     f32 feet[3], radius, height, vel[3];
+    u32 who;        /* OSK_PHYS_PLAYER: what he holds he does not push (TESV.exe 0x6c95f0). Nobody pushes off what lies on himself */
 } OskPhysChar;
+#define OSK_PHYS_PLAYER 0x14u
+/* A piece of somebody's body (his head, shoulders) that things rest on: a bucket put over a head stays there. */
+typedef struct OskPhysBall {
+    f32 c[3], r;
+    u32 who, part;
+} OskPhysBall;
+#define OSK_PHYS_BALLS 96
+void osk_phys_people(const OskPhysBall *b, u32 n); /* for the next step only */
+int osk_phys_near_people(const f32 c[3], f32 r); /* 1 = something loose that moves, or that lies on somebody, is there: those people are asked for */
+int osk_phys_on(u32 h); /* 1 = it lies on somebody */
 
 typedef struct OskPhysStats {
     u32 bodies, awake, contacts, tris, woke, slept;

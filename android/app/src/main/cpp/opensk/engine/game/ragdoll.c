@@ -372,9 +372,9 @@ int osk_ragdoll_lay(const void *poses, u32 ref, u64 skel_key, const OskAnimSkele
     const OskRagdollPosesHeader *h = (const OskRagdollPosesHeader *)poses;
     if (!h || !skel->bone_count || skel->bone_count > OSK_RAGDOLL_BONES) return 0;
     const OskRagdollPoseSkel *sk = (const OskRagdollPoseSkel *)(h + 1);
-    const u32 *bones = (const u32 *)(sk + h->skel_count);
+    const OskLeU32 *bones = (const OskLeU32 *)(sk + h->skel_count);
     const OskRagdollPose *ps = (const OskRagdollPose *)(bones + h->bone_count);
-    const s16 *rot = (const s16 *)(ps + h->pose_count);
+    const OskLeS16 *rot = (const OskLeS16 *)(ps + h->pose_count);
     u32 lo = 0, hi = h->pose_count;
     while (lo < hi) {
         const u32 m = (lo + hi) / 2;
@@ -395,7 +395,7 @@ int osk_ragdoll_lay(const void *poses, u32 ref, u64 skel_key, const OskAnimSkele
     memset(row, -1, sizeof row);
     s16 root = -1;
     for (u32 i = 0; i < of->bone_count; i++) {
-        const int b = osk_anim_skeleton_find(skel, bones[of->bone_first + i]);
+        const int b = osk_anim_skeleton_find(skel, bones[of->bone_first + i].v);
         if (b < 0) {
             if (!i) return 0;
             continue; /* (a tail this one has not) */
@@ -420,8 +420,8 @@ int osk_ragdoll_lay(const void *poses, u32 ref, u64 skel_key, const OskAnimSkele
             f32 q[4] = {b[i], b[st + i], b[2 * st + i], b[3 * st + i]}, m[9];
             const f32 t[3] = {b[4 * st + i], b[5 * st + i], b[6 * st + i]}, s = b[7 * st + i];
             if (row[i] >= 0) {
-                const s16 *r = &rot[(p->rot_first + (u32)row[i]) * 3u];
-                for (int k = 0; k < 3; k++) q[k] = (f32)r[k] / 32767.f;
+                const OskLeS16 *r = &rot[(p->rot_first + (u32)row[i]) * 3u];
+                for (int k = 0; k < 3; k++) q[k] = (f32)r[k].v / 32767.f;
                 const f32 w2 = 1.f - dot3(q, q);
                 q[3] = w2 > 0.f ? sqrtf(w2) : 0.f;
             }
@@ -483,16 +483,16 @@ static void joint(OskRagdoll *r, u32 i) {
     f32 rp[3], rc[3], g[3];
     if (d->joint == OSK_RAGJ_HINGE || d->joint == OSK_RAGJ_LIMITED) {
         f32 ap[3], ac[3], pp[3], pc[3];
-        qrot(p->q, d->axis_parent, ap);
-        qrot(c->q, d->axis_child, ac);
+        qrot(p->q, OSK_F3(d->axis_parent), ap);
+        qrot(c->q, OSK_F3(d->axis_child), ac);
         if (d->joint == OSK_RAGJ_HINGE) {
             f32 e[3];
             cross3(ap, ac, e);
             if (dot3(ap, ac) < 0.f) norm3(e);
             twist(p, c, e);
-            qrot(p->q, d->axis_parent, ap);
-            qrot(p->q, d->perp_parent, pp);
-            qrot(c->q, d->perp_child, pc);
+            qrot(p->q, OSK_F3(d->axis_parent), ap);
+            qrot(p->q, OSK_F3(d->perp_parent), pp);
+            qrot(c->q, OSK_F3(d->perp_child), pc);
             const f32 k = dot3(pc, ap);
             for (int j = 0; j < 3; j++) pc[j] -= ap[j] * k;
             limit(p, c, ap, pp, pc, d->limit[0], d->limit[1]);
@@ -500,8 +500,8 @@ static void joint(OskRagdoll *r, u32 i) {
             f32 e[3];
             cross3(ap, ac, e); /* the cone */
             if (norm3(e) > 1e-5f) limit(p, c, e, ap, ac, -d->limit[0], d->limit[0]);
-            qrot(c->q, d->axis_child, ac); /* the plane */
-            qrot(p->q, d->perp_parent, pp);
+            qrot(c->q, OSK_F3(d->axis_child), ac); /* the plane */
+            qrot(p->q, OSK_F3(d->perp_parent), pp);
             f32 s = dot3(ac, pp);
             s = s < -1.f ? -1.f : s > 1.f ? 1.f : s;
             const f32 phi = asinf(s), want = phi < d->limit[1] ? d->limit[1] : phi > d->limit[2] ? d->limit[2] : phi;
@@ -514,12 +514,12 @@ static void joint(OskRagdoll *r, u32 i) {
                     twist(c, p, (const f32[3]){-dd[0], -dd[1], -dd[2]});
                 }
             }
-            qrot(p->q, d->axis_parent, ap); /* round its own axis */
-            qrot(c->q, d->axis_child, ac);
+            qrot(p->q, OSK_F3(d->axis_parent), ap); /* round its own axis */
+            qrot(c->q, OSK_F3(d->axis_child), ac);
             f32 n[3] = {ap[0] + ac[0], ap[1] + ac[1], ap[2] + ac[2]};
             if (norm3(n) > 0.2f) {
-                qrot(p->q, d->perp_parent, pp);
-                qrot(c->q, d->perp_child, pc);
+                qrot(p->q, OSK_F3(d->perp_parent), pp);
+                qrot(c->q, OSK_F3(d->perp_child), pc);
                 const f32 kp = dot3(pp, n), kc = dot3(pc, n);
                 for (int j = 0; j < 3; j++) pp[j] -= n[j] * kp, pc[j] -= n[j] * kc;
                 if (norm3(pp) > 0.1f && norm3(pc) > 0.1f) limit(p, c, n, pp, pc, d->limit[3] - 0.2f, d->limit[4] + 0.2f);

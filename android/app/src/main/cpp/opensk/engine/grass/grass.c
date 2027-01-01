@@ -66,10 +66,15 @@ typedef struct TCache {
     u32 last_frame;
 } TCache;
 
+/* Two thirds of a square's plants stood there all at once when the player came within density_lod_distance of it. On the Amiga each
+ * plant has a distance of its own at which it fades in (grass_v's fade, blended: android/gles_core.c, k_thin_vs), those two thirds
+ * from THIN_FAR to THIN_NEAR, the others over the last part of the radius; and a square is one draw for each kind and not two. */
+#define THIN_FAR 0.f
 typedef struct Inst { /* expansion scratch */
     u16 type;
     u8 tier;               /* density LOD: 0 = kept at distance, 1 = near only */
     u8 shade;              /* GRAS colour range: vertex rgb * shade / 255 (255 = as authored) */
+    u8 cut;                /* Amiga (THIN_NEAR): 1 - how far this one is seen / the radius, * 127 */
     f32 m[12];
 } Inst;
 
@@ -81,7 +86,7 @@ static struct {
     const OskGrassHeader *h;
     const OskGrassType *types;
     const OskGrassSet *sets;
-    const u16 *list;
+    const OskLeU16 *list;
     const OskGrassCell *cells;
     GType gt[G_MAX_TYPES];
     u32 ntypes;
@@ -324,7 +329,7 @@ static void on_table(void *user, OskStreamId id, OskResult r, void *dst, u32 siz
     G.h = h;
     G.types = (const OskGrassType *)(mem + h->type_offset);
     G.sets = (const OskGrassSet *)(mem + h->set_offset);
-    G.list = (const u16 *)(mem + h->list_offset);
+    G.list = (const OskLeU16 *)(mem + h->list_offset);
     G.cells = (const OskGrassCell *)(mem + h->cell_offset);
     G.R = G.cfg.radius > 0 ? G.cfg.radius : (h->recommended_radius > 0.f ? h->recommended_radius : 2048.f);
     G.k = G.cfg.density_scale > 0 ? G.cfg.density_scale : 1.f;
@@ -394,7 +399,7 @@ static const OskTerrainHeader *terrain_get(s32 gx, s32 gy) {
 
 /* ---------------------------------------------------------------- expansion */
 static u32 ghash(u32 a, u32 b, u32 c) {
-    u32 v[3] = {a, b, c};
+    const OskLeU32 v[3] = {{a}, {b}, {c}};
     return (u32)osk_fnv1a64(v, sizeof v, OSK_FNV64_OFFSET);
 }
 static f32 gfrac(u32 h) { return (f32)(h & 0xFFFFFF) / 16777216.f; }
@@ -584,7 +589,7 @@ static int expand(const OskGrassCell *gc, u32 qi, const OskTerrainHeader *th, u3
             if (!slot_presence(th, q, slot, cx, cy, at)) continue;
             const OskGrassSet *set = &G.sets[si];
             for (u32 t = 0; t < set->count && t < 3 && (u32)set->first + t < G.h->list_count; t++) {
-                const u16 ti = G.list[set->first + t];
+                const u16 ti = G.list[set->first + t].v;
                 if (ti >= G.ntypes || !G.gt[ti].ok) continue;
                 const OskGrassType *gt = &G.types[ti];
                 u32 n = G_BLOCK_U / OSK_GRASS_SKYRIM_SPACING;
@@ -621,6 +626,7 @@ static int expand(const OskGrassCell *gc, u32 qi, const OskTerrainHeader *th, u3
                     Inst *in = &G.inst[ni++];
                     in->type = ti;
                     in->tier = gfrac(ghash(hp, 9, 10)) < G.cfg.far_density ? 0 : 1;
+                    in->cut = 0;
                     { /* brightness (0x46245f): the land's grey times 1 - colour range, give or take a quarter of the range */
                         const f32 cr = gt->color_range > 0.f ? (gt->color_range < 1.f ? gt->color_range : 1.f) : 0.f;
                         f32 br = terr_grey(&ts) * (1.f - cr + cr * 0.25f * (gfrac(ghash(hp, 11, 12)) * 2.f - 1.f));
@@ -820,6 +826,7 @@ static void chunk_build_group(u32 gi) {
         b->vertex_count = g->vcount;
         b->index_first = g->ifirst + a->index_count;
         b->index_count = g->icount - a->index_count;
+        if (THIN_FAR > 0.f) b->index_first = g->ifirst, b->index_count = g->icount; /* both, drawn instead of the first */
         a->material = b->material = (u16)gi;
         memcpy(a->sphere, h->sphere, sizeof a->sphere);
         memcpy(b->sphere, h->sphere, sizeof b->sphere);
@@ -887,6 +894,7 @@ static void chunk_build_instance(u32 gi, u32 ii) {
     const int vc = BS.vc;
     const f32 z0 = BS.z0, zs = BS.zs;
     const u32 shade = BS.dst[g->inst_first + ii].shade; /* GRAS colour range (255 = none) */
+    const u8 cut = BS.dst[g->inst_first + ii].cut;
     for (u32 v = 0; v < sm->vertex_count; v++) {
         const u8 *s0 = sv + (size_t)v * stride;
         const s16 *q = (const s16 *)s0;
@@ -898,7 +906,7 @@ static void chunk_build_instance(u32 gi, u32 ii) {
         }
         o->pos[3] = 0;
         for (int a = 0; a < 3; a++) o->nrm[a] = up[a];
-        o->nrm[3] = 0;
+        o->nrm[3] = (s8)cut;
         memcpy(o->uv, s0 + 12, 4);
         memcpy(o->col, s0 + 16, 4);
         if (shade < 255u)
@@ -1252,7 +1260,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
      * tier-0 blades); over the frame cap, thin the lowest-priority full chunks first, drop chunks only after that */
     u32 total = 0;
     for (u32 n = 0; n < nvis; n++) {
-        vis[n].far = G.cfg.density_lod_distance > 0.f && vis[n].rd > G.cfg.density_lod_distance;
+        vis[n].far = G.cfg.density_lod_distance > 0.f && vis[n].rd > (THIN_FAR > 0.f ? THIN_FAR : G.cfg.density_lod_distance);
         total += vis[n].far ? vis[n].c->tris_far : vis[n].c->tris;
     }
     for (u32 n = nvis; G.cfg.max_tris_drawn && total > G.cfg.max_tris_drawn && n-- > 1;)
@@ -1271,7 +1279,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
             continue;
         }
         u64 key = ((u64)OSK_PASS_ALPHA_TEST << OSK_SORT_PASS_SHIFT) | (u64)(u32)(t * 16777215.f);
-        for (u16 s = 0; s < c->nsub; s += (u16)(far ? 2 : 1)) {
+        for (u16 s = THIN_FAR > 0.f && !far; s < c->nsub; s += (u16)(far || THIN_FAR > 0.f ? 2 : 1)) {
             if (out->count >= out->capacity) break;
             OskDrawItem *it = &out->items[out->count++];
             memset(it, 0, sizeof *it); /* every field (tint, actor tint, sun shade, mask, snow, world, bones: none) */

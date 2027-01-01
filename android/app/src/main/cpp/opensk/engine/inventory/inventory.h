@@ -345,6 +345,7 @@ u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes *
 /* Consumables: drinks/eats one (potion, food, ingredient) or applies a poison to the equipped weapon.
  * Returns OSK_OK, OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable / no weapon equipped for poison). */
 OskResult osk_inv_use(u32 form);
+void osk_inv_set_found_fn(void (*fn)(u32 form, u32 mgef)); /* eating an ingredient has shown the player this effect of it */
 void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)); /* eaten or drunk: the effects that began */
 /* Advances active restore/damage/buff effects; adds this frame's health/magicka/stamina delta to delta[3]. Instant
  * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
@@ -376,6 +377,7 @@ typedef struct OskInvEnchBonuses {
     u8 pad[2];
 } OskInvEnchBonuses;
 
+int osk_inv_effect_school(void); /* while perks are asked about a potion or a worn enchantment: the actor value of its school, 0 none; else -1 */
 void osk_inv_ench_bonuses(OskInvEnchBonuses *out);       /* worn armor enchantments only */
 void osk_inv_consumable_bonuses(OskInvEnchBonuses *out); /* active timed potion/food buffs only */
 void osk_inv_total_bonuses(OskInvEnchBonuses *out);      /* worn armor enchantments + active consumable buffs */
@@ -474,7 +476,8 @@ typedef struct OskDressWho {
     const u32 *given;    /* what the player and scripts gave it besides: worn and taken up where it is better (osk_loot_given) */
     u32 given_n;
     u8 follows;          /* goes with the player: only then armour and clothes that were given are put on (anybody takes up a weapon) */
-    u32 outfit;          /* the OTFT a script gave it (Actor.SetOutfit) instead of its record's, 0 = none */
+    const u32 *on, *off; /* what scripts put on it, over what is there, and took off it (Actor.EquipItem, UnequipItem) */
+    u32 on_n, off_n;
 } OskDressWho;
 #define OSK_DRESS_WORN 24
 #define OSK_DRESS_HELD 3
@@ -490,11 +493,12 @@ typedef struct OskDress {
 /* Is there a weapon or something to wear among its levelled items? */
 int osk_items_levelled_gear(u32 npc);
 int osk_loot_dress(const OskDressWho *who, OskDress *out);
+void osk_loot_set_outfit_fn(u32 (*fn)(u32 ref)); /* the outfit scripts gave somebody (Actor.SetOutfit), 0 = its own: worn, and on its body */
 /* What a creature of that race looks like with one piece on: rows as OskDress.worn; the slots it takes in *covered. */
 u32 osk_items_worn_by(u32 armo, u32 race, int female, u32 (*out)[4], u32 cap, u32 *covered);
 /* Who the body is: inventory = whose things are on it (0: as osk_loot_resolve_npc has it, at `level`), base and entry where
  * its death item is looked for, and the weapon and shield it was seen with. Returns 0 when not known. */
-typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield, outfit; /* (as OskDressWho.outfit) */ } OskLootPerson;
+typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield; } OskLootPerson;
 typedef int (*OskLootPersonFn)(u32 ref, u32 base, OskLootPerson *out);
 void osk_loot_set_person_fn(OskLootPersonFn fn);
 
@@ -518,6 +522,7 @@ typedef void (*OskLootExtraFn)(u32 ref, OskInventory *inv, u32 *seed);
 void osk_loot_set_extra(OskLootExtraFn fn);
 /* The same in an encounter zone (kept with the contents). */
 OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zone);
+void osk_loot_peek(u32 ref, u32 base, u32 kind, OskInventory *out); /* what opening it now would find, without opening it */
 /* Encounter zones (ECZN) and levelled actors. The level that counts in a zone: the player's between the zone's minimum and
  * maximum (0 = none); below the minimum still the player's when the zone says so. zone 0 or unknown: player_level. */
 struct OskRecEczn;
@@ -541,6 +546,8 @@ void osk_loot_give(u32 ref, u32 form, s32 n, int dead);
 u32 osk_loot_given(u32 ref, u32 *form, u32 cap);
 int osk_loot_laid(u32 ref, u32 form);
 /* Somebody was robbed of something worn or held: what is gone is not on the body any more, now and after a load. */
+/* The pieces of the outfit somebody whose things are open was given by its record (ExtraOutfitItem). Returns how many. */
+u32 osk_loot_outfit(u32 ref, u32 *form, u32 cap);
 void osk_loot_rob(u32 ref);
 int osk_loot_robbed(u32 ref);         /* 2 = that was said, 1 = it has not all it had perhaps (it was gone through), 0 no */
 int osk_loot_has(u32 ref, u32 form);  /* this thing, tempered or not, is there (or nobody has looked yet) */
@@ -677,6 +684,7 @@ void osk_witems_set_box_fn(int (*fn)(u32 cell_id, u32 ref_index, u32 ref, f32 mn
 int osk_witems_is_taken(u32 ref);
 /* Taken and no longer in the world. A picked OSK_WUSE_PLANT is taken but stands (known once its cell is indexed). */
 int osk_witems_is_gone(u32 ref);
+void osk_witems_stands(u32 ref); /* this one, taken or not, is such a plant though no cell holds it (a script put it there) */
 /* Nearest pickable along the ray within reach that is not behind an occluder: `occluder` = distance of the first
  * static-collision hit along the ray (pass a large value when unknown); hits within max(1.5 r, 40) units before the
  * target's centre do not occlude (its own collision, the cart / basket / shelf it lies in). Items, containers and
@@ -690,6 +698,11 @@ s32 osk_witems_take_to(const OskWorldItemTarget *t, OskInventory *inv); /* someb
 void osk_witems_set_taken(u32 ref, int taken);
 u32 osk_witems_taken_count(void);
 u32 osk_witems_revision(void);            /* changes when the taken set changes (app re-evaluates world masks) */
+/* A script puts one of the player's `item` into the world as the reference `ref` (ObjectReference.DropObject: a weapon on its rack): the
+ * one he holds, or any. What it was - improved, enchanted, named - it is again when somebody takes it, this one. 0 = he has none. */
+#define OSK_WITEMS_PUT_MAX 256 /* so many that are more than their record says */
+int osk_witems_put_ref(u32 ref, u32 item);
+u32 osk_witems_put_form(u32 ref);         /* the form such a one is, 0 = as its base */
 /* Drops count of a player stack on the ground in front of the player (osk_witems_set_player). Quest items stay.
  * Returns the count dropped. Dropped piles are pickable, drawn by the app and saved. */
 s32 osk_witems_drop(u32 stack_idx, s32 count);

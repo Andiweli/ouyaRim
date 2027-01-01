@@ -67,6 +67,8 @@ typedef struct OskGfxConfig {
     f32 gov_base_ms;          /* governor model constant (0 = default 7.2 ms) */
     f32 gov_auto_ms;          /* closed loop on the display's timing up to this budget (0 = fixed) */
     f32 gov_max_px, gov_lod_max; /* governor radius ceiling / LOD multiplier ceiling (0 = defaults 6 px, x2) */
+    u32 boot_cdram_bytes;     /* CDRAM that something else has until osk_gfx_boot_over (the film before the title): the
+                                 second CDRAM pool, made of what is free after init, is made there instead */
 } OskGfxConfig;
 
 enum {
@@ -75,6 +77,9 @@ enum {
 };
 
 OskResult osk_gfx_init(const OskGfxConfig *cfg);
+/* Game thread, before the first frame, when boot_cdram_bytes was given: puts the renderer's own black picture on the screen,
+ * calls `give_back` for the other one's memory and makes the second CDRAM pool. */
+void osk_gfx_boot_over(void (*give_back)(void));
 void osk_gfx_shutdown(void);
 
 /* Function table for the asset layer (engine/asset); see common/gpu_api.h. */
@@ -229,12 +234,12 @@ void osk_gfx_set_sky_statics(const OskSkyStaticDraw *draws, u32 count);
 
 /* Weather the renderer animates by itself (gfx_weather.c): the wind sways the grass (Skyrim's grass wind, frame row
  * OSK_F_GRASS_WIND) and the weather's particles (its SPGD record) fall around the camera as in Skyrim, drawn after the
- * translucent pass; nothing indoors, on the maps or under cover. Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, precip).
+ * translucent pass; nothing indoors, on the maps or below what `roof` knows. Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, precip).
  * Never called: a light breeze, no precipitation. */
 typedef struct OskGfxWeather {
     f32 wind_dir[2];   /* unit xy the wind blows towards */
     f32 wind_speed;    /* 0..1 */
-    f32 cover;         /* 0 open sky .. 1 under a roof / overhang (the producer's upward ray, eased) */
+    f32 cover;         /* 0 .. 1: nothing falls at all (indoors) */
     /* The weather's SPGD (records:SPGD). spgd_type < 0 (or a zero-filled struct with precip 0): nothing falls. */
     f32 precip;        /* 0..1: how much of it falls (a weather coming or going) */
     s32 spgd_type;     /* OSK_SPGD_RAIN 0 / OSK_SPGD_SNOW 1, -1 none */
@@ -246,6 +251,7 @@ typedef struct OskGfxWeather {
     f32 spgd_subtex[2];   /* columns, rows of it (SPGD DATA @28, @32; 0 = 1); each particle shows one cell */
     f32 spgd_rotation[2]; /* rotation velocity (degrees / s), initial rotation range (degrees) */
     f32 spgd_swing;       /* how far a flake swings round its place (centre offset max - min, units) */
+    const struct OskRoofMap *roof; /* what stands above each spot (env/roof_map.h), read while drawing; NULL = nothing does */
 } OskGfxWeather;
 void osk_gfx_set_weather(const OskGfxWeather *w);
 
@@ -307,13 +313,17 @@ void osk_gfx_set_water_night(f32 night);
 void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span, f32 strength, u32 gen);
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list);
 int osk_gfx_shadow_wants_casters(void); /* bitmask: OSK_SH_WANT_MOVERS | OSK_SH_WANT_STATIC */
-/* The OpenGL renderers have no shadow map. They draw a picture of the land's shade now and then (android/gles_shade.c): where it
- * wants the casters from, and how much sun (0..1) there is at a place. */
+/* The OpenGL renderers have no shadow map. The Amiga's draws a picture of the land's shade now and then (android/gles_shade.c):
+ * where it wants the casters from, and how much sun (0..1) there is at a place. */
 void osk_gfx_shadow_area(OskFrameView *view);
 f32 osk_gfx_sun_at(const f32 p[3]);
 void osk_gfx_set_thing_shadows(int on);
+void osk_gfx_set_smooth(int on); /* Amiga: the edges in the finished picture of the world smoothed (FXAA), below the texts */
+void osk_gfx_set_screen(int vsync, int msaa); /* Amiga: from the next picture on; the first call only says how it began */
+int osk_gfx_screen_failed(void); /* once after a change that was not carried out: 1 it needs a new start, 2 the library refused it */
 void osk_gfx_set_shadow_quality(u32 quality);
-/* The settings menu's switch. live = people's shadows are drawn anew in every frame (quality 4), for modes of 30 fps.
+/* The settings menu's switch. live = the shadows of what moves are drawn anew in every frame (quality 4), for modes of 30 fps; in every
+ * second one while the governor has to leave things out.
  * ux0:data/opensk/shadow_quality.txt (0..4) wins over it. */
 void osk_gfx_set_shadows(int on, int live);
 

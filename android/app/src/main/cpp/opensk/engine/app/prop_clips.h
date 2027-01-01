@@ -27,7 +27,7 @@
 
 typedef struct PropClipSrc {
     const OskRecPropModel *model;
-    const u32 *lists;           /* 'PCLP': all of them */
+    const OskLeU32 *lists;           /* 'PCLP': all of them */
     u32 list_count;
     const char *pool;           /* 'PCLS' */
     u32 pool_size;
@@ -76,7 +76,9 @@ static inline int prop_clip_parts(const PropClipSrc *s, const OskRecPropClip *op
         u32 at = 0;
         node[p] = NULL;
         for (u32 i = 0; n && i < open->node_count && i < 256u; i++) {
-            const f32(*k)[7] = n[i].key, (*d)[7] = s->door_key[p];
+            const f32(*d)[7] = s->door_key[p];
+            f32 k[OSK_PROP_KEYS][7];
+            osk_le32_copy(k, n[i].key, sizeof k);
             f32 off = 0.f;
             if (used[i >> 5] >> (i & 31u) & 1u || !prop_clip_near(k[0], d[back ? OSK_DOOR_KEYS - 1u : 0]) ||
                 !prop_clip_near(k[OSK_PROP_KEYS - 1u], d[back ? 0 : OSK_DOOR_KEYS - 1u]))

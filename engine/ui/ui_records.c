@@ -26,7 +26,7 @@ u32 osk_ui_journal_objectives(OskQuestSys *qs, u32 quest, OskUiJournalObjective 
         if (st < 0 || !(st & OSK_QOBJ_DISPLAYED)) continue;
         out[n].index = o[i].index;
         out[n].state = (u8)st;
-        osk_quest_objective_text(qs, quest, o[i].index, text, sizeof text); /* <Alias=X> -> filled names */
+        osk_quest_objective_line(qs, quest, o[i].index, text, sizeof text); /* <Alias=X> -> filled names */
         osk_ui_sanitize(out[n].text, sizeof out[n].text, text);
         if (!out[n].text[0]) snprintf(out[n].text, sizeof out[n].text, "OBJECTIVE %u", (unsigned)o[i].index);
         n++;

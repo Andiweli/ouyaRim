@@ -24,6 +24,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_COLEXT_MAGIC OSK_FOURCC('O', 'S', 'K', 'X')
 #define OSK_COLEXT_VERSION 1
@@ -58,5 +59,7 @@ OSK_STATIC_ASSERT(sizeof(OskColShapeExt) == 64, "OskColShapeExt size");
 static inline u64 osk_collision_key(u64 mesh_key) {
     return osk_synth_key(OSK_ASSET_COLLISION, (u32)mesh_key, (u32)(mesh_key >> 32), 0);
 }
+
+#include <osk/le_end.h>
 
 #endif

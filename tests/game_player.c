@@ -353,6 +353,50 @@ static void test_terrain_walk_and_water(void) {
     CHECK(q.swimming);
     CHECK_NEAR(q.pos[2], -s.swim_depth, 1);
 
+    /* he climbs out over an edge a step above the water, and stays in before a higher one or without room on it */
+    for (int k = 0; k < 3; k++) {
+        const f32 top = k == 1 ? 60.f : 5.f;
+        OskCollisionWorld *quay = test_world();
+        osk_collision_add_terrain_heights(quay, 0, 0, bed, NULL);
+        osk_collision_set_water(quay, 0, 0, 0);
+        f32 q0[3] = {500, 1300, top}, q1[3] = {1500, 1300, top}, q2[3] = {1500, 3000, top}, q3[3] = {500, 3000, top}, l0[3] = {500, 1300, -400}, l1[3] = {1500, 1300, -400};
+        test_quad(quay, q0, q1, q2, q3, 1);
+        test_quad(quay, l0, l1, q1, q0, 2);
+        if (k == 2) {
+            f32 c0[3] = {500, 1250, 70}, c1[3] = {1500, 1250, 70}, c2[3] = {1500, 3000, 70}, c3[3] = {500, 3000, 70};
+            test_quad(quay, c0, c1, c2, c3, 3);
+        }
+        OskPlayer c;
+        osk_player_init(&c, &s, drop, 0);
+        test_run(&c, NULL, 300, 1.0f / 60, quay);
+        CHECK(c.swimming);
+        OskInput fwd = test_forward(0);
+        fwd.ly = -1.f;
+        test_run(&c, &fwd, 240, 1.0f / 60, quay);
+        printf("quay %d: at %.0f %.0f, swims %d stands %d\n", k, (double)c.pos[1], (double)c.pos[2], c.swimming, c.grounded);
+        if (k == 0) CHECK(c.grounded && !c.swimming && c.pos[1] > 1300);
+        else CHECK(c.swimming && c.pos[1] < 1300);
+    }
+    /* a rim under the water he would step over on foot stops no swimmer; one too high to climb out over does */
+    for (int high = 0; high < 2; high++) {
+        OskCollisionWorld *rim = test_world();
+        const f32 top = high ? s.step_height + 30.f : -s.swim_depth + 27.f;
+        const f32 r0[3] = {0, 1200, -1000}, r1[3] = {3000, 1200, -1000}, r2[3] = {3000, 1200, top}, r3[3] = {0, 1200, top},
+                  r4[3] = {3000, 3000, top}, r5[3] = {0, 3000, top};
+        osk_collision_add_terrain_heights(rim, 0, 0, bed, NULL);
+        osk_collision_set_water(rim, 0, 0, 0);
+        test_quad(rim, r0, r1, r2, r3, 1);
+        test_quad(rim, r3, r2, r4, r5, 1);
+        OskPlayer sw;
+        const f32 in_pool[3] = {1000, 1000, -s.swim_depth};
+        osk_player_init(&sw, &s, in_pool, 0);
+        test_run(&sw, NULL, 60, 1.0f / 60, rim);
+        CHECK(sw.swimming);
+        const OskInput on = test_forward(1);
+        test_run(&sw, &on, 120, 1.0f / 60, rim);
+        CHECK(high ? sw.pos[1] < 1200.f && sw.swimming : sw.pos[1] > 1300.f && !sw.swimming && sw.grounded);
+    }
+
     /* a placed water is no deeper than the first solid thing under it: dry below a ledge, but not for who swims there */
     OskCollisionWorld *pool = test_world();
     osk_collision_add_terrain_heights(pool, 0, 0, bed, NULL);
@@ -704,29 +748,50 @@ static void test_landing_vz_jump_delay_and_unsupported(void) {
     osk_player_update(&jp, &j_in, 1.0f / 60, w);
     CHECK(jp.jumped);
 
-    /* 3. Unsupported-ground cast (fUnsupportCastLength = 70 u, fUnsupportedGravMult = 4.0):
-     * walking off a cliff without jumping pulls down crisply (faster than 1.35x jump fall). */
+    /* 3. Off a high edge he falls as after a jump, with 1.35 times gravity (issue #223: 4 times, he plummeted); measured in the
+     * original from Valtheim's bridge: 927 u/s2 from the first moment, and the speed he ran at kept. */
     OskCollisionWorld *cliff = test_world();
-    test_floor(cliff, -500, -500, 500, 100, 300); /* high ledge ending at y = 100 */
-    test_floor(cliff, -500, -500, 500, 1000, 0);  /* lower ground 300 u below */
-    OskPlayer step_off = spawn((const f32[3]){ 0, 80, 300.5f }, cliff);
+    test_floor(cliff, -500, -500, 500, 100, 5000); /* high ledge ending at y = 100 */
+    test_floor(cliff, -500, -500, 500, 4000, 0);
+    OskPlayer step_off = spawn((const f32[3]){ 0, 80, 5000.5f }, cliff);
     OskInput fwd = test_forward(1);
-    int left_ledge = 0;
-    f32 drop_after_10 = 0.f;
-    int air_frames = 0;
-    for (int i = 0; i < 60; i++) {
+    f32 z0 = 0.f, y0 = 0.f, vz0 = 0.f;
+    int air = 0;
+    for (int i = 0; i < 400 && air < 121; i++) {
         osk_player_update(&step_off, &fwd, 1.0f / 60, cliff);
-        if (!step_off.grounded) {
-            if (!left_ledge) left_ledge = 1;
-            air_frames++;
-            if (air_frames == 10) {
-                drop_after_10 = 300.5f - step_off.pos[2];
-                break;
-            }
-        }
+        if (step_off.grounded) continue;
+        if (!air++) z0 = step_off.pos[2], y0 = step_off.pos[1], vz0 = step_off.vel[2];
+        const f32 t = (f32)(air - 1) / 60.f, z = z0 + vz0 * t - 0.5f * 1.35f * 686.7f * t * t;
+        if (fabsf(step_off.pos[2] - z) > 6.f + 0.01f * (z0 - z)) { printf("falls: %d frames, %.1f, should be %.1f\n", air, (double)step_off.pos[2], (double)z); CHECK(0); break; }
     }
-    /* At 10 substeps (t = 10/60 s): 1.35*g gives 0.5*927*(1/6)^2 = 12.9 u; 4.0*g gives 0.5*2746.8*(1/6)^2 = 38.2 u */
-    CHECK(left_ledge && drop_after_10 > 25.f);
+    CHECK(air == 121 && step_off.vel[2] < -1800.f && step_off.pos[1] - y0 > 2.f * 300.f);
+    /* no top speed that shows: 3.5 s make 3,240 u/s and more */
+    OskPlayer deep = spawn((const f32[3]){ 0, 80, 5000.5f }, cliff);
+    deep.pos[1] = 2000.f, deep.pos[2] = 12000.f, deep.grounded = 0;
+    test_run(&deep, NULL, 210, 1.0f / 60, cliff);
+    CHECK(deep.vel[2] < -3200.f);
+    /* 4. With ground just below, a step down, he is held down to it */
+    OskCollisionWorld *curb = test_world();
+    test_floor(curb, -500, -500, 500, 100, 60);
+    test_floor(curb, -500, -500, 500, 4000, 0);
+    OskPlayer down = spawn((const f32[3]){ 0, 80, 60.5f }, curb);
+    int off = 0;
+    for (int i = 0; i < 120; i++) {
+        osk_player_update(&down, &fwd, 1.0f / 60, curb);
+        off += !down.grounded;
+    }
+    CHECK(down.grounded && off <= 16); /* sqrt(2 * 60 / 2747) = 0.21 s */
+    /* 5. In the air he goes where the stick points, as fast as he runs, within 0.2 s, and hangs still when it is let go */
+    OskPlayer st = spawn(origin, flat());
+    OskInput up = {0};
+    up.pressed = s.btn_jump;
+    osk_player_update(&st, &up, 1.0f / 60, flat());
+    CHECK(st.jumped);
+    for (int i = 0; i < 12; i++) osk_player_update(&st, &fwd, 1.0f / 60, flat());
+    CHECK(!st.grounded && st.vel[1] > 330.f);
+    up.pressed = 0;
+    for (int i = 0; i < 12; i++) osk_player_update(&st, &up, 1.0f / 60, flat());
+    CHECK(!st.grounded && fabsf(st.vel[1]) < 8.f);
 }
 
 /* Skyrim LE drowning: 20 s of breath, then fActorSwimBreathDamage 0.08 x maximum health per second */

@@ -5,7 +5,8 @@
 find_package(ZLIB REQUIRED)
 file(GLOB osk_anim_rt_srcs CONFIGURE_DEPENDS ${OSK_ROOT}/engine/anim/*.c)
 set(osk_anim_tool_srcs ${OSK_ROOT}/tools/oskc/hkx.cpp ${OSK_ROOT}/tools/oskc/hkx_bsa.cpp ${OSK_ROOT}/tools/oskc/anim_build.cpp
-    ${OSK_ROOT}/tools/oskc/anim_motion.cpp ${OSK_ROOT}/tools/oskc/bsa.cpp ${OSK_ROOT}/tools/oskc/nif.cpp ${OSK_ROOT}/tools/oskc/pak_read.cpp ${OSK_ROOT}/tools/oskc/util.cpp)
+    ${OSK_ROOT}/tools/oskc/anim_motion.cpp ${OSK_ROOT}/tools/oskc/bsa.cpp ${OSK_ROOT}/tools/oskc/dds_se.cpp ${OSK_ROOT}/tools/oskc/lz4_frame.cpp ${OSK_ROOT}/tools/oskc/nif_se.cpp ${OSK_ROOT}/tools/oskc/nif.cpp ${OSK_ROOT}/tools/oskc/pak_read.cpp ${OSK_ROOT}/tools/oskc/util.cpp
+    ${OSK_ROOT}/tools/oskc/plugin_list.cpp ${OSK_ROOT}/tools/oskc/esm_reader.cpp ${OSK_ROOT}/tools/oskc/esm_se.cpp ${OSK_ROOT}/tools/oskc/strings_table.cpp)
 
 foreach(t hkx runtime chars4) # chars4: T-CHARS4 extended (beast) skeletons + creature anim-set table
   osk_add_test(test_anim_${t} anim_${t}_test.cpp ${osk_anim_tool_srcs} ${osk_anim_rt_srcs} LIBS ZLIB::ZLIB)

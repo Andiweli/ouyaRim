@@ -339,7 +339,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     std::vector<const Record *> quests, scenes, smnodes, vtyps, dials, packs, flsts;
     std::map<u32, OskRecInfoSound> models; // SOPM: output models
     std::unordered_map<u32, u32> branch_flags, branch_start;
-    std::map<u32, std::vector<u32>> topic_infos;  // DIAL -> INFOs (winner occurrences, file order, merged)
+    std::map<u32, std::vector<u32>> topic_infos;  // DIAL -> INFOs (in the topic's order)
     std::unordered_map<u32, u32> info_topic;
     u32 cur_dial = 0;
     for (const Record &r : lo.records()) {
@@ -347,10 +347,27 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         bool win = lo.winner(r.form_id) == &r && !r.deleted();
         if (r.type == T_INFO) {
             if (!cur_dial) continue;
-            if (!info_topic.count(r.form_id)) {
-                info_topic[r.form_id] = cur_dial;
-                topic_infos[cur_dial].push_back(r.form_id);
+            // A later plugin may put a line under another topic: Hearthfire takes the town houses' "Bedroom furnishings" for
+            // the children's bedrooms, and a spouse's "let's live in Whiterun" for its own homes.
+            const auto [was, first] = info_topic.try_emplace(r.form_id, cur_dial);
+            const bool fresh = first || was->second != cur_dial;
+            if (!first && fresh) {
+                std::vector<u32> &old = topic_infos[was->second];
+                old.erase(std::remove(old.begin(), old.end(), r.form_id), old.end());
+                was->second = cur_dial;
             }
+            // Its place in the topic (TESV.exe 0x57cf90): without a PNAM at the end, after the line the PNAM names, or first when
+            // that is 0 or no line of the topic. The DLCs put theirs between the base game's (the courier's letters before "That's all").
+            std::vector<u32> &in = topic_infos[cur_dial];
+            const Subrecord *prev = !r.deleted() && lo.read(r, d) ? d.find(tag("PNAM")) : nullptr;
+            if (!prev || prev->size < 4) {
+                if (fresh) in.push_back(r.form_id);
+                continue;
+            }
+            if (!fresh) in.erase(std::find(in.begin(), in.end(), r.form_id));
+            const u32 after = rd32(prev->data) ? lo.resolve(r.plugin, rd32(prev->data)) : 0;
+            const auto at = std::find(in.begin(), in.end(), after);
+            in.insert(after && at != in.end() ? at + 1 : in.begin(), r.form_id);
             continue;
         }
         if (!win) continue;

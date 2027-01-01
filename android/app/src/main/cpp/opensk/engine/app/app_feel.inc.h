@@ -110,7 +110,9 @@ static int feel_aside(const f32 p[3], const f32 to[3], f32 *yaw) {
 static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
     const f32 *p = from;
     f32 nz;
-    if (osk_nav_locate(from, &nz) && fabsf(nz - from[2]) > 80.f) return 0; /* (the floor under the one he stands on: Forelhost's shaft) */
+    const int on_map = osk_nav_locate(from, &nz);
+    if (on_map && fabsf(nz - from[2]) > 80.f) return 0; /* (the floor under the one he stands on: Forelhost's shaft) */
+    if (!on_map && n && pts[0][2] - from[2] > 60.f) return 0; /* (beside the map and below it: in the water round Apocrypha's halls) */
     for (u32 i = 0; i < n; i++) { /* (its first leg is on his side of the wall: a corner beside the doorway belongs to the next room's floor, Windhelm's palace) */
         const f32 e[3] = {pts[i][0] - from[0], pts[i][1] - from[1], pts[i][2] - from[2]}, l = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
         if (l < 60.f) continue;
@@ -143,6 +145,7 @@ static int feel_start(const f32 goal[3]) {
     same = feel_dist(last_from, A.player.pos) < 400.f && feel_dist(last_goal, goal) < 600.f ? same + 1u : 0;
     memcpy(last_from, A.player.pos, 12), memcpy(last_goal, goal, 12);
     const int strict = same >= 2u || s_feel_all;
+    const f32 close = same % 4u == 3u ? 45.f : 125.f; /* (and all but there was not past what holds him: a root of Neloth's tower) */
     if (!A.col) return 0;
     FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(2u * FEEL_NODES, sizeof(s32));
     FEEL.nn = FEEL.nopen = FEEL.len = FEEL.at = 0;
@@ -175,7 +178,7 @@ static int feel_start(const f32 goal[3]) {
                     for (u32 b = FEEL.nrest; b-- > 0 && found < 0;)
                         if (hypotf(q[0] - FEEL.rest[b][0], q[1] - FEEL.rest[b][1]) < 25.f && fabsf(q[2] - FEEL.rest[b][2]) < 20.f) found = k, back_on = b + 1u;
                     if (found >= 0) break;
-                    if (hypotf(q[0] - goal[0], q[1] - goal[1]) < 125.f && fabsf(q[2] - goal[2]) < (goal[2] > q[2] ? 170.f : 110.f)) found = k;
+                    if (hypotf(q[0] - goal[0], q[1] - goal[1]) < close && fabsf(q[2] - goal[2]) < (goal[2] > q[2] ? 170.f : 110.f)) found = k;
                     else if (!strict && !(++asked & 7u)) { /* (where the map leads on from) */
                         const u32 np = osk_nav_find_path(q, goal, pts, OSK_NAV_MAX_PATH);
                         if (np && !osk_nav_gated() && feel_dist(pts[np - 1], goal) < 150.f && feel_walks(q, pts, np)) found = k;

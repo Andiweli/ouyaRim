@@ -33,9 +33,10 @@ void osk_q_location_set_cleared(OskQuestSys *qs, u32 loc, int on) {
 }
 int osk_quest_location_clearable(const OskQuestSys *qs, u32 loc) {
     const OskRecLctn *l = loc && qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
-    const u32 *kw = l ? osk_q_list(qs->t.lctn, l->keywords, 1) : NULL, want = osk_rec_dobj(OSK_DOBJ_KEYWORD_CLEARABLELOCATION);
+    const OskLeU32 *kw = l ? osk_q_list(qs->t.lctn, l->keywords, 1) : NULL;
+    const u32 want = osk_rec_dobj(OSK_DOBJ_KEYWORD_CLEARABLELOCATION);
     for (u32 i = 0; l && i < l->keywords.count; i++)
-        if (kw[i] == want) return 1;
+        if (kw[i].v == want) return 1;
     return 0;
 }
 int osk_quest_location_shows_cleared(const OskQuestSys *qs, u32 loc) { return osk_quest_location_cleared(qs, loc, 1) && osk_quest_location_clearable(qs, loc); }
@@ -46,14 +47,14 @@ void osk_q_boss_state(OskQuestSys *qs, u32 ref) { /* it died, or lives again */
     const u32 *key = (const u32 *)((const u8 *)h + h->keys_offset);
     for (u32 i = 0; i < h->count; i++) {
         const OskRecLctn *l = (const OskRecLctn *)((const u8 *)h + h->rows_offset) + i;
-        const u32 *e = osk_q_list(qs->t.lctn, l->refs, 2);
+        const OskLeU32 *e = osk_q_list(qs->t.lctn, l->refs, 2);
         int of = 0;
         u32 all = 0, dead = 0;
         for (u32 k = 0; k < l->refs.count; k++) {
-            if (e[2 * k] != boss) continue;
-            of |= e[2 * k + 1] == ref;
-            if (osk_quest_ref_disabled(qs, e[2 * k + 1])) continue;
-            all++, dead += osk_q_ref_dead(qs, e[2 * k + 1]) != 0;
+            if (e[2 * k].v != boss) continue;
+            of |= e[2 * k + 1].v == ref;
+            if (osk_quest_ref_disabled(qs, e[2 * k + 1].v)) continue;
+            all++, dead += osk_q_ref_dead(qs, e[2 * k + 1].v) != 0;
         }
         if (!of || !all) continue;
         const int now = dead >= all;
@@ -75,9 +76,9 @@ static f32 hours(const OskQuestSys *qs, int cleared) {
     return cleared ? osk_quest_game_setting_f(qs, "iHoursToRespawnCellCleared", 720.f) : osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f);
 }
 f32 osk_quest_cell_reset_hours(const OskQuestSys *qs, u32 cell, u32 world, s32 gx, s32 gy, u32 *zone) {
-    const u32 *z = qs->t.czon ? (const u32 *)osk_rec_find(qs->t.czon, cell) : NULL;
-    if (!z && qs->t.czon && world) z = (const u32 *)osk_rec_find(qs->t.czon, world);
-    *zone = z ? *z : 0;
+    const OskLeU32 *z = qs->t.czon ? (const OskLeU32 *)osk_rec_find(qs->t.czon, cell) : NULL;
+    if (!z && qs->t.czon && world) z = (const OskLeU32 *)osk_rec_find(qs->t.czon, world);
+    *zone = z ? z->v : 0;
     if (zone_flags(qs, *zone) & OSK_ECZN_F_NEVER_RESETS) return 0.f;
     const f32 at[3] = {((f32)gx + 0.5f) * OSK_CELL_SIZE, ((f32)gy + 0.5f) * OSK_CELL_SIZE, 0.f};
     u32 loc = world ? osk_quest_exterior_location(qs, world, gx, gy) : qs->wf.location ? qs->wf.location(qs->wf.user, at, 0, cell) : 0;
@@ -180,7 +181,7 @@ u32 osk_quest_people_reset(OskQuestSys *qs, u32 cell, u32 world, s32 gx, s32 gy,
  * once; the things in it are when somebody comes in the next time (OSK_QDO_CELL_RESET). */
 u32 osk_quest_ref_home_cell(OskQuestSys *qs, u32 ref) {
     const OskRecRefLoc *l = qs && ref ? osk_q_refl(qs, ref) : NULL;
-    return !l ? 0 : l->cell || !l->world ? l->cell : qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, l->world, l->pos) : 0;
+    return !l ? 0 : l->cell || !l->world ? l->cell : qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, l->world, OSK_F3(l->pos)) : 0;
 }
 static u32 player_cell(OskQuestSys *qs) {
     f32 p[3];

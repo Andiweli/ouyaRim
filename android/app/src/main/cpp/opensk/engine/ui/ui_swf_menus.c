@@ -11,6 +11,7 @@
 #include "game/favorites.h"
 #include "game/num.h"
 #include "game/perks.h"
+#include "game/play_perks.h"
 #include "game/skills.h"
 #include "game/stats.h"
 #include "inventory/inventory.h"
@@ -91,16 +92,16 @@ static void effects_text(const OskItemInfo *it, char *out, u32 cap) {
         if (out[0]) return;
     }
     if (!it->effect_count && (it->kind == OSK_ITEM_WEAPON || it->kind == OSK_ITEM_ARMOR)) {
-        ui_effects_text(e, ui_ench_effects(ui_item_ench(it->form), e, OSK_ARRAY_COUNT(e)), out, cap);
+        ui_effects_text(ui_item_ench(it->form), e, ui_ench_effects(ui_item_ench(it->form), e, OSK_ARRAY_COUNT(e)), out, cap);
         return;
     }
     const u32 spell = it->kind == OSK_ITEM_SCROLL ? osk_item_base(it->form) : taught_spell(it);
     if (spell) {
-        ui_effects_text(e, ui_spell_effects(spell, e, OSK_ARRAY_COUNT(e)), out, cap);
+        ui_effects_text(spell, e, ui_spell_effects(spell, e, OSK_ARRAY_COUNT(e)), out, cap);
         return;
     }
     for (u32 i = 0; i < it->effect_count; i++) e[i] = (UiEffect){it->effects[i].mgef, it->effects[i].magnitude, 0, it->effects[i].duration};
-    ui_effects_text(e, it->effect_count, out, cap);
+    ui_effects_text(made ? 0 : it->form, e, it->effect_count, out, cap);
 }
 
 static f32 worn_armor(u32 biped) { /* rating of what wearing this would replace */
@@ -327,7 +328,7 @@ static int traded(const OskInvStack *s, int cont) { /* merchants show neither th
     if (cont && !b->own) return 1;
     osk_items_get(s->form, &it);
     const char type[5] = {(char)it.fourcc, (char)(it.fourcc >> 8), (char)(it.fourcc >> 16), (char)(it.fourcc >> 24), 0};
-    if (cont) return !osk_inv_quest_item(s) && it.value > 0 && !(s->flags & OSK_INVF_EQUIPPED) && (!b->list || ui_item_in_list(osk_item_base(s->form), type, b->list) != !!b->not_list);
+    if (cont) return !osk_inv_quest_item(s) && it.value > 0 && ui_inv_kept(s, 1) < s->count && (!b->list || ui_item_in_list(osk_item_base(s->form), type, b->list) != !!b->not_list);
     const int stolen = (s->flags & OSK_INVF_STOLEN) != 0;
     const int invested = b->invested || (W.ctx && W.ctx->barter_invested && W.ctx->barter_invested(b->chest));
     const int can_fence = ui_has_perk_cb(NULL, OSK_PERK_FENCE) && invested;
@@ -337,12 +338,18 @@ static int traded(const OskInvStack *s, int cont) { /* merchants show neither th
     if (!b->list || ui_has_perk_cb(NULL, OSK_PERK_MERCHANT)) return 1;
     return ui_item_in_list(osk_item_base(s->form), type, b->list) != !!b->not_list;
 }
+static s32 offered(const OskInvStack *s) { /* so many of what the container has are to be had */
+    if (V.barter) return s->count - ui_inv_kept(s, ui_inv_barter()->own);
+    const int may = !V.pickpocket || (W.ctx && W.ctx->perks ? osk_pperk_can_steal_worn(W.ctx->perks, V.pp_target_ref, osk_item_base(s->form))
+                                                            : ui_has_perk_cb(NULL, s->kind == OSK_ITEM_ARMOR ? OSK_PERK_PERFECT_TOUCH : OSK_PERK_MISDIRECTION));
+    return s->count - ui_inv_kept(s, !may);
+}
 static u32 rows_of(const OskInventory *inv, Row *out, int cont) {
     static u16 idx[OSK_INV_PLAYER_CAP];
     const u32 all = osk_inv_list(inv, OSK_ICAT_ALL, idx, OSK_ARRAY_COUNT(idx));
     u32 n = 0;
     for (u32 i = 0; i < all; i++)
-        if ((!V.barter || traded(&inv->s[idx[i]], cont)) && (!V.gift || ui_gift_takes(&inv->s[idx[i]]))) out[n++] = (Row){idx[i], (u16)cont};
+        if ((!V.barter || traded(&inv->s[idx[i]], cont)) && (!V.gift || ui_gift_takes(&inv->s[idx[i]])) && (!cont || offered(&inv->s[idx[i]]) > 0)) out[n++] = (Row){idx[i], (u16)cont};
     s_sort = inv;
     qsort(out, n, sizeof *out, by_name);
     return n;
@@ -351,6 +358,10 @@ static const OskInvStack *stack_of(int row) {
     if (row < 0 || row >= (int)V.n) return NULL;
     const OskInventory *inv = V.row[row].cont ? V.cont : osk_inv_player();
     return inv && V.row[row].idx < inv->n ? &inv->s[V.row[row].idx] : NULL;
+}
+static s32 count_of(int row) { /* as the list shows it */
+    const OskInvStack *s = stack_of(row);
+    return !s ? 0 : V.row[row].cont ? offered(s) : s->count;
 }
 static int selected(void) { /* row, -1 */
     double d = swfm_getn(ITEMS ".iSelectedIndex");
@@ -388,7 +399,7 @@ static void fill_list(void) {
         osk_items_get(s->form, &it);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", it.name);
-        swfm_setn(e, "count", s->count);
+        swfm_setn(e, "count", count_of((int)i));
         if (it.kind == OSK_ITEM_SOULGEM && osk_inv_stack_soul(s)) swfm_sets(e, "soulLVL", ui_soul_name[osk_inv_stack_soul(s) % 6u]); /* "Petty Soul Gem (Petty)": a filled one */
         int eq_state = 0;
         if (!cont && (s->flags & OSK_INVF_EQUIPPED)) {
@@ -656,9 +667,10 @@ const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick
 static void cont_open(void) {
     V.barter = 0;
     open_lists(ui_inv_container(NULL));
-    if (V.pickpocket) {
-        SwfVal m = swf_path(W.p, "Menu_mc");
-        if (m.t == SWF_OBJ) swfm_setb(m, "isPickpocket", 1);
+    SwfVal m = swf_path(W.p, "Menu_mc");
+    if (m.t == SWF_OBJ) {
+        if (V.pickpocket) swfm_setb(m, "isPickpocket", 1);
+        swfm_setb(m, "bNPCMode", V.pickpocket || ui_inv_trades()); /* no "Take All" (TESV.exe 0x84ba92) */
     }
     swfm_call("Menu_mc.ShowItemsList", 0, NULL);
 }
@@ -670,7 +682,8 @@ static int try_pickpocket_transfer(const OskInvStack *s, int from_cont, u32 idx,
     OskItemInfo it;
     const u32 form = s->form; /* the stack is gone when all of it moves */
     osk_items_get(form, &it);
-    const s32 count = qty < 1 ? 1 : qty < s->count ? qty : s->count;
+    const s32 most = from_cont ? offered(s) : s->count, count = qty < 1 ? 1 : qty < most ? qty : most;
+    if (count <= 0) return 1;
     const f32 chance = pick_chance(&it, count, s->flags, !from_cont, V.pp_target_skill, V.pp_sleeping, V.pp_detected);
     const f32 roll = (f32)(rand() % 100);
     if (roll < chance) {
@@ -693,9 +706,10 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
     const OskInvStack *s = stack_of(sel);
     if (!strcmp(n, "ItemTransfer")) {
         if (s) {
-            if (!argc && !V.pickpocket && s->count >= osk_ui_quantity_threshold()) {
+            const s32 all = count_of(sel);
+            if (!argc && !V.pickpocket && all >= osk_ui_quantity_threshold()) {
                 Q_.kind = 2; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity(NULL, 1, s->count, s->count, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, all, all, swf_qty_cb, NULL);
             } else {
                 const s32 qty = argc ? (s32)swf_tonum(W.p, argv[0]) : 1;
                 if (V.pickpocket) try_pickpocket_transfer(s, V.row[sel].cont, V.row[sel].idx, qty);
@@ -720,9 +734,7 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
                 break;
             }
     } else if (!strcmp(n, "TakeAllItems")) {
-        if (V.pickpocket) {
-            return;
-        }
+        if (V.pickpocket || ui_inv_trades()) return; /* (nobody hands over everything) */
         ui_inv_take_all();
         swfm_go(OSK_UI_NONE);
     } else if (!strcmp(n, "CloseMenu")) {
@@ -804,11 +816,11 @@ static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *arg
     if (item_request(n, id, argc, argv)) return;
     const int sel = selected();
     if (!strcmp(n, "ItemSelect") && argc > 1) {
-        const s32 count = (s32)swf_tonum(W.p, argv[0]), each = (s32)swf_tonum(W.p, argv[1]);
+        const s32 all = count_of(sel), asked = (s32)swf_tonum(W.p, argv[0]), count = asked < all ? asked : all, each = (s32)swf_tonum(W.p, argv[1]);
         const OskInvStack *s = stack_of(sel);
-        if (sel >= 0 && count <= 0 && s && s->count >= osk_ui_quantity_threshold()) {
+        if (sel >= 0 && count <= 0 && s && all >= osk_ui_quantity_threshold()) {
             Q_.kind = 3; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx; Q_.each = each;
-            osk_ui_open_quantity(NULL, 1, s->count, 1, swf_qty_cb, NULL);
+            osk_ui_open_quantity(NULL, 1, all, 1, swf_qty_cb, NULL);
         } else if (sel >= 0 && trade(V.row[sel].cont, V.row[sel].idx, count > 0 ? count : 1, each) > 0) {
             fill_list();
         }

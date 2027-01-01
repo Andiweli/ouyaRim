@@ -14,11 +14,15 @@
 void ui_panel(const OskUiDraw *d, int x, int y, int cols, int rows, int layers);
 void ui_bar(const OskUiDraw *d, int x, int y, int cols);
 /* ui.c: switch to s; inventory returns to `back` (PAUSE, TWEEN, or NONE = game). */
+int ui_journal_remapping(void); /* ui_swf_journal.c: the controls' list waits for a button */
 void ui_enter_screen(OskUiScreen s, OskUiScreen back);
 
 /* ui_map.c */
 u32 ui_map_world(void);                /* the world the map shows */
-int ui_map_covers(u32 world);          /* ... or a child of it */
+int ui_map_covers(u32 world);          /* ... or a child of it that lies somewhere on it */
+int ui_map_put(u32 world, const f32 p[3], f32 out[3]); /* where a place of a world is on the map; 0: not on this one */
+void ui_map_enter(u32 world);          /* the map that shows this world, if there is one */
+const struct OskMapWorld *ui_map_camera(void); /* where its camera may be */
 /* ui_map_fog.c: where the player has been (place = world or interior cell) */
 void ui_fog_visit(u32 place, const f32 pos[3], int interior);
 int ui_fog_seen(u32 place, const f32 pos[3]);

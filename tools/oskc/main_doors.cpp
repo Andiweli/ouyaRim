@@ -734,27 +734,64 @@ int main(int argc, char **argv) {
     Table havok{tag("PHVC"), sizeof(OskRecList), {}, {}};
     std::map<std::string, std::pair<OskRecList, int>> parts;
     Table graphs{tag("PGRF"), sizeof(OskRecList), {}, {}};
-    std::map<std::string, OskRecList> graph;
+    std::map<std::string, OskRecList> graph, own_graph; // own: the graph of a model whose parts have a sequence for each state
     std::map<std::string, std::map<std::string, std::vector<std::string>>> beside; // project -> clip -> what its graph runs along with it
+    auto put_graph = [&](const std::string &project, const std::vector<oska::PropGraphState> &st, u32 start) { // `start`: more flags of the state it starts in
+        std::vector<u32> head, tail;
+        for (const oska::PropGraphState &q : st) {
+            std::string low = q.clip;
+            for (char &c : low) c = (char)std::tolower((unsigned char)c);
+            beside[project].emplace(low, q.beside);
+            OskRecPropState e{props.str(q.clip), q.sound.empty() ? 0 : props.str(q.sound), q.start ? (u32)OSK_PROPS_START | start : 0u,
+                              (u32)(st.size() * sizeof(OskRecPropState) / 4 + tail.size()), (u32)q.to.size()};
+            for (u32 i = 0; i < sizeof e / 4; i++) head.push_back(rd32((const u8 *)&e + i * 4));
+            for (const auto &t : q.to) tail.push_back(props.str(t.first)), tail.push_back(t.second);
+            if (verbose) {
+                std::printf("graph %s \"%s\"%s %s", project.c_str(), q.clip.c_str(), q.start ? " (start)" : "", q.sound.c_str());
+                for (const auto &t : q.to) std::printf("  %s -> %s", t.first.c_str(), st[t.second].clip.c_str());
+                std::printf("\n");
+            }
+        }
+        head.insert(head.end(), tail.begin(), tail.end());
+        const OskRecList l{(u32)graphs.lists.size(), (u32)head.size()};
+        graphs.lists.insert(graphs.lists.end(), head.begin(), head.end());
+        return l;
+    };
     {
+        const auto may_move = [&](const Record &r) {
+            return (r.type == tag("DOOR") || r.type == tag("ACTI") || r.type == tag("TACT") || r.type == tag("MSTT") ||
+                    r.type == tag("FURN") || r.type == tag("CONT") || r.type == tag("FLOR") || r.type == tag("LIGH") || r.type == tag("STAT")) &&
+                   lo.winner(r.form_id) == &r && !r.deleted() && lo.read(r, d);
+        };
+        // the models' clips, all read beforehand on every core
+        struct Read { oska::PropModel model; std::string err; bool there = false, ok = false; };
+        std::map<std::string, Read> ahead;
+        for (const Record &r : lo.records())
+            if (may_move(r)) ahead[esm::normalize_asset_path(std::string(d.zstring(tag("MODL"))), "meshes/")];
+        ahead.erase("");
+        std::vector<std::pair<const std::string, Read> *> todo;
+        for (auto &x : ahead) todo.push_back(&x);
+        oska::parallel_for(todo.size(), 0, [&](size_t i) {
+            Read &x = todo[i]->second;
+            std::vector<u8> nd;
+            x.there = bsa.find(todo[i]->first) && bsa.extract(todo[i]->first, nd, &x.err);
+            x.ok = x.there && oska::read_prop_model(nd, x.model, x.err);
+        });
         std::map<std::string, oska::PropModel> read;
         std::map<std::string, u32> unread, clip_names;
         u32 nclips = 0, nmodels = 0;
         for (const Record &r : lo.records()) {
-            if (r.type != tag("DOOR") && r.type != tag("ACTI") && r.type != tag("TACT") && r.type != tag("MSTT") &&
-                r.type != tag("FURN") && r.type != tag("CONT") && r.type != tag("FLOR") && r.type != tag("LIGH") && r.type != tag("STAT"))
-                continue;
-            if (lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            if (!may_move(r)) continue;
             if (r.type == tag("CONT"))
                 if (const u32 snd[2] = {form_of(r, "SNAM"), form_of(r, "QNAM")}; snd[0] | snd[1]) noise.rows[r.form_id].assign((const u8 *)snd, (const u8 *)snd + 8);
             const std::string model = esm::normalize_asset_path(std::string(d.zstring(tag("MODL"))), "meshes/");
             if (model.empty()) continue;
             auto it = read.find(model);
             if (it == read.end()) {
-                it = read.emplace(model, oska::PropModel()).first;
-                std::vector<u8> nd;
-                if (!bsa.find(model) || !bsa.extract(model, nd, &err)) continue;
-                if (!oska::read_prop_model(nd, it->second, err)) { if (verbose) std::printf("clips: %s: %s\n", model.c_str(), err.c_str()); continue; }
+                Read &x = ahead[model];
+                it = read.emplace(model, std::move(x.model)).first;
+                if (!x.there) continue;
+                if (!x.ok) { if (verbose) std::printf("clips: %s: %s\n", model.c_str(), x.err.c_str()); continue; }
                 nmodels += !it->second.empty();
                 for (const oska::PropClip &c : it->second.clips) {
                     nclips++;
@@ -772,24 +809,7 @@ int main(int argc, char **argv) {
                     std::vector<oska::PropGraphState> st;
                     std::string why;
                     if (oska::prop_graph(bsa, project, st, why)) {
-                        std::vector<u32> head, tail;
-                        for (const oska::PropGraphState &q : st) {
-                            std::string low = q.clip;
-                            for (char &c : low) c = (char)std::tolower((unsigned char)c);
-                            beside[project].emplace(low, q.beside);
-                            OskRecPropState e{props.str(q.clip), q.sound.empty() ? 0 : props.str(q.sound), q.start ? (u32)OSK_PROPS_START : 0u,
-                                              (u32)(st.size() * sizeof(OskRecPropState) / 4 + tail.size()), (u32)q.to.size()};
-                            for (u32 i = 0; i < sizeof e / 4; i++) head.push_back(rd32((const u8 *)&e + i * 4));
-                            for (const auto &t : q.to) tail.push_back(props.str(t.first)), tail.push_back(t.second);
-                            if (verbose) {
-                                std::printf("graph %s \"%s\"%s %s", project.c_str(), q.clip.c_str(), q.start ? " (start)" : "", q.sound.c_str());
-                                for (const auto &t : q.to) std::printf("  %s -> %s", t.first.c_str(), st[t.second].clip.c_str());
-                                std::printf("\n");
-                            }
-                        }
-                        head.insert(head.end(), tail.begin(), tail.end());
-                        g->second = OskRecList{(u32)graphs.lists.size(), (u32)head.size()};
-                        graphs.lists.insert(graphs.lists.end(), head.begin(), head.end());
+                        g->second = put_graph(project, st, 0);
                     }
                     if (!why.empty()) std::printf("graph: %s: %s\n", project.c_str(), why.c_str());
                 }
@@ -832,10 +852,16 @@ int main(int argc, char **argv) {
                 std::vector<u8> nd;
                 if (oska::prop_parts(bsa, model, it->second.behavior, w, o) ||
                     (o.report.empty() && r.type == tag("ACTI") && !it->second.clips.empty() && bsa.extract(model, nd, &err) && oska::prop_bends(model, model, nd, w, o))) {
+                    if (!o.graph.empty()) own_graph[model] = put_graph(it->second.behavior, o.graph, OSK_PROPS_PLAYS);
                     pp->second.first = OskRecList{(u32)havok.lists.size(), (u32)(o.ospa.size() / 4)};
                     for (size_t i = 0; i < o.ospa.size(); i += 4) havok.lists.push_back(rd32(&o.ospa[i]));
                 }
                 if (!o.report.empty()) std::printf("parts: %s: %s\n", model.c_str(), o.report.c_str());
+            }
+            if (const auto g = own_graph.find(model); g != own_graph.end()) {
+                if (r.type == tag("DOOR")) continue; // (what opens and closes it is in 'DRAN')
+                anim.rows.erase(r.form_id), open.rows.erase(r.form_id), automatic.rows.erase(r.form_id), piece.rows.erase(r.form_id); // (its "Open" is in that graph)
+                graphs.rows[r.form_id].assign((const u8 *)&g->second, (const u8 *)&g->second + sizeof(OskRecList));
             }
             if (pp->second.first.count) havok.rows[r.form_id].assign((const u8 *)&pp->second.first, (const u8 *)&pp->second.first + sizeof(OskRecList));
         }

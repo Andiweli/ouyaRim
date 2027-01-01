@@ -55,10 +55,20 @@ static void res_release(const u8 *mem) {
         }
 }
 
-/* bytes [off, off + n) of the payload: from the resident range when it covers them, else a pak read */
+/* Whole payloads somebody else keeps in memory (the quest system: NPC_, STRP, ...). Asked at each read, so nothing here points into them. */
+static const u8 *(*s_kept)(const void *entry);
+void osk_rec_lookup_set_kept(const u8 *(*fn)(const void *entry)) { s_kept = fn; }
+
+/* bytes [off, off + n) of the payload: from the resident range when it covers them, else what another keeps, else a pak read
+ * (2 to 3 ms of the memory card for one name: what a person carries has a dozen) */
 static int rec_read(const OskRecLookup *t, u32 off, void *out, u32 n) {
     if (t->res && off >= t->res_off && (u64)off + n <= (u64)t->res_off + t->res_size) {
         memcpy(out, t->res + (off - t->res_off), n);
+        return 1;
+    }
+    const u8 *kept = s_kept ? s_kept(t->entry) : NULL;
+    if (kept && (u64)off + n <= ((const OskPakEntry *)t->entry)->size) {
+        memcpy(out, kept + off, n);
         return 1;
     }
     return osk_pak_read_sync((const OskPak *)t->pak, (const OskPakEntry *)t->entry, off, out, n) == (s64)n;
@@ -187,7 +197,7 @@ int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 eu, u32 c
     *off = t->hdr.lists_offset + l.first * eu * 4u;
     *bytes = n * eu * 4u;
     if ((u64)*off + *bytes > e->size) return -1;
-    return t->res && *off >= t->res_off && (u64)*off + *bytes <= (u64)t->res_off + t->res_size;
+    return (t->res && *off >= t->res_off && (u64)*off + *bytes <= (u64)t->res_off + t->res_size) || (s_kept && s_kept(t->entry));
 }
 
 int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap) {

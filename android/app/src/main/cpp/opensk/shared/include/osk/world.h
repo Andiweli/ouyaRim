@@ -18,6 +18,7 @@
 #define OSK_WORLD_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_WORLD_MAGIC OSK_FOURCC('O', 'S', 'K', 'W')
 #define OSK_CELL_MAGIC OSK_FOURCC('O', 'S', 'K', 'C')
@@ -94,8 +95,8 @@ typedef struct OskCellRef {
     f32 pos[3];
     f32 rot[3];         /* source Euler radians, kept for traceability/save-games */
     f32 scale;
-    f32 world[12];      /* row-major 3x4 object->world matrix (rotation*scale | translation) */
-    f32 sphere[4];      /* world-space bounding sphere */
+    OSK_NATIVE_F32(world, 12);    /* row-major 3x4 object->world matrix (rotation*scale | translation) */
+    OSK_NATIVE_F32(sphere, 4);    /* world-space bounding sphere */
 } OskCellRef;           /* 104 B */
 OSK_STATIC_ASSERT(sizeof(OskCellRef) == 104, "OskCellRef size");
 
@@ -225,7 +226,7 @@ static inline int osk_terrain_sound(const OskTerrainHeader *h, u32 size) {
 OSK_STATIC_ASSERT(offsetof(OskCellHeader, reserved) == OSK_CELL_BATCH_WORD * 4u, "batch table word");
 
 static inline u32 osk_cell_batch_table_offset(const OskCellHeader *h) {
-    return ((const u32 *)(const void *)h)[OSK_CELL_BATCH_WORD];
+    return osk_le32_at(h, OSK_CELL_BATCH_WORD * 4u);
 }
 
 typedef struct OskCellBatchTable {
@@ -238,8 +239,8 @@ typedef struct OskCellBatchTable {
 typedef struct OskCellBatch {
     u64 mesh_key;       /* OSK_ASSET_MESH (synthetic key, payload in the world pak) */
     u64 lod_key;        /* simplified version of mesh_key (same materials/submesh order), 0 = none */
-    f32 world[12];      /* row-major 3x4 batch->world (identity rotation | centre) */
-    f32 sphere[4];      /* world-space bounding sphere of the batched geometry */
+    OSK_NATIVE_F32(world, 12);    /* row-major 3x4 batch->world (identity rotation | centre) */
+    OSK_NATIVE_F32(sphere, 4);    /* world-space bounding sphere of the batched geometry */
     f32 lod_distance;   /* draw lod_key when the camera is farther than this from the sphere centre (units) */
     u32 ref_first;      /* first entry in the ref index list */
     u16 ref_count;      /* refs merged */
@@ -248,5 +249,7 @@ typedef struct OskCellBatch {
 } OskCellBatch;         /* 96 B */
 OSK_STATIC_ASSERT(sizeof(OskCellBatchTable) == 16, "OskCellBatchTable size");
 OSK_STATIC_ASSERT(sizeof(OskCellBatch) == 96, "OskCellBatch size");
+
+#include <osk/le_end.h>
 
 #endif

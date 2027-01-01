@@ -21,10 +21,9 @@ static AtkSet *atk_set(AnimSet *S) {
     if (!(S->atk = (AtkSet *)calloc(1, sizeof(AtkSet)))) return NULL;
     track((ptrdiff_t)sizeof(AtkSet));
     AtkSet *k = S->atk;
-    const char *sk = S->desc ? S->desc->skeleton : NULL, *d = sk ? strstr(sk, "actors/") : NULL, *e = d ? strchr(d + 7, '/') : NULL;
-    for (u32 i = 0; e && i < OSK_ATTACK_CLIP_ROWS && k->n < ATK_CLIPS; i++) {
+    for (u32 i = 0; i < OSK_ATTACK_CLIP_ROWS && k->n < ATK_CLIPS; i++) {
         const OskAttackClip *t = &kOskAttackClips[i];
-        if (strlen(t->dir) != (size_t)(e - d - 7) || strncmp(d + 7, t->dir, (size_t)(e - d - 7))) continue;
+        if (!set_of(S, t->dir)) continue;
         char path[160];
         snprintf(path, sizeof path, "meshes/actors/%s/animations/%s%s.hkx", t->dir, t->clip, t->flags & OSK_ATKC_MIRRORED ? OSK_ATKC_MIRROR_SUFFIX : "");
         const u64 key = osk_path_key(path);
@@ -101,16 +100,17 @@ static void atk_begin(Actor *a, AnimSet *S, u32 event, int held, f32 pace, f32 s
     a->atk_clip = 0, a->atk_row = 0, a->warn_clip = 0, a->arrives = 0, a->atk_pace = 1.f, a->atk_side = side;
     if (a->arm_kind && a->arm_out && !a->by_hand) {
         int k = ARM_CLIP(a->arm_kind, AC_ATK1);
-        if (a->arm_kind != AK_BOW && a->atk_n & 1u && S->have[k + 1]) k++;
+        if (!SHOOTS(a->arm_kind) && a->atk_n & 1u && S->have[k + 1]) k++;
         if (S->have[k]) a->atk_clip = (u8)k;
     }
-    if (event && a->atk_clip != ARM_CLIP(AK_BOW, AC_ATK1)) {
+    const int shoots = a->atk_clip == ARM_CLIP(AK_BOW, AC_ATK1) || a->atk_clip == ARM_CLIP(AK_XBOW, AC_ATK1);
+    if (event && !shoots) {
         const int running = a->run_w > 0.6f && S->set_flags & OSK_ASET_HUMAN;
         int k = running ? atk_find(S, event, held, 1, a->atk_n) : 0;
         if (k <= 0) k = atk_find(S, event, held, 0, a->atk_n);
         if (k > 0 && atk_row(S, k - 1)) a->atk_row = (u8)k, a->atk_pace = (f32)kOskAttackClips[S->atk->r[k - 1].table].pace * 0.01f;
     }
-    if (pace > 0.f && S->set_flags & OSK_ASET_HUMAN && a->atk_clip != ARM_CLIP(AK_BOW, AC_ATK1)) a->atk_pace *= pace; /* (only their graph has weaponSpeedMult) */
+    if (pace > 0.f && S->set_flags & OSK_ASET_HUMAN && !shoots) a->atk_pace *= pace; /* (only their graph has weaponSpeedMult) */
     a->atk_n++;
     a->combat = 3, a->combat_t = 0.f, a->combat_hit_fired = 0;
     const OskAnimClip *c = atk_clip_of(a, S);

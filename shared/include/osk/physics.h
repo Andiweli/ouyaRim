@@ -24,6 +24,7 @@
 #define OSK_PHYSICS_VERSION 3u /* 2: compound bodies (pieces); 3: STAT/SCOL fixed_base + DisableHavokOnLoad fixed_ref */
 #define OSK_PHYS_MAX_VERTS 32u
 #define OSK_PHYS_MAX_PLANES 48u
+#define OSK_PHYS_MAX_PIECES 24u /* of a hollow shape: a bucket has ten staves and a bottom, a kettle seventeen */
 
 /* Native Skyrim LE Havok constants (TESV.exe):
  *   fMoveLimitMass:HAVOK = 95.0 kg (0x0123e34c -> 0x012d1c78, checked in 0x00d1a206 & 0x00d635c1)

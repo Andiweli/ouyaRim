@@ -19,6 +19,7 @@
 
 #include "types.h"
 #include "world.h"
+#include <osk/le_begin.h>
 
 #define OSK_PVS_MAGIC OSK_FOURCC('O', 'S', 'P', 'V')
 #define OSK_PVS_VERSION 1
@@ -92,5 +93,7 @@ static inline const OskPvsView *osk_pvs_find(const OskPvsView *v, u32 n, s32 x, 
     }
     return 0;
 }
+
+#include <osk/le_end.h>
 
 #endif

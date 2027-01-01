@@ -136,14 +136,14 @@ static int sample(const OskRecImad *r, u32 track, f32 u, f32 v[4]) {
     }
     if (!n) return 0;
     k += a;
-    if (u <= k[0].time || n == 1) { memcpy(v, k[0].v, 16); return 1; }
+    if (u <= k[0].time || n == 1) { osk_le32_copy(v, k[0].v, 16); return 1; }
     for (u32 i = 1; i < n; i++)
         if (u <= k[i].time) {
             const f32 span = k[i].time - k[i - 1].time, f = span > 1e-6f ? (u - k[i - 1].time) / span : 1.f;
             for (int c = 0; c < 4; c++) v[c] = k[i - 1].v[c] + (k[i].v[c] - k[i - 1].v[c]) * f;
             return 1;
         }
-    memcpy(v, k[n - 1].v, 16);
+    osk_le32_copy(v, k[n - 1].v, 16);
     return 1;
 }
 

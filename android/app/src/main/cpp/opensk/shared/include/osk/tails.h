@@ -13,6 +13,7 @@
 #define OSK_TAILS_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_TAILS_KEY_PATH "actors/tails.bin"
 #define OSK_TAILS_MAGIC OSK_FOURCC('O', 'S', 'T', 'L')
@@ -39,5 +40,7 @@ OSK_STATIC_ASSERT(sizeof(OskTailsRow) == 16, "OskTailsRow size");
 typedef struct OskTailsClip {
     u32 offset, size;            /* from the payload's start */
 } OskTailsClip;
+
+#include <osk/le_end.h>
 
 #endif

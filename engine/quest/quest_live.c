@@ -47,7 +47,7 @@ int osk_quest_door_state(const OskQuestSys *qs, u32 ref) {
     if (!qs || !ref || ref == OSK_PLAYER_REF) return OSK_QDOOR_NONE;
     const QLive *l = osk_q_live((OskQuestSys *)qs, ref, OSK_QLIVE_DOOR);
     if (l) return (int)l->v;
-    const u32 base = osk_q_ref_base(qs, ref), type = osk_q_fdir(qs, base); /* what does not open has no such state */
+    const u32 base = osk_q_ref_base(qs, ref), type = osk_q_base_type(qs, base); /* what does not open has no such state */
     if (type && type != OSK_FOURCC('D', 'O', 'O', 'R') && !(qs->t.dran && osk_rec_find(qs->t.dran, base))) return OSK_QDOOR_NONE;
     return osk_quest_door_open(qs, ref) ? OSK_QDOOR_OPEN : OSK_QDOOR_CLOSED;
 }

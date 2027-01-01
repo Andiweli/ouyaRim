@@ -7,8 +7,10 @@
 #ifndef OSK_EFSH_BAKE_H
 #define OSK_EFSH_BAKE_H
 
+#include <stddef.h>
 #include "hash.h"
 #include "records_parity.h"
+#include <osk/le_begin.h>
 
 #define OSK_EFSH_BAKE_GRID 8u /* squares a side */
 #define OSK_EFSH_BAKE_TILE 128u
@@ -30,7 +32,7 @@ static inline u32 osk_efsh_grid(const OskRecEfshData *d) {
 }
 /* A particle's colour and alpha x (0..1) through its life. */
 static inline void osk_efsh_rgba(const OskRecEfshData *d, f32 x, f32 rgba[4]) {
-    const f32 *tc = d->particle_color_time, *al = d->particle_alpha;
+    const f32 tc[3] = {d->particle_color_time[0], d->particle_color_time[1], d->particle_color_time[2]}, al[3] = {d->particle_alpha[0], d->particle_alpha[1], d->particle_alpha[2]};
     int a = 0, b = 0;
     f32 k = 0.f;
     if (x < tc[0]) rgba[3] = al[0] * (x / tc[0]);
@@ -67,13 +69,21 @@ static inline u64 osk_efsh_bake_key(const OskRecEfsh *e) {
     const u32 w[11] = {d->tex_count_u, d->tex_count_v, d->anim_start_frame, d->anim_start_frame_var, d->anim_end_frame, d->anim_loop_start, d->anim_frame_count,
                        d->anim_frame_count_var, d->flags & (OSK_EFSH_F_PARTICLE_GRAY_COLOR | OSK_EFSH_F_PARTICLE_GRAY_ALPHA | OSK_EFSH_F_PARTICLE_ANIMATED),
                        d->particle_dst_blend, 1u /* the rules' version */};
-    u64 h = osk_fnv1a64(&e->texture_key[OSK_EFSH_TEX_PARTICLE], 8, OSK_FNV64_OFFSET);
-    h = osk_fnv1a64(&e->texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE], 8, h);
+    u64 h = osk_fnv1a64(e->texture_key + OSK_EFSH_TEX_PARTICLE, 8, OSK_FNV64_OFFSET);
+    h = osk_fnv1a64(e->texture_key + OSK_EFSH_TEX_PARTICLE_PALETTE, 8, h);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    for (u32 i = 0; i < 11; i++) { /* the bytes as the converter has them */
+        const u8 b[4] = {(u8)w[i], (u8)(w[i] >> 8), (u8)(w[i] >> 16), (u8)(w[i] >> 24)};
+        h = osk_fnv1a64(b, 4, h);
+    }
+#else
     h = osk_fnv1a64(w, sizeof w, h);
+#endif
     h = osk_fnv1a64(d->particle_color, sizeof d->particle_color, h);
     h = osk_fnv1a64(d->particle_alpha, sizeof d->particle_alpha, h);
     h = osk_fnv1a64(d->particle_color_time, sizeof d->particle_color_time, h);
-    h = osk_fnv1a64(&d->color_scale, 4, h);
+    h = osk_fnv1a64((const u8 *)d + offsetof(OskRecEfshData, color_scale), 4, h);
     return osk_synth_key(OSK_FOURCC('E', 'F', 'B', 'K'), (u32)h, (u32)(h >> 32), 0u);
 }
+#include <osk/le_end.h>
 #endif

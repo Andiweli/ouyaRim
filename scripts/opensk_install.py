@@ -8,8 +8,8 @@
   python3 scripts/opensk_install.py verify     read every copied file back from the Vita and compare it
   python3 scripts/opensk_install.py clean      remove test / benchmark switch files from the Vita (asks first)
 
-Options for the commands: --data DIR (Skyrim's Data folder), --out DIR (converted files), --vita /Volumes/NAME (Windows:
---vita E:), --no-extra-voices, --yes (do not ask). Settings are kept in ~/.opensk/installer.json.
+Options for the commands: --data DIR (Skyrim's Data folder), --lang LANGUAGE (when Skyrim has several), --out DIR (converted
+files), --vita /Volumes/NAME (Windows: --vita E:), --no-extra-voices, --yes (do not ask). Settings are kept in ~/.opensk/installer.json.
 
 Runs on macOS, Windows and Linux. Only the Python standard library is used (on Windows the menu also needs the
 windows-curses package, which the Windows release carries). The converted files are made from your own copy of the
@@ -50,9 +50,7 @@ OK_MARK, BAD_MARK = ("√", "×") if WINDOWS else ("✔", "✘")  # the Windows 
 CONF_PATH = os.path.join(os.path.expanduser("~"), ".opensk", "installer.json")
 TITLE_ID = "OSKV00001"
 VITA_DIR = "ux0:data/opensk/"
-NEEDED_GAME_FILES = ["Skyrim.esm", "Update.esm", "Skyrim - Meshes.bsa", "Skyrim - Textures.bsa", "Skyrim - Animations.bsa",
-                     "Skyrim - Interface.bsa", "Skyrim - Misc.bsa", "Skyrim - Sounds.bsa", "Update.bsa"]  # and the voices: convert_all.has_voices
-PAK_EXT = (".osk", ".oswf", ".oswz")
+PAK_EXT = (".osk", ".oswf", ".oswz", ".mp4")
 # files the game keeps in its folder that are not test switches
 KEEP_ON_VITA = {"log.txt", "data_root.txt", "opensk_manifest.txt"}
 F_NOCACHE = getattr(fcntl, "F_NOCACHE", 48) if sys.platform == "darwin" else None
@@ -71,6 +69,7 @@ def load_conf():
     c.setdefault("extra_voices", True)
     c.setdefault("pvs", True)
     c.setdefault("vita", "")
+    c.setdefault("lang", "")
     return c
 
 
@@ -136,6 +135,11 @@ def skyrim_candidates():
     return [p for p in convert_all.skyrim_data_candidates() if os.path.isfile(os.path.join(p, "Skyrim.esm"))]
 
 
+def with_edition(path):
+    """the folder, and which Skyrim it is"""
+    return f"{path}   ({'Special Edition' if convert_all.special_edition(path) else 'Skyrim of 2011'})"
+
+
 def check_skyrim(path):
     """(ok, message)"""
     if not path:
@@ -144,16 +148,34 @@ def check_skyrim(path):
         return False, f"{path} does not exist"
     if os.path.isfile(os.path.join(path, "Data", "Skyrim.esm")):
         return False, "choose the Data folder inside it: " + os.path.join(path, "Data")
-    missing = [f for f in NEEDED_GAME_FILES if not os.path.isfile(os.path.join(path, f))]
+    missing = [f for f in convert_all.needed_game_files(path) if not os.path.isfile(os.path.join(path, f))]
     if not convert_all.has_voices(path):
-        missing.append("Skyrim - Voices.bsa")
+        missing.append("Skyrim - Voices_en0.bsa" if convert_all.special_edition(path) else "Skyrim - Voices.bsa")
     if missing:
         if "Skyrim.esm" in missing:
             return False, "no Skyrim.esm here: this is not Skyrim's Data folder"
-        return False, "missing " + ", ".join(missing)
-    if os.path.isfile(os.path.join(path, "SkyrimSE.exe")) or os.path.isfile(os.path.join(path, "..", "SkyrimSE.exe")):
-        return False, "this is Skyrim Special Edition; OpenSK-Vita needs the 2011 game (Legendary Edition data)"
+        if len(missing) > 4:
+            missing[3:] = [f"{len(missing) - 3} more"]
+        return False, "missing " + ", ".join(missing) + " (let Steam finish the download, or check the game's files there)"
     return True, path
+
+
+def language(conf):
+    """(the language to convert, those this copy of Skyrim has): the player's choice, or the only one there is; "" = to be chosen"""
+    found = convert_all.found_languages(conf["data"]) if conf["data"] else []
+    for x in found:
+        if x.lower() == conf.get("lang", "").lower():
+            return x, found
+    return (found[0] if len(found) == 1 else ""), found
+
+
+def converted_language(out):
+    """The language the converted files are in, or "" when nothing says"""
+    try:
+        with open(os.path.join(out, ".stages", "language")) as f:
+            return (f.read().split() or [""])[0]  # "Chinese 3": the number is the way its texts are written
+    except OSError:
+        return ""
 
 
 def find_ffmpeg():
@@ -201,7 +223,7 @@ def read_manifest(out):
     files, complete = {}, False
     for line in lines:
         parts = line.split()
-        if len(parts) == 3 and parts[0] == "file":
+        if len(parts) == 3 and parts[0] in ("file", "extra"):  # extra: what the game does not ask for
             files[parts[1]] = int(parts[2])
         elif parts[:2] == ["complete", "yes"]:
             complete = True
@@ -227,6 +249,15 @@ def manifest_state(out):
         return None, (f"outdated: made by an older version ({len(old)} of {len(convert_all.STAGES)} parts). Convert "
                       "again to update them; the others are kept")
     return files, ""
+
+
+def converted_state(conf):
+    """manifest_state, and in the language that was chosen"""
+    files, problem = manifest_state(conf["out"])
+    want, have = language(conf)[0], converted_language(conf["out"])
+    if files and want and have and want.lower() != have.lower():
+        return None, f"in {have}, and {want} is chosen: convert again"
+    return files, problem
 
 
 def optional_pending(out):
@@ -446,7 +477,7 @@ def compare_uncached(card, src):
         os.close(b)
 
 
-OLD_KEEP = {"pvs.osk"}  # an optional stage's output: still right when that stage is turned off later
+OLD_KEEP = {"pvs.osk", "intro.mp4"}  # an optional stage's output: still right when that stage is turned off later
 
 
 def vita_leftovers(vol, current=None):
@@ -485,7 +516,7 @@ def vita_leftovers(vol, current=None):
 
 # ------------------------------------------------------------------------------------------------------------ jobs
 def convert_options(conf):
-    o = []
+    o = ["--lang", language(conf)[0]] if language(conf)[0] else []
     if not conf.get("extra_voices", True):
         o.append("--no-extra-voices")
     if not conf.get("pvs", True):
@@ -518,7 +549,7 @@ class ConvertJob:
         self.result = None        # None running, "ok", "fail", "cancelled"
         self.fail_log = ""
         self.t0 = time.time()
-        self.stage_t0 = time.time()
+        self.started = {}         # name -> when (several run at the same time)
         cmd = convert_cmd("--data", conf["data"], "--out", conf["out"])
         cmd += convert_options(conf)
         if redo:
@@ -556,7 +587,7 @@ class ConvertJob:
                 elif kind == "STAGE" and len(p) >= 5:
                     self.current = p[4]
                     self._stage(p[4])[2] = "run"
-                    self.stage_t0 = time.time()
+                    self.started[p[4]] = time.time()
                 elif kind in ("DONE", "SKIP") and len(p) >= 3:
                     self._stage(p[2])[2] = "done" if kind == "DONE" else "skip"
                 elif kind == "FAIL" and len(p) >= 3:
@@ -584,6 +615,12 @@ class ConvertJob:
     def progress(self):
         done = sum(1 for s in self.stages if s[2] in ("done", "skip"))
         return done, len(self.stages) or self.total or 1
+
+
+# Issue #231: the Vita copies picture and version out of the VPK when it installs one, to where USB does not reach.
+LIVEAREA_NOTE = ("The LiveArea goes on showing the picture and the version of the VPK that was installed last: the Vita keeps its own copy "
+                 "of them. To change that too, install ux0:OpenSKVita.vpk in VitaShell (saves and data stay). The version that really runs "
+                 "is on the title screen and in the game's System page.")
 
 
 class CopyJob:
@@ -621,7 +658,8 @@ class CopyJob:
         if vpk:
             eboot_dir = os.path.join(self.vol, "app", TITLE_ID)
             if self.update_eboot and os.path.isdir(eboot_dir):
-                todo.append((None, os.path.join(eboot_dir, "eboot.bin"), "eboot.bin (installed game)"))
+                for name, data in vpk_app(vpk):  # eboot.bin last: a copy that stops half way leaves the old game whole
+                    todo.append((data, os.path.join(eboot_dir, *name.split("/")), f"{name} (installed game)"))
         return todo
 
     def _copy(self, src, dst, label, data=None):
@@ -650,13 +688,9 @@ class CopyJob:
             self.state = "planning"
             self._say(f"Vita: {self.vol}  ->  {self.dest_name}")
             todo = self.plan()
-            eboot = None
-            if any(t[0] is None for t in todo):
-                eboot = vpk_member(find_vpk(), "eboot.bin")
-                if eboot is None:
-                    todo = [t for t in todo if t[0] is not None]
-                    self._say("could not read eboot.bin from the VPK: install the VPK with VitaShell instead")
-            sizes = [len(eboot) if t[0] is None else os.path.getsize(t[0]) for t in todo]
+            if self.update_eboot and find_vpk() and not any(isinstance(t[0], bytes) for t in todo):
+                self._say("could not read the game from the VPK: install the VPK with VitaShell instead")
+            sizes = [len(t[0]) if isinstance(t[0], bytes) else os.path.getsize(t[0]) for t in todo]
             need = used = 0  # the most room taken at any time: the old file goes only once its new one is complete
             for (_, dst, _), sz in zip(todo, sizes):
                 need = max(need, used + sz)
@@ -670,18 +704,22 @@ class CopyJob:
             self.state = "copying"
             for (src, dst, label), sz in zip(todo, sizes):
                 self.current = label
-                self._copy(src, dst, label, data=eboot if src is None else None)
+                self._copy(src, dst, label, data=src if isinstance(src, bytes) else None)
                 self.copied.append((src, dst, label))
                 self._say(f"copied {label} ({human(sz)})")
             if self.dest_name != VITA_DIR:
                 self._say(f"the game reads its data from {self.dest_name} (data_root.txt)")
             self.state = "verifying"
-            self.done_bytes, self.total_bytes = 0, sum(sz for (s, _, _), sz in zip(todo, sizes) if s)
+            self.done_bytes, self.total_bytes = 0, sum(sz for (s, _, _), sz in zip(todo, sizes) if not isinstance(s, bytes))
             if not WINDOWS:  # every file was flushed to the card (fsync) as it was copied
                 subprocess.run(["sync"], check=False)
             bad = []
             for src, dst, label in self.copied:
-                if src is None:
+                if isinstance(src, bytes):
+                    with open(dst, "rb") as f:
+                        if f.read() != src:
+                            bad.append(label)
+                            self._say(f"BAD {label}: differs")
                     continue
                 self.current = label
                 why = compare_uncached(dst, src)
@@ -748,6 +786,17 @@ def vpk_member(vpk, name):
         return None
 
 
+def vpk_app(vpk):
+    """[(name, contents)] of the program in the VPK, eboot.bin last; [] when it cannot be read"""
+    import zipfile
+    try:
+        with zipfile.ZipFile(vpk) as z:
+            names = [n for n in z.namelist() if not n.endswith("/") and ".." not in n and n != "eboot.bin"]
+            return [(n, z.read(n)) for n in names + ["eboot.bin"]]
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return []
+
+
 def vpk_build(vpk):
     """The build id inside eboot.bin (the engine logs it), or ''."""
     data = vpk_member(vpk, "eboot.bin") if vpk else None
@@ -762,12 +811,23 @@ def status(conf):
     """[(label, ok, text)]"""
     rows = []
     ok, msg = check_skyrim(conf["data"])
-    rows.append(("Skyrim data", ok, msg))
+    rows.append(("Skyrim data", ok, with_edition(msg) if ok else msg))
+    if ok:
+        there = [name for _, name in convert_all.dlcs_there(conf["data"])]
+        rows.append(("Add-ons", True, ", ".join(there) if there else "none found (the game plays without them)"))
+        lang, found = language(conf)
+        others = [x for x in found if x != lang]
+        if not found:
+            rows.append(("Language", False, "no texts found: Skyrim's Strings folder has no Skyrim_<language>.STRINGS"))
+        elif lang:
+            rows.append(("Language", True, lang + (f" (also there: {', '.join(others)}; Settings changes it)" if others else "")))
+        else:
+            rows.append(("Language", False, f"{', '.join(found)} found: Convert asks which one"))
     ff = find_ffmpeg()
     rows.append(("ffmpeg", bool(ff), ff or f"not found: {FFMPEG_HOW} (needed for music and voices)"))
     ok, msg = converters_ready()
     rows.append(("Converters", ok, msg))
-    files, problem = manifest_state(conf["out"])
+    files, problem = converted_state(conf)
     if files:
         extra = ""
         if conf.get("pvs", True) and optional_pending(conf["out"]):
@@ -797,14 +857,17 @@ def status(conf):
 INSTALL_HELP = f"""\
 What you need
   - A PS Vita that runs homebrew (HENkaku / h-encore / Enso) with VitaShell.
-  - Skyrim (2011) on this {HOST} (Steam). Special Edition does not work.
+  - Skyrim on this {HOST} (Steam): the 2011 game, the Special Edition or the Anniversary Edition. All give the same
+    game on the Vita; the Creation Club's additions are left out.
   - ffmpeg ({FFMPEG_HOW}) for music and voices.
-  - About 17 GB free on the {HOST} while converting, about 7 GB free on the Vita's memory card.
+  - About 17 GB free on the {HOST} while converting, about 7 GB free on the Vita's memory card
+    (9 GB with Dawnguard, Hearthfire and Dragonborn).
 
 Steps
   1. Convert the game (menu 4). It reads your Skyrim files and never changes them. Everything the game needs takes
-     about 10-15 minutes; the optional last stage (city visibility, faster walled cities) takes about 1-2 hours more.
-     You can stop any time (q) and continue later; once that last stage has started you can already copy.
+     a few minutes (3 on an M4 Pro Mac, more on older computers). The optional city visibility (faster walled cities) ends
+     last; without a Vulkan graphics card it takes an hour or more. You can stop any time (q) and continue later; once
+     only that is left you can already copy.
   2. On the Vita open VitaShell, press SELECT and choose "ux0:" to connect it over USB. Plug the cable into the
      {HOST}{" (the Vita shows up as a drive, for example E:)" if WINDOWS else ""}.
   3. Copy to the Vita (menu 5). The VPK goes to ux0:OpenSKVita.vpk, the converted files to ux0:data/opensk/.
@@ -816,7 +879,8 @@ Steps
 
 Updating
   Convert again (only what changed is redone) and copy again (only changed files are copied). When the game itself
-  was installed before, "Copy" can also replace its eboot.bin directly, so no VPK install is needed.
+  was installed before, "Copy" can also replace the program directly, so no VPK install is needed. The LiveArea then goes
+  on showing the old version until the VPK is installed; the title screen and the System page show the one that runs.
 
 If the game shows "app init failed"
   The converted files are not where the game looks. Run "Check the copy on the Vita" (menu 6). The game reads
@@ -1005,8 +1069,8 @@ class UI:
         while True:
             rows = status(self.conf)
             h, w = self.frame()
-            if h < 22 or w < 70:
-                self.put(4, 2, f"Make the terminal window bigger (at least 70 x 22, now {w} x {h}).", self.Y)
+            if h < 24 or w < 70:
+                self.put(4, 2, f"Make the terminal window bigger (at least 70 x 24, now {w} x {h}).", self.Y)
                 self.footer("q = quit")
                 self.scr.refresh()
                 if self.scr.getch() in (ord("q"), 27):
@@ -1080,18 +1144,19 @@ class UI:
         free = shutil.disk_usage(os.path.dirname(self.conf["out"].rstrip("/")) or "/").free
         lines.append("")
         lines.append(f"Free space for the converted files: {human(free)} (a full conversion needs about 17 GB while it "
-                     "runs, about 7 GB after)")
+                     "runs, about 7 GB after; 20 GB and 9 GB with the add-ons)")
         cands = skyrim_candidates()
         if cands:
             lines.append("")
-            lines.append("Skyrim installs found: " + ", ".join(cands))
+            lines.append("Skyrim installs found: " + ", ".join(with_edition(c) for c in cands))
         self.message("Check my setup", "\n".join(lines))
 
     def do_data(self):
-        items = [(p, p) for p in skyrim_candidates()]
+        items = [(with_edition(p), p) for p in skyrim_candidates()]
         items.append(("Type or drag a folder…", "__ask"))
-        p = self.choose("Skyrim Data folder", items, "OpenSK-Vita reads Skyrim (2011) from its Data folder, the one with "
-                        "Skyrim.esm and the 'Skyrim - *.bsa' archives. Nothing in it is changed.")
+        p = self.choose("Skyrim Data folder", items, "OpenSK-Vita reads Skyrim from its Data folder, the one with "
+                        "Skyrim.esm and the 'Skyrim - *.bsa' archives. Nothing in it is changed. The 2011 game and the Special "
+                        "Edition give the same game; with both installed, take the 2011 one.")
         if p == "__ask":
             p = self.ask("Skyrim Data folder", "Type the path of Skyrim's Data folder, or drag the folder from "
                          f"{FILE_MANAGER} into this window.", self.conf["data"])
@@ -1106,10 +1171,28 @@ class UI:
             return
         self.conf["data"] = p
         save_conf(self.conf)
+        self.ask_language()
+
+    def ask_language(self, again=False):
+        """Which of the languages this copy of Skyrim has; asked once, or again from Settings. False = went back"""
+        lang, found = language(self.conf)
+        if not found or (lang and not again):
+            return True
+        x = self.choose("Language", [(f"{n}{'   (chosen now)' if n == lang else ''}", n) for n in found],
+                        "The language of the texts, menus and signs, as this copy of Skyrim has them. Voices are those of its "
+                        "voice archive." + (f"\n\nThe Special Edition always has the texts of all of them, but only the voices Steam installed: "
+                                            f"{convert_all.voice_language(self.conf['data']) or 'of another language'}."
+                                            if convert_all.special_edition(self.conf["data"]) else "" if len(found) > 1 else "\n\nThis copy has only this one. To add another, choose it for "
+                                            "Skyrim in Steam (Properties, Language) and let Steam download it."))
+        if not x:
+            return False
+        self.conf["lang"] = x
+        save_conf(self.conf)
+        return True
 
     def do_out(self):
-        p = self.ask("Converted files", "Where should the converted files go? About 7 GB (17 GB free needed while "
-                     "converting). Not inside the Skyrim folder.", self.conf["out"])
+        p = self.ask("Converted files", "Where should the converted files go? About 7 GB, 9 GB with the add-ons "
+                     "(17 to 20 GB free needed while converting). Not inside the Skyrim folder.", self.conf["out"])
         if not p:
             return
         p = clean_path(p)
@@ -1126,13 +1209,20 @@ class UI:
             v = "on" if self.conf.get("extra_voices", True) else "off"
             p = "on" if self.conf.get("pvs", True) else "off"
             choice = self.choose("Settings", [
+                (f"Language: {language(self.conf)[0] or 'not chosen'}   (texts, menus and signs; changing it converts nearly everything "
+                 "again)", "lang"),
                 (f"Extra voices: {v}   (~2.3 GB on the Vita: without them most people outside Riverwood and "
                  "Whiterun are silent)", "extra_voices"),
-                (f"City visibility: {p}   (precomputed for the walled cities: faster there; about 1-2 hours more; "
+                (f"City visibility: {p}   (precomputed for the walled cities: faster there; a minute or two more; "
                  "runs last and can be stopped)", "pvs"),
                 ("Back", None)], "Changes apply to the next conversion. Turning something off later removes nothing "
                                  "from the Vita.")
-            if choice in ("extra_voices", "pvs"):
+            if choice == "lang":
+                if not language(self.conf)[1]:
+                    self.message("Language", "Choose the Skyrim Data folder first (menu 2).", self.Y)
+                else:
+                    self.ask_language(again=True)
+            elif choice in ("extra_voices", "pvs"):
                 self.conf[choice] = not self.conf.get(choice, True)
                 save_conf(self.conf)
             else:
@@ -1142,6 +1232,8 @@ class UI:
         ok, msg = check_skyrim(self.conf["data"])
         if not ok:
             self.message("Convert", "Choose the Skyrim Data folder first (menu 2).\n\n" + msg, self.Y)
+            return
+        if not self.ask_language():
             return
         if not find_ffmpeg() and winget():
             if not self.confirm("ffmpeg", "ffmpeg is needed for Skyrim's music and voices. Install it now with winget "
@@ -1162,7 +1254,7 @@ class UI:
             self.message("Convert", "ffmpeg is needed for Skyrim's music and voices.\n\n" + how, self.Y)
             return
         redo = ""
-        files, problem = manifest_state(self.conf["out"])
+        files, problem = converted_state(self.conf)
         if files:
             c = self.choose("Convert", [("Check and finish (only redo what is missing)", ""),
                                         ("Convert everything again", "all"),
@@ -1171,14 +1263,15 @@ class UI:
             if c is None:
                 return
             redo = c
-        elif problem.startswith("outdated"):
+        elif problem.startswith(("outdated", "in ")):
             if not self.confirm("Convert", f"The converted files in {self.conf['out']} are {problem}.\n\nStart now?",
                                 default=True):
                 return
         elif not self.confirm("Convert", f"Convert Skyrim from\n  {self.conf['data']}\ninto\n  {self.conf['out']}\n\n"
-                              "Everything the game needs takes about 10-15 minutes (Apple silicon) and uses all processor "
-                              "cores. The optional last stage, city visibility, takes about 1-2 hours more; you can stop it "
-                              "any time and copy (Settings turns it off).\n\nStart now?", default=True):
+                              "Everything the game needs takes a few minutes (3 on an M4 Pro Mac, more on older "
+                              "computers) and uses all processor cores. The optional city visibility ends last, and takes "
+                              "an hour or more without a Vulkan graphics card; you can stop it any time and copy (Settings "
+                              "turns it off).\n\nStart now?", default=True):
             return
         job = ConvertJob(self.conf, redo)
         while True:
@@ -1194,7 +1287,7 @@ class UI:
             for i, (name, text, st) in enumerate(stages[first:first + rows]):
                 mark, attr = {"done": (OK_MARK, self.G), "skip": (OK_MARK, self.G), "run": ("›", self.C | self.B),
                               "fail": (BAD_MARK, self.R), "wait": ("·", curses.A_DIM)}[st]
-                extra = f"  {hms(time.time() - job.stage_t0)}" if st == "run" else (" (already done)" if st == "skip" else "")
+                extra = f"  {hms(time.time() - job.started.get(name, job.t0))}" if st == "run" else (" (already done)" if st == "skip" else "")
                 self.put(5 + i, 3, mark, attr)
                 self.put(5 + i, 5, f"{text}{extra}", attr if st != "wait" else curses.A_DIM)
             y = 6 + rows
@@ -1203,9 +1296,9 @@ class UI:
                 self.put(y + 1 + i, 3, line, curses.A_DIM)
             if job.result:
                 break
-            if job.current == "pvs":
-                self.put(4, 3, "The game's files are complete: you can stop now (q) and copy to the Vita. This optional "
-                               "last stage can run another time.", self.G)
+            if [s[0] for s in stages if s[2] not in ("done", "skip")] == ["pvs"]:
+                self.put(4, 3, "The game's files are complete: you can stop now (q) and copy to the Vita. City "
+                               "visibility is optional and can run another time.", self.G)
             self.footer("q = stop (continue later with Convert)")
             self.scr.refresh()
             self.scr.timeout(250)
@@ -1226,7 +1319,7 @@ class UI:
         elif job.result == "cancelled":
             files, _ = manifest_state(self.conf["out"])
             if files:
-                self.message("Stopped", "Stopped during the optional last stage (city visibility). Everything the game "
+                self.message("Stopped", "Stopped during the optional city visibility. Everything the game "
                              "needs is converted: you can copy to the Vita now. Convert again later to add it.", self.G)
             else:
                 self.message("Stopped", "Converting stopped. Choose Convert again to continue where it stopped.", self.Y)
@@ -1284,7 +1377,7 @@ class UI:
                 job.cancelled = True
 
     def do_copy(self):
-        files, problem = manifest_state(self.conf["out"])
+        files, problem = converted_state(self.conf)
         if not files:
             self.message("Copy", f"Convert the game first (menu 4): {problem}.", self.Y)
             return
@@ -1305,14 +1398,13 @@ class UI:
             return
         update = False
         if installed:
-            update = self.confirm("Installed game", "OpenSK Vita is already installed on this Vita. Replace its "
-                                  "eboot.bin as well, so the new version runs without installing the VPK again?",
-                                  default=True)
+            update = self.confirm("Installed game", "OpenSK Vita is already installed on this Vita. Replace the program as well, so "
+                                  "the new version runs without installing the VPK again?\n\n" + LIVEAREA_NOTE, default=True)
         job = CopyJob(self.conf, v, files, update)
         self.run_transfer("Copying to the Vita", job)
         if job.result == "ok":
             steps = ("In VitaShell press CIRCLE to leave USB mode.\n" +
-                     ("The installed game was updated (eboot.bin): start OpenSK Vita from the LiveArea.\n" if update else
+                     ("The installed game was updated: start OpenSK Vita from the LiveArea.\n" + LIVEAREA_NOTE + "\n" if update else
                       "Open ux0: in VitaShell, select OpenSKVita.vpk, press CROSS and install it. Then start OpenSK Vita "
                       "from the LiveArea.\n") +
                      "Close VitaShell first (hold PS, close it): a suspended app slows the game down.")
@@ -1323,7 +1415,7 @@ class UI:
             self.message("Copy failed", job.error + "\n\n" + "\n".join(list(job.log)[-15:]), self.R)
 
     def do_verify(self):
-        files, problem = manifest_state(self.conf["out"])
+        files, problem = converted_state(self.conf)
         if not files:
             self.message("Check", f"Nothing to compare with: {problem}.", self.Y)
             return
@@ -1385,6 +1477,11 @@ def cli_convert(conf, args):
     ok, msg = check_skyrim(conf["data"])
     if not ok:
         sys.exit(f"Skyrim Data folder: {msg} (use --data)")
+    lang, found = language(conf)
+    if len(found) > 1 and not lang and convert_all.voice_language(conf["data"]) == found[0] and convert_all.special_edition(conf["data"]):
+        lang = conf["lang"] = found[0]  # it has the texts of every language; the voices say which was installed
+    if len(found) > 1 and not lang:
+        sys.exit(f"this copy of Skyrim has {', '.join(found)}: choose with --lang")
     cmd = convert_cmd("--data", conf["data"], "--out", conf["out"])
     cmd += convert_options(conf)
     if args.redo:
@@ -1417,7 +1514,7 @@ def cli_wait(job, label):
 
 
 def cli_copy(conf, args):
-    files, problem = manifest_state(conf["out"])
+    files, problem = converted_state(conf)
     if not files:
         sys.exit(f"convert first: {problem}")
     v = cli_vita(conf, args)
@@ -1426,11 +1523,13 @@ def cli_copy(conf, args):
         return
     job = CopyJob(conf, v, files, update_eboot=args.update_eboot)
     cli_wait(job, "copy")
+    if job.result == "ok" and args.update_eboot:
+        print(LIVEAREA_NOTE)
     sys.exit(0 if job.result == "ok" else 1)
 
 
 def cli_verify(conf, args):
-    files, problem = manifest_state(conf["out"])
+    files, problem = converted_state(conf)
     if not files:
         sys.exit(f"nothing to compare with: {problem}")
     job = VerifyJob(conf, cli_vita(conf, args), files)
@@ -1456,12 +1555,13 @@ def main():
                                  epilog=__doc__)
     ap.add_argument("command", nargs="?", default="menu", choices=["menu", "status", "convert", "copy", "verify", "clean"])
     ap.add_argument("--data")
+    ap.add_argument("--lang", help="the language to convert, when this copy of Skyrim has several (kept for the next time)")
     ap.add_argument("--out")
     ap.add_argument("--vita")
     ap.add_argument("--no-extra-voices", action="store_true")
-    ap.add_argument("--no-pvs", action="store_true", help="convert: skip the city visibility tables (saves about 1-2 hours)")
+    ap.add_argument("--no-pvs", action="store_true", help="convert: skip the city visibility tables (saves a minute or two; far more without a Vulkan graphics card)")
     ap.add_argument("--redo", default="", help="convert: stages to run again (all = everything)")
-    ap.add_argument("--update-eboot", action="store_true", help="copy: also replace the installed game's eboot.bin")
+    ap.add_argument("--update-eboot", action="store_true", help="copy: also replace the installed game's program")
     ap.add_argument("--yes", action="store_true")
     args = ap.parse_args()
     conf = load_conf()
@@ -1469,14 +1569,19 @@ def main():
         conf["data"] = clean_path(args.data)
     if args.out:
         conf["out"] = clean_path(args.out)
+    if not conf["data"]:
+        c = skyrim_candidates()
+        conf["data"] = c[0] if c else ""
+    if args.lang:
+        found = convert_all.found_languages(conf["data"]) if conf["data"] else []
+        conf["lang"] = next((x for x in found if x.lower() == args.lang.lower()), args.lang)
+        if found and conf["lang"] not in found:
+            sys.exit(f"this copy of Skyrim has no {args.lang} texts, only {', '.join(found)}")
     if args.no_extra_voices:
         conf["extra_voices"] = False
     if args.no_pvs:
         conf["pvs"] = False
-    if not conf["data"]:
-        c = skyrim_candidates()
-        conf["data"] = c[0] if c else ""
-    if args.data or args.out or args.no_extra_voices or args.no_pvs:
+    if args.data or args.lang or args.out or args.no_extra_voices or args.no_pvs:
         save_conf(conf)
     # a downloaded release: macOS quarantines its programs; the converters must be allowed to run
     if sys.platform == "darwin" and os.path.isdir(os.path.join(ROOT, "bin")):

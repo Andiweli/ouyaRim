@@ -29,6 +29,7 @@
 #define OSK_MESH_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_MESH_MAGIC OSK_FOURCC('O', 'S', 'K', 'M')
 #define OSK_MESH_VERSION 1
@@ -125,8 +126,9 @@ enum {
                                            Opt-in: osk-mesh --layer-parallax (scripts/build_mlp_fix.sh) writes it,
                                            the game draws it with ux0:data/opensk/gfx_mlp_on only. */
 };
+
 /* RUNTIME HINT, never stored by the converter: set by the residency layer on the water of the meshes in asset/water_flow.inc.
- * Its pattern flows along the mesh's own texture coordinates and not in the directions of the world (Skyrim's "Vertex UV"). */
+ * Its waves go along the mesh's own texture coordinates and not in the directions of the world (Skyrim's "Vertex UV"). */
 #define OSK_MAT_WATER_FLOW (1u << 31)
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
@@ -162,6 +164,9 @@ enum {
 #define OSK_SUBMESH_ARROW_SHIFT 8
 #define OSK_SUBMESH_ARROW(flags) ((flags) >> OSK_SUBMESH_ARROW_SHIFT & 15u)
 #define OSK_QUIVER_KEY 0x5EC0A220A5B0A57Bull
+/* A plant or nest once it is picked (osk-mesh --picked, picked.osk): under its path's key ^ OSK_PICKED_KEY; none for a model
+ * that keeps its look. */
+#define OSK_PICKED_KEY 0x31C6D0F7A9E2485Dull
 
 /* Shapes the converter DROPS since v1.3 (never drawn by Skyrim in game, counted in meshes_report):
  *  - shapes named "EditorMarker*" or under such a node (Creation Kit previews: furniture horses/drivers, FX bird
@@ -521,5 +526,7 @@ typedef struct OskMatAnimKey {
     f32 value[3];           /* scalar tracks use value[0] (value[1..2] = 0) */
 } OskMatAnimKey;            /* 16 B */
 OSK_STATIC_ASSERT(sizeof(OskMatAnimKey) == 16, "OskMatAnimKey size");
+
+#include <osk/le_end.h>
 
 #endif

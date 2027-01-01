@@ -913,6 +913,67 @@ static void test_menus_controls_speech(void) {
     CHECK(s->keybinds[OSK_ACT_ACTIVATE] == def_jmp);
     osk_ui_controls_reset();
 
+    /* The touch halves and the actions beyond the pad's (issue #223): off until chosen */
+    CHECK(osk_ui_controls_touch(1) == 0 && osk_ui_controls_button(OSK_ACT_FAVORITES) == OSK_BTN_UP && !osk_ui_controls_button(OSK_ACT_WAIT));
+    CHECK(osk_ui_controls_remap(OSK_ACT_WAIT, OSK_BTN_START) == 0); /* nothing to swap: the settings would be out of reach */
+    CHECK(s->keybinds[OSK_ACT_JOURNAL] == OSK_BTN_START);
+    CHECK(osk_ui_controls_remap(OSK_ACT_TWEEN, OSK_BTN_FRONT_LEFT) == 1 && osk_ui_controls_remap(OSK_ACT_WAIT, OSK_BTN_SELECT) == 1);
+    CHECK(osk_ui_controls_remap(OSK_ACT_MAP, OSK_BTN_REAR_RIGHT) == 1);
+    CHECK(osk_ui_controls_touch(1) == (OSK_BTN_FRONT_LEFT | OSK_BTN_REAR_RIGHT) && osk_ui_controls_touch(0) == 0);
+    pad = (OskInput){OSK_BTN_SELECT | OSK_BTN_FRONT_LEFT | OSK_BTN_REAR_LEFT, OSK_BTN_SELECT | OSK_BTN_REAR_RIGHT, 0, 0, 0, 0};
+    osk_ui_controls_apply(&pad);
+    CHECK(pad.buttons == (OSK_BTN_DO_WAIT | OSK_BTN_SELECT) && pad.pressed == (OSK_BTN_DO_WAIT | OSK_BTN_DO_MAP));
+    osk_ui_control_names(said, sizeof said, "[Wait], [Tween Menu], [Favorites], [Quick Magic]");
+    CHECK(!strcmp(said, "Select, Screen: left, Up, Quick Magic"));
+    CHECK(!strcmp(osk_ui_controls_button_name(OSK_BTN_FRONT_LEFT), "UnknownKey") && !strcmp(osk_ui_controls_button_name(OSK_BTN_CROSS), "PS3_A"));
+    n = osk_ui_settings_image(img, sizeof img);
+    osk_ui_controls_reset();
+    CHECK(osk_ui_controls_touch(1) == 0);
+    CHECK(osk_ui_settings_from_image(img, n) == 1 && osk_ui_controls_button(OSK_ACT_MAP) == OSK_BTN_REAR_RIGHT);
+    CHECK(osk_ui_controls_remap(OSK_ACT_MAP, OSK_BTN_REAR_RIGHT) == 1 && !osk_ui_controls_button(OSK_ACT_MAP)); /* once more: given back */
+    {   /* a settings file from before them, with an action on the favorites' button: they get the one that is free */
+        u8 old[4096];
+        osk_ui_controls_reset();
+        s->keybinds[OSK_ACT_SPRINT] = OSK_BTN_UP;
+        OskSaveWriter w;
+        OskSaveMeta meta;
+        memset(&meta, 0, sizeof meta), meta.label = "settings";
+        osk_save_writer_init(&w, old, sizeof old);
+        osk_save_put(&w, OSK_FOURCC('S', 'E', 'T', 'T'), 1, s, (u32)offsetof(OskUiSettings, more_binds));
+        n = osk_save_finish(&w, &meta);
+        osk_ui_controls_reset();
+        CHECK(osk_ui_controls_remap(OSK_ACT_WAIT, OSK_BTN_REAR_LEFT) == 1);
+        CHECK(osk_ui_settings_from_image(old, n) == 1);
+        CHECK(osk_ui_controls_button(OSK_ACT_SPRINT) == OSK_BTN_UP && osk_ui_controls_button(OSK_ACT_FAVORITES) == OSK_BTN_CIRCLE);
+        CHECK(!osk_ui_controls_button(OSK_ACT_WAIT));
+    }
+    osk_ui_controls_reset();
+
+    /* L2, R2, L3, R3 of a controller: beside the pad's own until they are given something, then that alone */
+    pad = (OskInput){OSK_BTN_EXT_L2 | OSK_BTN_EXT_R3, OSK_BTN_EXT_R2, 0.5f, -0.25f, 0.75f, 1.f};
+    osk_ui_controls_apply(&pad);
+    CHECK(pad.buttons == (OSK_BTN_EXT_L2 | OSK_BTN_EXT_R3) && pad.pressed == OSK_BTN_EXT_R2 && pad.lx == 0.5f && pad.ry == 1.f);
+    CHECK(osk_ui_controls_remap(OSK_ACT_JUMP, OSK_BTN_EXT_L2) == 1 && osk_ui_controls_remap(OSK_ACT_WAIT, OSK_BTN_EXT_R2) == 1);
+    CHECK(osk_ui_controls_remap(OSK_ACT_SHOUT, OSK_BTN_EXT_L3) == 1);
+    pad = (OskInput){OSK_BTN_EXT_L2 | OSK_BTN_TRIANGLE, OSK_BTN_EXT_R2 | OSK_BTN_EXT_L3, 0, 0, 0, 0};
+    osk_ui_controls_apply(&pad);
+    CHECK(pad.buttons == OSK_BTN_TRIANGLE && pad.pressed == (OSK_BTN_DO_WAIT | OSK_BTN_EXT_R2)); /* no sprint, no sneak; triangle is free now */
+    CHECK(!strcmp(osk_ui_controls_button_name(OSK_BTN_EXT_L2), "PS3_LT"));
+    osk_ui_control_names(said, sizeof said, "[Jump] [Wait] [Shout] [Move]");
+    CHECK(!strcmp(said, "L2 R2 L3 the left stick"));
+    CHECK(osk_ui_controls_remap(OSK_ACT_SPRINT, OSK_BTN_EXT_L2) == 1 && osk_ui_controls_button(OSK_ACT_JUMP) == OSK_BTN_CIRCLE); /* they swap like the others */
+    s->swap_sticks = 1; /* the right stick walks */
+    pad = (OskInput){0, 0, 0.5f, -0.25f, 0.75f, 1.f};
+    osk_ui_controls_apply(&pad);
+    CHECK(pad.lx == 0.75f && pad.ly == 1.f && pad.rx == 0.5f && pad.ry == -0.25f);
+    osk_ui_control_names(said, sizeof said, "[Look], [Move]");
+    CHECK(!strcmp(said, "the left stick, the right stick"));
+    n = osk_ui_settings_image(img, sizeof img);
+    osk_ui_controls_reset();
+    CHECK(!s->swap_sticks);
+    CHECK(osk_ui_settings_from_image(img, n) == 1 && s->swap_sticks == 1 && osk_ui_controls_button(OSK_ACT_WAIT) == OSK_BTN_EXT_R2);
+    osk_ui_controls_reset();
+
     /* Speech check tags & Skyrim.esm GMST formulas */
     char fmt[128];
     osk_ui_talk_format_choice("Let me pass.", OSK_SPEECH_PERSUADE, 0, fmt, sizeof fmt);

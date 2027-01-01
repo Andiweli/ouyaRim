@@ -12,14 +12,17 @@
 #include "game/stats.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
+#include "ui/ui_data.h"
 #include "ui/ui_swf_int.h"
 
 #define W ui_swf
 #define J "QuestJournalFader.Menu_mc"
 #define QUESTS J ".QuestsFader.Page_mc"
-#define SAVES J ".SystemFader.Page_mc.SaveLoadPanel"
+#define SYSTEM J ".SystemFader.Page_mc"
+#define SAVES SYSTEM ".SaveLoadPanel"
 #define MAX_Q 160
-#define MAX_T 48
+#define MAX_T 96
+#define MAX_O 32 /* the longest quests have 24 */
 
 static struct {
     int tab;
@@ -34,11 +37,13 @@ static struct {
     u32 ntarget;
     int slot[OSK_SAVE_TOTAL_SLOTS]; /* save list row -> slot */
     u32 nslot;
-    int saving;
+    int saving, characters;
     f32 shot_t;
     /* Real interactive controls remapping state */
     int remapping;
     int remap_action;
+    int mapped; /* the controls' list has been filled */
+    int performance; /* the settings' row that opens the page Performance; 0 = this movie has no place for it */
 } J_ = {.show_misc = 1};
 
 static u32 today(char *date, size_t n) {
@@ -93,12 +98,12 @@ static void quests_data(SwfVal id, SwfVal list) {
 
 static void add_objectives(SwfVal list, u32 quest, int misc) {
     OskQuestSys *qs = W.ctx->quests;
-    OskUiJournalObjective o[16];
+    static OskUiJournalObjective o[MAX_O];
     u32 n = osk_ui_journal_objectives(qs, quest, o, OSK_ARRAY_COUNT(o));
     for (u32 i = n; i-- > 0;) { /* the newest first */
         if (misc && (o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
         char text[512];
-        osk_quest_objective_text(qs, quest, o[i].index, text, sizeof text);
+        osk_quest_objective_line(qs, quest, o[i].index, text, sizeof text);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", text);
         swfm_setn(e, "formID", quest);
@@ -122,7 +127,7 @@ static void objectives(void) {
     if (e.t != SWF_OBJ || !qs) return;
     const u32 quest = (u32)swf_tonum(W.p, swf_get(W.p, e, "formID"));
     SwfVal list = swf_array(W.p);
-    if (J_.ntarget > MAX_T - 16) J_.ntarget = 0;
+    if (J_.ntarget > MAX_T - MAX_O) J_.ntarget = 0;
     char text[3200] = " ";
     if (!quest) {
         for (u32 i = 0; i < J_.nmisc; i++) add_objectives(list, J_.misc[i], 1);
@@ -143,25 +148,69 @@ static void objectives(void) {
 /* ---- statistics ---- */
 extern s32 osk_q_bounty(OskQuestSys *qs, u32 faction, int violent); /* engine/quest/quest_more.c */
 
+/* The page as the original has it (TESV.exe 0x48aff0 fills the table, 0x8a6880 writes it out): in this order, and a line with
+ * a '-' only once there is something to count (the forms, the add-ons' quests, what a hold wants for him). */
+static const char *const k_page[][32] = {
+    {"Locations Discovered", "Dungeons Cleared", "Days Passed", "Hours Slept", "Hours Waiting", "Standing Stones Found", "Gold Found",
+     "Most Gold Carried", "Chests Looted", "Skill Increases", "Skill Books Read", "Food Eaten", "Training Sessions", "Books Read",
+     "Horses Owned", "Houses Owned", "Stores Invested In", "Barters", "Persuasions", "Bribes", "Intimidations", "Diseases Contracted",
+     "-Days as a Vampire", "-Days as a Werewolf", "-Necks Bitten", "-Vampirism Cures", "-Werewolf Transformations", "-Mauls"},
+    {"Quests Completed", "Misc Objectives Completed", "Main Quests Completed", "Side Quests Completed", "The Companions Quests Completed",
+     "College of Winterhold Quests Completed", "Thieves' Guild Quests Completed", "The Dark Brotherhood Quests Completed",
+     "Civil War Quests Completed", "Daedric Quests Completed", "-Dawnguard Quests Completed", "-Dragonborn Quests Completed",
+     "Questlines Completed"},
+    {"People Killed", "Animals Killed", "Creatures Killed", "Undead Killed", "Daedra Killed", "Automatons Killed", "Favorite Weapon",
+     "Critical Strikes", "Sneak Attacks", "Backstabs", "Weapons Disarmed", "Brawls Won", "Bunnies Slaughtered"},
+    {"Spells Learned", "Favorite Spell", "Favorite School", "Dragon Souls Collected", "Words Of Power Learned", "Words Of Power Unlocked",
+     "Shouts Learned", "Shouts Unlocked", "Shouts Mastered", "Times Shouted", "Favorite Shout"},
+    {"Soul Gems Used", "Souls Trapped", "Magic Items Made", "Weapons Improved", "Weapons Made", "Armor Improved", "Armor Made",
+     "Potions Mixed", "Potions Used", "Poisons Mixed", "Poisons Used", "Ingredients Harvested", "Ingredients Eaten", "Nirnroots Found",
+     "Wings Plucked"},
+    {"Total Lifetime Bounty", "Largest Bounty", "Locks Picked", "Pockets Picked", "Items Pickpocketed", "Times Jailed", "Days Jailed",
+     "Fines Paid", "Jail Escapes", "Items Stolen", "Assaults", "Murders", "Horses Stolen", "Trespasses", "-Eastmarch Bounty",
+     "-Falkreath Bounty", "-Haafingar Bounty", "-Hjaalmarch Bounty", "-The Pale Bounty", "-The Reach Bounty", "-The Rift Bounty",
+     "-Tribal Orcs Bounty", "-Whiterun Bounty", "-Winterhold Bounty"},
+};
+/* What he used most: a name instead of a number (0x8a66c0); nothing used yet: None (sNone). */
+static int stat_favorite(const char *line, char *out, u32 cap) {
+    static const char *const k[OSK_STAT_FAV_COUNT] = {"Favorite Weapon", "Favorite Spell", "Favorite School", "Favorite Shout"};
+    for (u32 i = 0; i < OSK_STAT_FAV_COUNT; i++) {
+        if (strcmp(line, k[i])) continue;
+        const u32 f = osk_stat_favorite((OskStatFav)i, NULL);
+        OskItemInfo it;
+        OskUiSpell s;
+        memset(&s, 0, sizeof s);
+        s.form = f, s.kind = i == OSK_STAT_FAV_SHOUT ? OSK_UI_SHOUT : OSK_UI_SPELL;
+        out[0] = 0;
+        if (f && i == OSK_STAT_FAV_SCHOOL) snprintf(out, cap, "%s", ui_school_name((int)f));
+        else if (f && i != OSK_STAT_FAV_WEAPON) ui_spell_name(&s, out, cap);
+        else if (f && osk_items_get(f, &it)) snprintf(out, cap, "%s", it.name);
+        if (!out[0]) snprintf(out, cap, "None");
+        return 1;
+    }
+    return 0;
+}
+
 static void stats(SwfVal id) {
     OskQuestSys *qs = W.ctx->quests;
     static const char *const by_type[] = {NULL, "Main Quests Completed", "College of Winterhold Quests Completed", "Thieves' Guild Quests Completed",
                                           "The Dark Brotherhood Quests Completed", "The Companions Quests Completed", "Misc Objectives Completed",
-                                          "Daedric Quests Completed", "Side Quests Completed", "Civil War Quests Completed"};
+                                          "Daedric Quests Completed", "Side Quests Completed", "Civil War Quests Completed",
+                                          "Dawnguard Quests Completed", "Dragonborn Quests Completed"};
     static const struct { const char *name; u32 faction; } k_holds[] = {
         {"Eastmarch Bounty", 0x000267E3u},   {"Falkreath Bounty", 0x00028170u},
         {"Haafingar Bounty", 0x00029DB0u},   {"Hjaalmarch Bounty", 0x0002816Du},
         {"The Pale Bounty", 0x0002816Eu},    {"The Reach Bounty", 0x0002816Cu},
         {"The Rift Bounty", 0x0002816Bu},    {"Whiterun Bounty", 0x000267EAu},
-        {"Winterhold Bounty", 0x0002816Fu},
+        {"Winterhold Bounty", 0x0002816Fu},  {"Tribal Orcs Bounty", 0x00028713u},
     };
-    int n_type[10] = {0}, quests = 0;
+    int n_type[OSK_ARRAY_COUNT(by_type)] = {0}, quests = 0;
     if (qs) {
         static u32 forms[2048];
         u32 nt = osk_quest_list_touched(qs, forms, OSK_ARRAY_COUNT(forms));
         for (u32 i = 0; i < nt; i++) {
             u32 t = osk_quest_type(qs, forms[i]);
-            if (!t || t > 9 || !osk_quest_is_completed(qs, forms[i])) continue;
+            if (!t || t >= OSK_ARRAY_COUNT(by_type) || !osk_quest_is_completed(qs, forms[i])) continue;
             n_type[t]++;
             quests += t != 6;
         }
@@ -185,28 +234,24 @@ static void stats(SwfVal id) {
     osk_stat_max("Days Passed", (s32)W.ctx->day);
     osk_stat_max("Most Gold Carried", osk_inv_count(osk_inv_player(), OSK_FORM_GOLD));
     SwfVal a[4 * 128];
-    int n = 0, cat, holds_emitted = 0;
-    const char *name;
-    s32 v;
-    for (u32 i = 0; n + 4 <= (int)OSK_ARRAY_COUNT(a) && (cat = osk_stat_at(i, &name, &v)) >= 0; i++) {
-        if (cat == 5 && !holds_emitted) {
-            holds_emitted = 1;
-            for (u32 h = 0; h < OSK_ARRAY_COUNT(k_holds) && n + 4 <= (int)OSK_ARRAY_COUNT(a); h++) {
-                a[n++] = swfm_str(k_holds[h].name);
-                a[n++] = swf_num(hold_bounty[h]);
-                a[n++] = swf_num(5);
-                a[n++] = swf_num(0);
-            }
-            if (n + 4 > (int)OSK_ARRAY_COUNT(a)) break;
+    int n = 0;
+    for (u32 cat = 0; cat < OSK_ARRAY_COUNT(k_page); cat++)
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_page[0]) && k_page[cat][i] && n + 4 <= (int)OSK_ARRAY_COUNT(a); i++) {
+            const int hidden = k_page[cat][i][0] == '-';
+            const char *name = k_page[cat][i] + hidden;
+            char fav[OSK_NAME_LEN];
+            s32 v = osk_stat_get(name);
+            for (u32 t = 1; t < OSK_ARRAY_COUNT(by_type); t++)
+                if (!strcmp(name, by_type[t])) v = t == 6 && v > n_type[t] ? v : n_type[t]; /* (6: counted as they are done; saves from before 1.5 have only the quests) */
+            for (u32 h = 0; h < OSK_ARRAY_COUNT(k_holds); h++)
+                if (!strcmp(name, k_holds[h].name)) v = hold_bounty[h];
+            if (!strcmp(name, "Quests Completed")) v = quests;
+            if (hidden && !v) continue;
+            a[n++] = swfm_str(name);
+            a[n++] = stat_favorite(name, fav, sizeof fav) ? swfm_str(fav) : swf_num(v);
+            a[n++] = swf_num(cat);
+            a[n++] = swf_num(0);
         }
-        for (int t = 1; t < 10; t++)
-            if (!strcmp(name, by_type[t])) v = n_type[t];
-        if (!strcmp(name, "Quests Completed")) v = quests;
-        a[n++] = swfm_str(name);
-        a[n++] = swf_num(v);
-        a[n++] = swf_num(cat);
-        a[n++] = swf_num(0);
-    }
     swf_respond(W.p, id, n, a);
 }
 
@@ -307,7 +352,7 @@ enum {
     OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE,
     OPT_SAVE_REST, OPT_SAVE_WAIT, OPT_SAVE_TRAVEL, OPT_SAVE_CHAR,
     OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT, OPT_TALK_SIZE, OPT_FOV,
-    OPT_SHADOWS, OPT_MODE
+    OPT_SHADOWS, OPT_MODE, OPT_FPS, OPT_MOUNTAINS, OPT_CLOUDS
 };
 /* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
 static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
@@ -354,6 +399,9 @@ static double opt_get(int id) {
     case OPT_FADE_OBJECT: return (double)s->fade_object;
     case OPT_SHADOWS: return !s->no_shadows;
     case OPT_MODE: return s->mode == 1 ? 0 : s->mode == 2 ? 2 : 1; /* the row's order */
+    case OPT_FPS: return s->fps_counter != 0;
+    case OPT_MOUNTAINS: return s->fine_mountains;
+    case OPT_CLOUDS: return s->mountain_clouds != 0;
     default: return 0;
     }
 }
@@ -389,6 +437,9 @@ static void opt_set(int id, double v) {
     case OPT_FADE_OBJECT: s->fade_object = f; break;
     case OPT_SHADOWS: s->no_shadows = v == 0; break;
     case OPT_MODE: s->mode = v < 0.5 ? 1 : v < 1.5 ? 0 : 2; break;
+    case OPT_FPS: s->fps_counter = v != 0; break;
+    case OPT_MOUNTAINS: s->fine_mountains = v != 0; break;
+    case OPT_CLOUDS: s->mountain_clouds = v != 0; break;
     default: return;
     }
     if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
@@ -460,6 +511,53 @@ static void audio_options(SwfVal list) {
     for (int i = 0; i < (int)OSK_ARRAY_COUNT(k_volume); i++)
         ensure_opt(list, k_volume[i].text, 0, OPT_VOLUME + i, k_volume[i].def);
 }
+static void performance_options(SwfVal list) {
+    static const char *const mode[] = {"Visuals", "Performance", "Battery"};
+    ensure_opt(list, "FPS Counter", 2, OPT_FPS, 0);
+    ensure_steps(list, "Graphics Mode", mode, OSK_ARRAY_COUNT(mode), OPT_MODE, 1);
+    ensure_opt(list, "Shadows", 2, OPT_SHADOWS, 1);
+    ensure_opt(list, "Distant Mountains", 2, OPT_MOUNTAINS, 1);
+    ensure_opt(list, "Mountain Clouds", 2, OPT_CLOUDS, 0);
+}
+/* The movie's page of settings has three rows and knows what each opens. A fourth, Performance: the list gets one more line, and
+ * the page's own handler, which opens whatever is in the options' list for a row it does not know, finds ours in there. */
+static SwfVal settings_press(SwfPlayer *p, SwfVal page, int argc, const SwfVal *argv) {
+    if ((int)swf_tonum(p, swf_get(p, swf_get(p, page, "SettingsList"), "selectedIndex")) == J_.performance) {
+        SwfVal rows = swf_array(p);
+        performance_options(rows);
+        swf_set(p, swf_path(p, SYSTEM ".OptionsListsPanel.OptionsLists.List_mc"), "entryList", rows);
+    }
+    return swf_method(p, page, "onOwnCategoryPress", argc, argv);
+}
+static void performance_page(void) {
+    const SwfVal page = swf_path(W.p, SYSTEM), list = swf_get(W.p, page, "SettingsList"), rows = swf_get(W.p, list, "entryList");
+    const SwfVal press = swf_get(W.p, page, "onSettingsCategoryPress"), options = swf_path(W.p, SYSTEM ".OptionsListsPanel.OptionsLists.List_mc");
+    const int n = rows.t == SWF_OBJ ? (int)swf_tonum(W.p, swf_get(W.p, rows, "length")) : 0;
+    J_.performance = 0;
+    if (n < 1 || press.t != SWF_OBJ || options.t != SWF_OBJ) return;
+    char line[16], next[16];
+    snprintf(line, sizeof line, "Entry%d", n - 1), snprintf(next, sizeof next, "Entry%d", n);
+    const SwfVal last = swf_get(W.p, list, line);
+    if (last.t == SWF_OBJ && swf_get(W.p, list, next).t != SWF_OBJ) {
+        const SwfVal a[2] = {swf_string(W.p, next), swf_method(W.p, list, "getNextHighestDepth", 0, NULL)};
+        swf_method(W.p, last, "duplicateMovieClip", 2, a);
+        const SwfVal more = swf_get(W.p, list, next);
+        if (more.t == SWF_OBJ) {
+            swfm_setn(more, "clipIndex", n);
+            swfm_setn(list, "iMaxItemsShown", n + 1);
+            swfm_setn(list, "fListHeight", swf_tonum(W.p, swf_get(W.p, list, "fListHeight")) * (n + 1) / n);
+            const SwfVal border = swf_get(W.p, list, "border"); /* where it takes that from again */
+            if (border.t == SWF_OBJ) swfm_setn(border, "_height", swf_tonum(W.p, swf_get(W.p, border, "_height")) * (n + 1) / n);
+        }
+    }
+    SwfVal e = swf_object(W.p);
+    swfm_sets(e, "text", "Performance");
+    swf_push(W.p, rows, e);
+    swf_method(W.p, list, "InvalidateData", 0, NULL);
+    swf_set(W.p, page, "onOwnCategoryPress", press);
+    swf_set(W.p, page, "onSettingsCategoryPress", swf_func(W.p, settings_press));
+    J_.performance = n;
+}
 /* The display page with fade sliders + this port's own HUD/subtitle size rows. */
 static void display_options(SwfVal list) {
     options(list);
@@ -467,46 +565,97 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "$Item Fade", 0, OPT_FADE_ITEM, 1);
     ensure_opt(list, "$Object Fade", 0, OPT_FADE_OBJECT, 1);
     ensure_opt(list, "Field of View", 0, OPT_FOV, 0);
-    ensure_opt(list, "Shadows", 2, OPT_SHADOWS, 1);
-    static const char *const mode[] = {"Visuals", "Performance", "Battery"};
-    ensure_steps(list, "Graphics Mode", mode, OSK_ARRAY_COUNT(mode), OPT_MODE, 1);
+    if (!J_.performance) performance_options(list);
     ensure_opt(list, "HUD Size", 0, OPT_HUD_SIZE, 0);
     ensure_opt(list, "Subtitle Size", 0, OPT_SUB_SIZE, 0);
     ensure_opt(list, "Dialogue Text Size", 0, OPT_TALK_SIZE,
                (double)((OSK_DIALOGUE_FONT_SCALE_DEFAULT - OSK_DIALOGUE_FONT_SCALE_MIN) / TALK_SIZE_RANGE));
 }
+static const char *const k_stick[2] = {"Move", "Look"};
+static const char *stick_name(int i) { return i == (osk_ui_settings()->swap_sticks != 0) ? "PS3_LS" : "PS3_RS"; }
 static void mappings(SwfVal list) {
-    const OskUiSettings *st = osk_ui_settings();
-    /* the sticks first: they stay what they are. (The game has no words for them: only where it speaks English.) */
-    static const char *const stick[2][2] = {{"Move", "PS3_LS"}, {"Look", "PS3_RS"}};
+    /* the sticks first: they can only change places. (The game has no words for them: only where it speaks English.) */
     for (int i = 0; i < 2 && !strcmp(osk_say("Create"), "Create"); i++) {
         SwfVal e = swf_object(W.p);
-        swfm_sets(e, "text", stick[i][0]), swfm_sets(e, "buttonName", stick[i][1]), swfm_setn(e, "sortIndex", i);
+        swfm_sets(e, "text", k_stick[i]), swfm_sets(e, "buttonName", stick_name(i)), swfm_setn(e, "sortIndex", i);
         swf_push(W.p, list, e);
     }
-    for (int i = 0; i < OSK_ACT_COUNT; i++) {
+    for (int i = 0; i < OSK_ACT_ALL; i++) {
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", osk_ui_controls_action_name(i));
-        swfm_sets(e, "buttonName", osk_ui_controls_button_name(st->keybinds[i]));
+        swfm_sets(e, "buttonName", osk_ui_controls_button_name(osk_ui_controls_button(i)));
         swfm_setn(e, "sortIndex", i + 2);
         swfm_setn(e, "actionID", i);
         swf_push(W.p, list, e);
     }
 }
 
+#define MAPPINGS SYSTEM ".InputMappingPanel.List_mc"
+/* The movie has pictures of buttons only: a touch half is written out beside its action, and an action without a button has none
+ * (the movie's own for a key it does not know is "???"). It makes a row's picture anew whenever the list moves. */
+static void mapping_rows(void) {
+    const SwfVal list = swf_path(W.p, MAPPINGS), entries = swf_get(W.p, list, "entryList");
+    for (int i = 0; i < 12; i++) {
+        char row[16], at[16];
+        snprintf(row, sizeof row, "Entry%d", i);
+        const SwfVal clip = swf_get(W.p, list, row);
+        if (clip.t != SWF_OBJ) return;
+        const SwfVal art = swf_get(W.p, clip, "ButtonArt"), label = swf_get(W.p, clip, "textField"), index = swf_get(W.p, clip, "itemIndex");
+        SwfVal said = swf_get(W.p, clip, "touchHalf");
+        const char *word = "";
+        if (index.t == SWF_NUM) {
+            snprintf(at, sizeof at, "%d", (int)index.n);
+            const SwfVal e = swf_get(W.p, entries, at), id = e.t == SWF_OBJ ? swf_get(W.p, e, "actionID") : swf_undef();
+            const u32 b = id.t == SWF_NUM ? osk_ui_controls_button((int)id.n) : 0;
+            if (id.t == SWF_NUM && (!b || (b & OSK_BTN_TOUCH)) && art.t == SWF_OBJ) swf_set(W.p, art, "_visible", swf_bool(0));
+            word = osk_ui_controls_touch_name(b);
+        }
+        if (said.t != SWF_OBJ) {
+            if (!word[0] || label.t != SWF_OBJ) continue;
+            const SwfVal a[6] = {swf_string(W.p, "touchHalf"), swf_method(W.p, clip, "getNextHighestDepth", 0, NULL), swf_num(208),
+                                 swf_get(W.p, label, "_y"), swf_num(300), swf_get(W.p, label, "_height")};
+            swf_method(W.p, clip, "createTextField", 6, a);
+            said = swf_get(W.p, clip, "touchHalf");
+            if (said.t != SWF_OBJ) continue;
+        }
+        const SwfVal f = swf_method(W.p, label, "getTextFormat", 0, NULL);
+        swf_set(W.p, said, "text", swf_string(W.p, word));
+        if (f.t == SWF_OBJ) swf_set(W.p, f, "align", swf_string(W.p, "left")), swf_method(W.p, said, "setTextFormat", 1, &f);
+        swf_set(W.p, said, "_alpha", swf_get(W.p, label, "_alpha"));
+    }
+}
+/* A button was given away, maybe swapped with another action: the list's entries are the game's to change. */
+static void mappings_changed(void) {
+    const SwfVal list = swf_path(W.p, MAPPINGS), entries = swf_get(W.p, list, "entryList");
+    for (int i = 0; i < OSK_ACT_ALL + 2; i++) {
+        char at[16];
+        snprintf(at, sizeof at, "%d", i);
+        const SwfVal e = entries.t == SWF_OBJ ? swf_get(W.p, entries, at) : swf_undef(), id = e.t == SWF_OBJ ? swf_get(W.p, e, "actionID") : swf_undef();
+        if (id.t == SWF_NUM) swfm_sets(e, "buttonName", osk_ui_controls_button_name(osk_ui_controls_button((int)id.n)));
+        else if (e.t == SWF_OBJ && i < 2) swfm_sets(e, "buttonName", stick_name(i));
+    }
+    if (list.t == SWF_OBJ) swf_method(W.p, list, "UpdateList", 0, NULL);
+}
+
 static int find_action_by_name(const char *name) {
     if (!name) return -1;
-    for (int i = 0; i < OSK_ACT_COUNT; i++)
+    for (int i = 0; i < OSK_ACT_ALL; i++)
         if (opt_name_eq(name, osk_ui_controls_action_name(i))) return i;
+    for (int i = 0; i < 2; i++)
+        if (opt_name_eq(name, k_stick[i])) return OSK_ACT_ALL + i;
     return -1;
 }
 
+int ui_journal_remapping(void) { return J_.remapping && ui_swf.menu == &swf_menu_journal; }
+
 /* ---- the menu ---- */
 static void journal_open(void) {
+    J_.mapped = 0;
     ui_swf_sound("UIJournalOpen");
     SwfVal plat[2] = {swf_num(3), swf_bool(0)};
     swfm_call(J ".SetPlatform", 2, plat);
     swfm_call(J ".InitExtensions", 0, NULL);
+    performance_page();
     SwfVal a[2] = {swf_num(J_.tab), swf_bool(0)};
     swf_delegate(W.p, "RestoreSavedSettings", 2, a);
 }
@@ -546,13 +695,28 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
     } else if (!strcmp(n, "updateStats")) {
         stats(id);
     } else if (!strcmp(n, "SetVersionText")) {
-        SwfVal v = swfm_str("OpenSK-Vita");
-        if (a0.t == SWF_OBJ) swf_method(W.p, a0, "SetText", 1, &v);
+        SwfVal v = swfm_str(W.ctx && W.ctx->version ? W.ctx->version : "OpenSK-Vita");
+        if (a0.t == SWF_OBJ) { /* the movie has it dark grey, at a third and 8 pixels high: not to be read on a Vita */
+            swf_method(W.p, a0, "SetText", 1, &v);
+            swf_set(W.p, a0, "textColor", swf_num(0xB0B0B0));
+            swf_set(W.p, a0, "_alpha", swf_num(300));
+            swf_set(W.p, a0, "_xscale", swf_num(135)), swf_set(W.p, a0, "_yscale", swf_num(135));
+            swf_set(W.p, a0, "_y", swf_num(swf_tonum(W.p, swf_get(W.p, a0, "_y")) - 8));
+        }
     } else if (!strcmp(n, "SetSaveDisabled")) {
-        set_disabled(a0, W.ctx->io_busy);
-        if (argc > 1) set_disabled(argv[1], osk_save_io_latest() < 0);
+        for (int i = 0; i < argc; i++) { /* save and load; the Special Edition has a quicksave before them and its downloads after */
+            SwfVal t = argv[i].t == SWF_OBJ ? swf_get(W.p, argv[i], "text") : swf_undef();
+            const char *row = t.t == SWF_STR ? swf_tostr(W.p, t) : "";
+            if (!strcmp(row, "$SAVE") || !strcmp(row, "$QUICKSAVE")) set_disabled(argv[i], W.ctx->io_busy);
+            else if (!strcmp(row, "$LOAD")) set_disabled(argv[i], osk_save_io_latest() < 0);
+            else if (!strcmp(row, "$INSTALLED CONTENT")) set_disabled(argv[i], 1);
+        }
+    } else if (!strcmp(n, "QuickSave")) {
+        if (W.out) W.out->ev = (OskUiEvent){OSK_UI_ACT_SAVE, OSK_SAVE_SLOT_QUICK};
     } else if (!strcmp(n, "SAVE") || !strcmp(n, "LOAD")) {
         save_load(n[0] == 'S', a0);
+    } else if (!strcmp(n, "PopulateCharacterList")) {
+        J_.characters = 1;
     } else if (!strcmp(n, "PrepSaveGameScreenshot") && argc > 1) {
         const int s = row_slot((int)swf_tonum(W.p, a0));
         if (s >= 0) ui_swf_save_info(argv[1], s);
@@ -593,6 +757,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
         swf_delegate(W.p, "SettingsSaved", 0, NULL);
     } else if (!strcmp(n, "RequestInputMappings")) {
         mappings(a0);
+        J_.mapped = 1;
     } else if (!strcmp(n, "StartRemapMode")) {
         int act = -1;
         if (argc > 0) {
@@ -602,7 +767,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
                 act = idx >= 2 ? idx - 2 : idx;
             }
         }
-        if (act >= 0 && act < OSK_ACT_COUNT) {
+        if (act >= 0 && act < OSK_ACT_ALL + 2) {
             J_.remapping = 1;
             J_.remap_action = act;
         } else {
@@ -641,6 +806,19 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
 }
 static int journal_buttons(u32 pressed) {
     if (J_.remapping) {
+        const int stick = J_.remap_action - OSK_ACT_ALL; /* 0 = walking, 1 = looking: the stick that is pushed is the one for it */
+        if (stick >= 0 && W.in) {
+            const int left = W.in->lx * W.in->lx + W.in->ly * W.in->ly > 0.5f, right = W.in->rx * W.in->rx + W.in->ry * W.in->ry > 0.5f;
+            if (left != right) {
+                osk_ui_settings()->swap_sticks = stick == left;
+                J_.remapping = 0;
+                if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
+                const SwfVal a[2] = {swf_bool(1), swfm_str(stick_name(stick))};
+                mappings_changed();
+                swf_delegate(W.p, "FinishRemapMode", 2, a);
+                return 1;
+            }
+        }
         if (!pressed) return 1;
         if (pressed & OSK_BTN_START) {
             /* Cancel remap mode without changing binding */
@@ -649,10 +827,12 @@ static int journal_buttons(u32 pressed) {
             swf_delegate(W.p, "FinishRemapMode", 1, &no);
             return 1;
         }
+        if (stick >= 0) return 1;
         int ok = osk_ui_controls_remap(J_.remap_action, pressed);
         J_.remapping = 0;
         if (ok && W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
-        SwfVal a[2] = {swf_bool(ok), swfm_str(ok ? osk_ui_controls_button_name(osk_ui_settings()->keybinds[J_.remap_action]) : "")};
+        SwfVal a[2] = {swf_bool(ok), swfm_str(ok ? osk_ui_controls_button_name(osk_ui_controls_button(J_.remap_action)) : "")};
+        if (ok) mappings_changed();
         swf_delegate(W.p, "FinishRemapMode", ok ? 2 : 1, a);
         return 1;
     }
@@ -663,6 +843,14 @@ static int journal_buttons(u32 pressed) {
     return 0;
 }
 static void journal_tick(f32 dt) {
+    if (J_.mapped) mapping_rows();
+    if (J_.characters) { /* the Special Edition's step of choosing whose saves: through it and back to all of them */
+        const int at = (int)swfm_getn(SYSTEM ".iCurrentState");
+        SwfVal yes = swf_bool(1);
+        if (J_.characters == 1 && at == 16) J_.characters = 2, swf_delegate(W.p, "onFillCharacterListComplete", 1, &yes);
+        else if (at == 17) J_.characters = 0, save_load(0, swf_path(W.p, SYSTEM ".SaveLoadListHolder.List_mc.entryList"));
+        else if (at == 0) J_.characters = 0; /* left */
+    }
     const f32 y = W.in ? W.in->ry : 0;
     if (y > -0.5f && y < 0.5f) J_.shot_t = 0;
     else if ((J_.shot_t -= dt) <= 0) {

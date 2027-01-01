@@ -344,11 +344,27 @@ int main() {
     // a hidden walk-away topic is no choice; Cancel says it, and then the conversation ends
     CHECK(osk_dialogue_begin_topic(ACHR_A, D_OFFER) == 1 && v->info == I_OFFER);
     osk_dialogue_update(0.1f, &skip);
-    CHECK(!v->speaking && v->nchoices == 2 && std::strcmp(v->choices[0], "I will.") == 0 && std::strcmp(v->choices[1], "Any work?") == 0);
+    CHECK(!v->speaking && v->nchoices == 1 && std::strcmp(v->choices[0], "I will.") == 0);
     osk_dialogue_leave();
     CHECK(osk_dialogue_active() && v->info == I_AWAY);
     osk_dialogue_update(0.1f, &skip);
     CHECK(!osk_dialogue_active());
+    // he turns away in the middle of a line: the speaker finishes it, and its end counts then; a save, or the next
+    // conversation, does not wait for that
+    CHECK(osk_dialogue_begin_topic(ACHR_A, D_YES) == 1 && v->info == I_YES && v->speaking);
+    osk_dialogue_leave();
+    CHECK(!osk_dialogue_active() && osk_dialogue_speaking(ACHR_A));
+    for (int i = 0; i < 60 * 6; i++) osk_dialogue_update(1.f / 60.f, nullptr);
+    CHECK(!osk_dialogue_speaking(ACHR_A));
+    CHECK(osk_dialogue_begin_topic(ACHR_A, D_YES) == 1);
+    osk_dialogue_leave();
+    osk_dialogue_settle();
+    CHECK(!osk_dialogue_speaking(ACHR_A));
+    CHECK(osk_dialogue_begin_topic(ACHR_A, D_YES) == 1);
+    osk_dialogue_end();
+    CHECK(osk_dialogue_speaking(ACHR_A) && osk_dialogue_begin_topic(ACHR_A, D_YES) == 1 && !osk_dialogue_speaking(ACHR_A));
+    osk_dialogue_reset_memory();
+    CHECK(!osk_dialogue_active() && !osk_dialogue_speaking(ACHR_A));
     osk_quest_set_stage(qs, Q_MAIN, 10);
     CHECK(osk_dialogue_pick_info(D_TOPIC, ACHR_A) == I_TOPIC_LATE);
     // Sigrid has no greeting (IsID Alvor) but can be asked the topic
@@ -394,12 +410,17 @@ int main() {
         CHECK(play_scene("near"));
         osk_dialogue_stats(&ds);
         CHECK(ds.scene_heard == ds0.scene_heard + 1);
+        const f32 hall_pos[3] = {100.f + 1500.f, 0, 0};  // heard, but too far for a subtitle (fMaxSubtitleDistance 1250)
+        osk_dialogue_set_listener(hall_pos, 0x3C, 0);
+        CHECK(!play_scene("down the hall"));
+        osk_dialogue_stats(&ds);
+        CHECK(ds.scene_heard == ds0.scene_heard + 2);
         osk_dialogue_set_listener(near_pos, 0x99, 0);  // same coordinates, another worldspace
         CHECK(!play_scene("other world"));
         osk_dialogue_set_listener(near_pos, 0, 0xCE11);  // in an interior
         CHECK(!play_scene("interior"));
         osk_dialogue_stats(&ds);
-        CHECK(ds.scene_unheard == ds0.scene_unheard + 3 && ds.scene_heard == ds0.scene_heard + 1);
+        CHECK(ds.scene_unheard == ds0.scene_unheard + 3 && ds.scene_heard == ds0.scene_heard + 2);
     }
     // T-QSPIKE: time-sliced story-manager start. The slice is set without an update since, so no start time is left in
     // this update period: the walk still decides (returns 1, quest running), the fills wait for the next updates.
@@ -471,6 +492,18 @@ int main() {
         osk_quest_set_global(qs, GLB, 5.f);
         CHECK(turn() == 2); // the first one has had its turn
         CHECK(turn() == 1 && turn() == 2);
+        osk_quest_stop(qs, Q_TURN1), osk_quest_stop(qs, Q_TURN2);
+        // so many at a time (XNAM; Neloth has one errand after the other): not a second one while the first runs
+        const auto again = [&] {
+            const u32 n = osk_quest_story_event(qs, &at);
+            for (int i = 0; i < 50 && osk_quest_starts_pending(qs); i++) osk_quest_sys_update(qs, 0.1f, 0);
+            return n;
+        };
+        u32 &most = const_cast<OskRecSmnd *>((const OskRecSmnd *)osk_rec_find(smnd, SM_TURNS))->max_quests;
+        most = 1;
+        CHECK(again() == 1 && again() == 0 && osk_quest_is_running(qs, Q_TURN1) != osk_quest_is_running(qs, Q_TURN2));
+        most = 0;
+        CHECK(again() == 1 && osk_quest_is_running(qs, Q_TURN1) && osk_quest_is_running(qs, Q_TURN2)); // (no limit)
         osk_quest_stop(qs, Q_TURN1), osk_quest_stop(qs, Q_TURN2);
         osk_quest_set_global(qs, GLB, was);
     }

@@ -642,14 +642,12 @@ int main(int argc, char **argv) {
     }
 
     if (!no_lod) {
-        for (const std::string &n : oska::list_dir(data_dir)) {
-            if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0) {
-                size_t before = opt.archive_files.size();
-                if (!world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err))
-                    std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
-                else
-                    std::printf("listed %s: %zu files\n", n.c_str(), opt.archive_files.size() - before);
-            }
+        for (const std::string &n : oska::all_archives(data_dir)) {
+            size_t before = opt.archive_files.size();
+            if (!world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err))
+                std::fprintf(stderr, "warning: %s: %s\n", n.c_str(), err.c_str());
+            else
+                std::printf("listed %s: %zu files\n", n.c_str(), opt.archive_files.size() - before);
         }
     }
 
@@ -683,6 +681,13 @@ int main(int argc, char **argv) {
     std::set<std::string> all_meshes, all_textures;
     std::string all_report, all_csv;
     double t_conv = t_index;
+    auto common = std::make_shared<world::Common>();
+    common->files = std::move(opt.archive_files);
+    common->have.insert(common->files.begin(), common->files.end());
+    if (auto b = std::make_shared<world::MeshPakBounds>(); !opt.mesh_pak.empty() && b->open(opt.mesh_pak)) common->bounds = b;
+    opt.common = common;
+    lo.find_by_editor_id(esm::tag("WRLD"), worlds[0]);  // (the reader makes its list of worlds now, before the threads)
+    std::vector<world::Options> options;
     for (const auto &wname : worlds) {
         world::Options o = opt;
         o.world = wname;
@@ -691,9 +696,30 @@ int main(int argc, char **argv) {
             for (const auto &x : infos) if (x.edid == wname) wi = &x;
             if (!wi || wi->cells == 0) { std::fprintf(stderr, "error: worldspace %s has no exterior cells\n", wname.c_str()); return 1; }
             o.min_x = wi->min_x; o.max_x = wi->max_x; o.min_y = wi->min_y; o.max_y = wi->max_y;
+            // Solstheim has 34,000 cells of sea floor and bare rock (900 MB) that nobody gets to: 12 cells about whatever is
+            // placed are enough, seen from there the distant blocks show the rest
+            if (all_worlds && wi->cells > 8000 && wi->used[2] >= wi->used[0]) {
+                const int far = 12;
+                o.min_x = std::max(o.min_x, wi->used[0] - far), o.min_y = std::max(o.min_y, wi->used[1] - far);
+                o.max_x = std::min(o.max_x, wi->used[2] + far), o.max_y = std::min(o.max_y, wi->used[3] + far);
+                const int cut = std::max({o.min_x - wi->min_x, o.min_y - wi->min_y, wi->max_x - o.max_x, wi->max_y - o.max_y});
+                for (int &m : o.lod_margin) m += cut;
+                o.tree_lod_margin += cut;
+            }
         }
-        world::Result res;
-        if (!world::convert_world(lo, o, res, &err)) { std::fprintf(stderr, "error: %s: %s\n", wname.c_str(), err.c_str()); return 1; }
+        options.push_back(std::move(o));
+    }
+    struct Done { world::Result res; std::string err; bool ok = false; };
+    std::vector<Done> converted(worlds.size());
+    bool failed = false;
+    oska::ordered_parallel(worlds.size(), [&](size_t i) {
+        converted[i].ok = world::convert_world(lo, options[i], converted[i].res, &converted[i].err);
+    }, [&](size_t i) {
+        const std::string &wname = worlds[i];
+        const world::Options &o = options[i];
+        if (failed) return;
+        if (!converted[i].ok) { std::fprintf(stderr, "error: %s: %s\n", wname.c_str(), converted[i].err.c_str()); failed = true; return; }
+        const world::Result res = std::move(converted[i].res);
         size_t wb = 0;
         for (const auto &pl : res.payloads) {
             if (exclude_keys.count(pl.key)) { excluded++; continue; }
@@ -715,7 +741,8 @@ int main(int argc, char **argv) {
                     wname.c_str(), o.min_x, o.max_x, o.min_y, o.max_y, res.payloads.size(), wb, res.cells.size(), res.total_refs,
                     res.total_rendered, res.lod_entries, res.meshes.size(), res.textures.size(), res.tree_lod_blocks,
                     res.enable_parents);
-    }
+    }, 16);
+    if (failed) return 1;
     if (!w.finish()) { std::fprintf(stderr, "error: pak write failed\n"); return 1; }
 
     std::string ml, tl;

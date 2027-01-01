@@ -17,6 +17,11 @@ enum { F_FAV = 1, F_SCHOOL = 2, F_SHOUT = 64, F_POWER = 128, F_ACTIVE = 256 }; /
 static const struct { int av; const char *name; } k_school[] = {
     {18, "Alteration"}, {21, "Illusion"}, {20, "Destruction"}, {19, "Conjuration"}, {22, "Restoration"}};
 
+const char *ui_school_name(int av) {
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(k_school); k++) if (k_school[k].av == av) return k_school[k].name;
+    return "";
+}
+
 typedef struct Row { OskUiSpell s; char name[OSK_NAME_LEN]; int av; u32 min_skill; u8 concentration, spel_type; } Row;
 static struct {
     Row row[192];
@@ -44,7 +49,7 @@ static void active_text(const OskUiSpell *s, char *out, u32 cap) {
         osk_items_get(s->form, &it);
         for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS; i++) if (it.effects[i].mgef == s->mgef) e.dur = it.effects[i].duration;
     }
-    if (!out[0]) ui_effects_text(&e, 1, out, cap);
+    if (!out[0]) ui_effects_text(0, &e, 1, out, cap);
 }
 
 static void fill(void) {
@@ -134,7 +139,7 @@ static SwfVal info(const Row *r) {
         const u32 w = r->s.words ? r->s.words - 1u : 0;
         const u32 ne = ui_spell_effects(sh.spells[w], e, 8);
         ui_desc_text(sh.desc, ne ? e : NULL, fx, sizeof fx);
-        if (!fx[0]) ui_effects_text(e, ne, fx, sizeof fx);
+        if (!fx[0]) ui_effects_text(sh.spells[w], e, ne, fx, sizeof fx);
         swfm_setn(o, "type", 10);
         swfm_sets(o, "spellCost", secs);
     } else if (r->s.kind == OSK_UI_ACTIVE) {
@@ -150,7 +155,7 @@ static SwfVal info(const Row *r) {
         const u32 ne = ui_spell_effects(r->s.form, e, 8);
         fx[0] = 0;
         if (have_sp && sp.desc) ui_desc_text(sp.desc, ne ? e : NULL, fx, sizeof fx);
-        if (!fx[0]) ui_effects_text(e, ne, fx, sizeof fx);
+        if (!fx[0]) ui_effects_text(r->s.form, e, ne, fx, sizeof fx);
         if (!fx[0] && ne > 0) ui_mgef_name(e[0].mgef, fx, sizeof fx);
         swfm_setn(o, "type", r->s.kind == OSK_UI_POWER ? 13 : 7);
         swfm_setn(o, "timeRemaining", r->s.left);

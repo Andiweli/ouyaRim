@@ -223,11 +223,11 @@ static void throw_balls(Art *a) { /* (once its shapes are there) */
         for (u32 i = 0; i < nbb; i++) {
             if (bb[i].mode != OSK_BILLBOARD_BALL) continue;
             u32 k = 0;
-            while (k < n && !same_place(b[k].at, bb[i].pivot)) k++;
+            while (k < n && !same_place(b[k].at, OSK_F3(bb[i].pivot))) k++;
             if (k < n) continue;
             if (n == OSK_ARRAY_COUNT(b)) break;
             memset(&b[n], 0, sizeof b[n]);
-            memcpy(b[n].at, bb[i].pivot, sizeof b[n].at);
+            osk_le32_copy(b[n].at, bb[i].pivot, sizeof b[n].at);
             b[n].radius = bb[i].facing[0], b[n].mass = bb[i].facing[1], b[n].friction = bb[i].facing[2];
             b[n].restitution = bb[i].up[0], b[n].lin_damp = bb[i].up[1], b[n].ang_damp = bb[i].up[2];
             n++;
@@ -280,7 +280,7 @@ static int ball_moved(const struct Ball *s, f32 m[12]) {
 static int shapes_at(f32 out[12], const Art *a, const f32 m[12], const OskMeshBillboard *bb, const OskFrameView *view) {
     f32 b[12];
     for (u32 i = 0; bb->mode == OSK_BILLBOARD_BALL && i < OSK_ARRAY_COUNT(s_ball); i++) {
-        if (s_ball[i].art != a->id || !same_place(s_ball[i].pivot, bb->pivot)) continue;
+        if (s_ball[i].art != a->id || !same_place(s_ball[i].pivot, OSK_F3(bb->pivot))) continue;
         if (!ball_moved(&s_ball[i], b)) break;
         for (int r = 0; r < 3; r++)
             for (int q = 0; q < 4; q++) out[r * 4 + q] = b[r * 4] * m[q] + b[r * 4 + 1] * m[4 + q] + b[r * 4 + 2] * m[8 + q] + (q == 3 ? b[r * 4 + 3] : 0.f);

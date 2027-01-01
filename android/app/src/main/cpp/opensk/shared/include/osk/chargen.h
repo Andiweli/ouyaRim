@@ -23,6 +23,7 @@
 #include "hash.h"
 #include "pak.h"
 #include "types.h"
+#include <osk/le_begin.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -245,5 +246,7 @@ typedef struct OskCgTintSamples {
 #ifdef __cplusplus
 }
 #endif
+
+#include <osk/le_end.h>
 
 #endif

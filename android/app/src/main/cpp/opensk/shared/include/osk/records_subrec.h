@@ -18,6 +18,7 @@
 #define OSK_RECORDS_SUBREC_H
 
 #include <osk/records.h>
+#include <osk/le_begin.h>
 
 /* ---------------- DLVW ---------------- */
 typedef struct OskRecDlvw {
@@ -144,14 +145,16 @@ OSK_STATIC_ASSERT(sizeof(OskRecFsubEntry) == 12, "OskRecFsubEntry size");
 typedef struct OskRecFsub { OskRecList entries; /* OskRecFsubEntry (3 u32) */ } OskRecFsub;
 
 /* The value of one field, or NULL. `payload` = 'FSUB' or 'RSUB'. */
-static inline const u32 *osk_rec_fsub(const void *payload, u32 form, u32 tag, u32 scope, u32 field) {
+static inline const OskLeU32 *osk_rec_fsub(const void *payload, u32 form, u32 tag, u32 scope, u32 field) {
     const OskRecFsub *r = payload ? (const OskRecFsub *)osk_rec_find(payload, form) : 0;
     u32 i;
     if (!r) return 0;
     const OskRecFsubEntry *e = (const OskRecFsubEntry *)osk_rec_list(payload, r->entries, 3);
     for (i = 0; i < r->entries.count; i++)
-        if (e[i].tag == tag && e[i].scope == scope && e[i].field == field) return &e[i].value;
+        if (e[i].tag == tag && e[i].scope == scope && e[i].field == field) return (const OskLeU32 *)(const void *)&e[i] + 2;
     return 0;
 }
+
+#include <osk/le_end.h>
 
 #endif

@@ -18,6 +18,7 @@
 #define OSK_TEXTURE_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_TEXTURE_MAGIC OSK_FOURCC('O', 'S', 'K', 'T')
 #define OSK_TEXTURE_VERSION 1
@@ -80,5 +81,7 @@ typedef struct OskTextureHeader {
     u32 reserved[8];
 } OskTextureHeader;
 OSK_STATIC_ASSERT(sizeof(OskTextureHeader) == 128, "OskTextureHeader size");
+
+#include <osk/le_end.h>
 
 #endif

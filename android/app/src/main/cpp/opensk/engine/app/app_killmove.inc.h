@@ -3,16 +3,23 @@
  * The two stand as the clip has them, from the player's place; the one who dies is told what to play (OskActorDirective.pair) and
  * dies of an ordinary blow at the clip's KillActor. */
 
-enum { KM_PERSON = 0, KM_DRAUGR, KM_FALMER, KM_BEAR, KM_CENTURION, KM_HAGRAVEN, KM_SPRIGGAN, KM_SPIDER, KM_WOLF, KM_GIANT, KM_TROLL, KM_SABRECAT, KM_DRAGON, KM_KINDS };
+enum { KM_PERSON = 0, KM_DRAUGR, KM_FALMER, KM_BEAR, KM_CENTURION, KM_HAGRAVEN, KM_SPRIGGAN, KM_SPIDER, KM_WOLF, KM_GIANT, KM_TROLL, KM_SABRECAT, KM_DRAGON,
+       KM_HUNTER, KM_GARGOYLE, KM_RIEKLING, KM_SCRIB, KM_BOAR, KM_LURKER, KM_BALLISTA, KM_KINDS };
 /* folder: whose skeleton; torso: the bone the cameras look at (its body part data) */
 static const struct { const char *folder, *torso; } kKmKind[KM_KINDS] = {
     {"character", "NPC Spine1 [Spn1]"}, {"draugr", "NPC Head [Head]"}, {"falmer", "NPC COM [COM ]"}, {"bear", "NPC Spine4"},
     {"dwarvensteamcenturion", "NPC Spine2 [Spn2]"}, {"hagraven", "NPC COM [COM ]"}, {"spriggan", "NPC Head [Head]"}, {"frostbitespider", "NPC Head [Head]"},
-    {"canine", "Canine_Head"}, {"giant", "NPC Spine1 [Spn1]"}, {"troll", "NPC Head [Head]"}, {"sabrecat", "Sabrecat_[pelv]"}, {"dragon", "NPC Hub01"}};
+    {"canine", "Canine_Head"}, {"giant", "NPC Spine1 [Spn1]"}, {"troll", "NPC Head [Head]"}, {"sabrecat", "Sabrecat_[pelv]"}, {"dragon", "NPC Hub01"},
+    {"dlc01/chaurusflyer", "ChaurusFlyerTorso"}, {"dlc01/vampirebrute", "NPC Spine1 [Spn1]"}, {"dlc02/riekling", "NPC Spine1"}, {"dlc02/scrib", "Pelvis [Pelv]"},
+    {"dlc02/boarriekling", "NPC Spine1"}, {"dlc02/benthiclurker", "NPC Spine1 [Spn1]"}, {"dlc02/dwarvenballistacenturion", "Pelvis"}};
 static const struct { u32 race; u8 kind; } kKmRace[] = {
     {0x00000D53u, KM_DRAUGR}, {0x000131F4u, KM_FALMER}, {0x000131E9u, KM_BEAR}, {0x000131E8u, KM_BEAR}, {0x000131E7u, KM_BEAR}, {0x000131F1u, KM_CENTURION},
     {0x000131FBu, KM_HAGRAVEN}, {0x00013204u, KM_SPRIGGAN}, {0x00053477u, KM_SPIDER}, {0x000131F8u, KM_SPIDER}, {0x0001320Au, KM_WOLF}, {0x000131F9u, KM_GIANT},
-    {0x00013205u, KM_TROLL}, {0x00013206u, KM_TROLL}, {0x00013200u, KM_SABRECAT}, {0x00013202u, KM_SABRECAT}, {0x00012E82u, KM_DRAGON}};
+    {0x00013205u, KM_TROLL}, {0x00013206u, KM_TROLL}, {0x00013200u, KM_SABRECAT}, {0x00013202u, KM_SABRECAT}, {0x00012E82u, KM_DRAGON},
+    /* Dawnguard, Dragonborn */
+    {0x0401B637u, KM_DRAUGR}, {0x02003D02u, KM_WOLF}, {0x0200C5F0u, KM_WOLF}, {0x020117F4u, KM_TROLL}, {0x020117F5u, KM_TROLL}, {0x0200D0B6u, KM_SABRECAT},
+    {0x020051FBu, KM_HUNTER}, {0x02010D00u, KM_GARGOYLE}, {0x02019D86u, KM_GARGOYLE}, {0x0200A2C6u, KM_GARGOYLE}, {0x04017F44u, KM_RIEKLING}, {0x0401B658u, KM_SCRIB},
+    {0x04024038u, KM_BOAR}, {0x04014495u, KM_LURKER}, {0x0402B014u, KM_BALLISTA}};
 #define KYWD_NPC 0x00013794u
 #define KYWD_NO_DECAPITATE 0x00017420u
 #define KYWD_GHOST 0x000D205Eu
@@ -26,27 +33,46 @@ typedef struct KmCase {
 static int km_chance(f32 pct) { return (f32)(app_prng_next() % 100u) <= pct; }
 static const char *km_pick(const KmCase *k) {
     const int r = k->right, blade = r == 1 || r == 2, one = r >= 1 && r <= 4;
-    if (k->behind) return k->kind == KM_PERSON && blade ? k->sneaks ? "1hmsneakkillbacka" : "1hmkillmovebackstab" : NULL;
-    if (k->kind == KM_PERSON) {
-        if (k->fists) return km_chance(50.f) ? "h2hkillmovecomboa" : "h2hkillmoveslama";
-        if (r == 6) return !k->decap2 ? "2hwkillmoveb" : k->down ? "2hwkillmovedecapbleedout" : km_chance(40.f) ? "2hwkillmovea" : "2hwkillmoveb";
-        if (r == 5) return !k->decap2 ? "2hmkillmovestaba" : k->down ? "2hmkillmovedecapbleedout" : km_chance(40.f) ? "2hmkillmovedecapslash" : "2hmkillmovestaba";
+    if (k->sneaks) return k->fists ? km_chance(50.f) ? "h2hsneakneckbreak" : "h2hsneaksleeper" : "1hmsneakkillbacka";
+    if (k->behind)
+        return k->kind != KM_PERSON ? NULL : r == 5 ? "2hmkillmovestabfrombehind" : r == 6 ? "2hwkillmovehackfrombehind" : k->fists && !k->left && !k->shield ? "h2hkillmovesuplex" : blade ? "1hmkillmovebackstab" : NULL;
+    if (k->kind == KM_PERSON) { /* (as the 1.5 patch has it: Update.esm) */
+        if (k->fists) {
+            if (k->left || k->shield) return NULL;
+            return km_chance(25.f) ? "h2hkillmovekneethrow" : km_chance(33.f) ? "h2hkillmovebodyslam" : km_chance(50.f) ? "h2hkillmovecomboa" : "h2hkillmoveslama";
+        }
+        if (r == 6) {
+            if (k->decap2 && k->down) return "2hwkillmovedecapbleedout";
+            if (k->decap2 && km_chance(40.f)) return "2hwkillmovea";
+            return km_chance(33.f) ? "2hwkillmoveheadbutt" : km_chance(50.f) ? "2hwkillmovechopkick" : "2hwkillmoveb";
+        }
+        if (r == 5) {
+            if (k->decap2 && k->down) return "2hmkillmovedecapbleedout";
+            if (k->decap2 && km_chance(40.f)) return "2hmkillmovedecapslash";
+            return km_chance(25.f) ? "2hmkillmoveslash" : km_chance(33.f) ? "2hmkillmove3slash" : km_chance(50.f) ? "2hmkillmoveunderswingleg" : "2hmkillmovestaba";
+        }
         if (one && k->left >= 1 && k->left <= 4) {
-            if (k->decap1 && k->down) return "1hmkillmovedecapbleedout";
             if (k->decap1 && r != 4 && k->left != 4 && km_chance(40.f)) return "1hmkillmovedualwielddecap";
-            if (blade && k->left <= 2) return "1hmkillmovedualwielda";
+            if (blade && k->left <= 2 && km_chance(30.f)) return "1hmkillmovedualwielda";
+            return km_chance(50.f) ? "dwkillmovexslash" : "dwkillmovedualslash";
         }
         if (blade) {
             if (k->down) return k->decap1 && km_chance(75.f) ? "1hmkillmovedecapbleedout" : "1hmbleedoutkill";
             if (k->decap1 && km_chance(40.f)) return "1hmkillmovedecapslash";
-            if (km_chance(12.5f)) return "1hmkillmoved";
-            if (k->shield && km_chance(16.f)) return "1hmkillmovee";
-            if (km_chance(20.f)) return "1hmkillmoveshortd";
-            return km_chance(25.f) ? "1hmkillmovei" : "1hmkillmoveshortb";
+            if (k->shield && km_chance(40.f)) return "shieldkillmovebashslash";
+            if (km_chance(11.11f)) return "1hmkillmovestabupface";
+            if (km_chance(12.5f)) return "1hmkillmovestabdownchest";
+            if (km_chance(14.7f)) return "1hmkillmoverepeatstabdown";
+            if (km_chance(16.3f)) return "1hmkillmovegrapplestab";
+            if (km_chance(20.f)) return "1hmkillmoved";
+            if (k->shield && km_chance(25.f)) return "1hmkillmovee";
+            if (km_chance(33.f)) return "1hmkillmoveshortd";
+            return km_chance(50.f) ? "1hmkillmovei" : "1hmkillmoveshortb";
         }
         if (one) {
             if (k->decap1 && k->down) return "1hmkillmovedecapbleedout";
             if (k->decap1 && km_chance(40.f)) return "1hmkillmovedecapslash";
+            if (k->shield && km_chance(33.f)) return "shieldkillmovebashslash";
             return km_chance(50.f) ? "1hmkillmoveshortc" : km_chance(50.f) ? "1hmkillmove_short_a" : NULL;
         }
         return NULL;
@@ -89,6 +115,16 @@ static const char *km_pick(const KmCase *k) {
         if (r == 6) return km_chance(50.f) ? "2hwkillmovedragonrodeoslash" : "2hwkillmovedragonslash";
         if (r == 5) return "2hmkillmovedragonslash";
         return blade && km_chance(50.f) ? "1hmkillmovedragonrodeostabshort" : "1hmkillmovedragonrodeoslash";
+    case KM_HUNTER:
+        return r == 6 ? "2hwkillmove_chaurusflyerpulldownslash" : r == 5 ? "2hmkillmove_chaurusflyerstabdown" : km_chance(50.f) ? "1hmkillmove_chaurusflyerstomp" : "1hmkillmove_chaurusflyerkick";
+    case KM_GARGOYLE:
+        return r == 6 ? "2hwkillmove_vbbackbreaker" : r == 5 ? "2hmkillmove_vbblockandslash" : blade && km_chance(50.f) ? "1hmkillmove_vbslowbackstab" : "1hmkillmove_vbsoccerkick";
+    case KM_RIEKLING:
+        return r == 6 ? "2hwkillmove_rieklingsmash" : r == 5 ? "2hmkillmove_rieklingslash" : blade && km_chance(50.f) ? "1hmkillmove_rieklingfacestab" : "1hmkillmove_rieklingslash";
+    case KM_SCRIB: return r == 6 ? "2hwkillmove_scribsmash" : r == 5 ? "2hmkillmove_scribslash" : blade ? "1hmkillmove_scribstab" : "1hmkillmove_scribslash";
+    case KM_BOAR: return r == 6 ? "2hwkillmove_boarsmash" : r == 5 ? "2hmkillmove_boarslash" : blade ? "1hmkillmove_boarstab" : "1hmkillmove_boarsmash";
+    case KM_LURKER: return r == 6 ? "2hwkillmovebenthiclurkerslash" : r == 5 ? "2hmkillmovebenthiclurkerstab" : "1hmkillmovebenthiclurkerslash";
+    case KM_BALLISTA: return r == 6 ? "2hwkillmovedwarvenballistaslash" : r == 5 ? "2hmkillmovedwarvenballistaslash" : "1hmkillmovedwarvenballistaslash";
     default: return NULL;
     }
 }
@@ -179,10 +215,12 @@ static struct {
     u64 clip_v;         /* the pak key of the other's clip */
     int clip;           /* the player's */
     int clip1;          /* the same through his own eyes; 0: there is none, or it is not here yet */
+    u8 beast;           /* the player is a werewolf or a vampire lord (bk_*): its own half is no clip of the body's */
     u8 by;              /* the other one strikes, and the player is to die of it (kf_*) */
     int strikes;        /* then: the other one's clip once more, for its way (osk_body_clip) */
     f32 from[3], turned; /* ... and where the player was */
     f32 wait;           /* until it is looked at again */
+    u8 again, missed;   /* the one chosen is not in the data (1.4's has fewer): another is; how many were not */
     f32 t, len, at[3], h, place[4]; /* the clip's own place, and the other's in it */
     f32 path_t, shot_t; /* real seconds */
 } KM;
@@ -247,7 +285,7 @@ static int km_case(u32 i, KmCase *k) {
     const OskCombatant *c = osk_combatant_get(ref);
     OskActorHeard o;
     memset(k, 0, sizeof *k);
-    if (!qs || !c || (c->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_ESSENTIAL)) || cb_rides(ref) || osk_combat_brawl_with(&s_brawl, ref) || !osk_actors_heard(ref, &o)) return 0;
+    if (!qs || !c || (c->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_ESSENTIAL | OSK_CBT_F_HELD)) || cb_rides(ref) || osk_combat_brawl_with(&s_brawl, ref) || !osk_actors_heard(ref, &o)) return 0;
     const int can = osk_actors_can_pair(ref);
     const int right = CB.weapon_anim;
     if (!can || right < 0 || right > 6 || (!right && !CB.pc.fists)) return 0;
@@ -256,7 +294,7 @@ static int km_case(u32 i, KmCase *k) {
     turn -= A.player.heading;
     turn -= 6.2831853f * floorf(turn / 6.2831853f);
     const int person = osk_quest_ref_has_keyword(qs, ref, KYWD_NPC);
-    k->sneaks = (u8)(A.player.sneaking && person && !app_detects_player(ref) && (right == 1 || right == 2));
+    k->sneaks = (u8)(A.player.sneaking && person && !app_detects_player(ref) && (right == 1 || right == 2 || (CB.pc.fists && !CB.offhand_form && !CB.shield_form)));
     k->behind = (u8)(k->sneaks || turn < 1.5707963f || turn > 4.712389f); /* GetRelativeAngle 90 .. 270 */
     /* IsLastHostileActor */
     if (!k->sneaks && CB.pc.hostiles_engaged > ((c->flags & OSK_CBT_F_IN_COMBAT) && (c->flags & OSK_CBT_F_HOSTILE) ? 1u : 0u)) return 0;
@@ -294,9 +332,11 @@ static void km_look(f32 dt) {
         if (KM.ref) km_drop();
         return;
     }
-    if (KM.ref != c->ref_id || memcmp(&k, &KM.as, sizeof k)) {
+    const int other = KM.ref != c->ref_id || memcmp(&k, &KM.as, sizeof k);
+    if (other || KM.again) {
+        const u8 missed = other ? 0u : KM.missed;
         km_drop();
-        KM.ref = c->ref_id, KM.as = k, KM.name = s_km_test.name[0] ? s_km_test.name : km_pick(&k);
+        KM.ref = c->ref_id, KM.as = k, KM.missed = missed, KM.name = s_km_test.name[0] ? s_km_test.name : km_pick(&k);
         if (KM.name) {
             char p[160];
             snprintf(p, sizeof p, "meshes/actors/%s/animations/killmoves/2_%s.hkx", kKmKind[k.kind].folder, KM.name);
@@ -309,7 +349,11 @@ static void km_look(f32 dt) {
         const int mine = osk_body_clip_ask(p), his = osk_actors_clip_ready(KM.ref, KM.clip_v, KM.place);
         KM.clip = mine > 0 && his > 0 ? mine : 0;
         if (mine > 0) KM.clip1 = km_first(KM.name);
-        if (mine < 0 || his < 0) KM.name = NULL; /* (data converted before, or a skeleton of another kind) */
+        if (mine < 0 || his < 0) {
+            OSK_LOGI("combat: finishing move %s is not in the data (%d %d)", KM.name, mine, his);
+            KM.name = NULL; /* (data converted before, or a skeleton of another kind) */
+            if (!s_km_test.name[0] && KM.missed < 12) KM.missed++, KM.again = 1, KM.wait = 0.f; /* another one, then */
+        }
     }
 }
 /* 1stPRandom, the first of the paths after the dragons', and 1stPFailsafeCam: through his own eyes a third of them stay there. */
@@ -403,17 +447,19 @@ static void km_forget(void) { /* taken elsewhere, a load */
     else if (KM.ref) km_drop();
 }
 static int s_km_strikes; /* the blow that ends it: its sound and its blood came with the clip */
+static const OskBeastBlow *bk_blow(void);
 static void km_kill(void) {
     OskCombatant *c = osk_combatant_get(KM.ref);
     const int i = cb_cap(KM.ref);
     KM.dead = 1;
     s_km_strikes = KM.cried ? 2 : 1;
     CB.pc.offhand_swing = 0;
+    s_beast_blow = KM.beast ? bk_blow() : NULL;
     for (int n = 0; n < 8 && i >= 0 && c && !(c->flags & OSK_CBT_F_DEAD); n++) {
         c->av.cur[OSK_AV_HEALTH] = fminf(c->av.cur[OSK_AV_HEALTH], 0.1f);
         cb_player_strikes((u32)i, CB.pc.weapon, 0);
     }
-    s_km_strikes = 0;
+    s_km_strikes = 0, s_beast_blow = NULL;
     if (c && !(c->flags & OSK_CBT_F_DEAD)) live_av_set(KM.ref, OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -1e6f);
     km_tell(1);
 }
@@ -448,11 +494,12 @@ static int km_frame(f32 dt) {
     f32 p[3], h;
     KM.t += dt;
     km_tell(0);
-    osk_body_clip_events(KM.clip, t0, fminf(KM.t, KM.len), km_my_event, NULL);
+    if (!KM.beast) osk_body_clip_events(KM.clip, t0, fminf(KM.t, KM.len), km_my_event, NULL);
     if (KM.plays) osk_actors_clip_events(KM.ref, KM.clip_v, t0, KM.t, km_his_event, NULL);
     if (!KM.plays) return 1;
     if (KM.t >= KM.len && !KM.dead) km_kill();
-    sit_at(KM.clip, KM.t, KM.at, KM.h, p, &h);
+    if (KM.beast) memcpy(p, KM.at, sizeof p), h = KM.h; /* (it stays in its place) */
+    else sit_at(KM.clip, KM.t, KM.at, KM.h, p, &h);
     p[2] = sit_floor(p, 60.f, KM.at[2]);
     sit_place(p, h);
     if (KM.t >= KM.len) km_end();
@@ -598,7 +645,8 @@ static void kf_my_event(void *user, const OskAnimEvent *ev, const char *e) {
     if (!e) return;
     e += !strncmp(e, "2_", 2) ? 2 : !strncmp(e, "NPC", 3) ? 3 : 0;
     if (!strcmp(e, "KillActor")) { if (!KM.dead) kf_kill(); }
-    else if (strcmp(e, "DeathEmote") && strcmp(e, "Decapitate")) cb_player_event(user, ev, e);
+    else if (!strcmp(e, "DeathEmote")) cry_death();
+    else if (strcmp(e, "Decapitate")) cb_player_event(user, ev, e);
 }
 static void kf_his_event(void *user, const OskAnimEvent *ev, const char *e) {
     (void)user, (void)ev;
@@ -632,7 +680,7 @@ static void kf_frame(f32 dt) {
     if (KM.t >= KM.len) km_end();
 }
 static void km_body(OskBodyFrame *bf) {
-    if (!KM.plays || (KM.by && KM.dead)) return; /* (limp) */
+    if (!KM.plays || KM.beast || (KM.by && KM.dead)) return; /* (limp) */
     bf->clip = KM.clip, bf->clip_t = KM.t, bf->clip1 = KM.eyes ? KM.clip1 : 0;
     bf->clip_w = fmaxf(0.f, fminf(1.f, fminf(KM.t * 8.f + 0.1f, (KM.len - KM.t) * 5.f)));
 }
@@ -693,9 +741,14 @@ static void km_camera(f32 dt) {
         shot_aim(kKmCam[s->cam], s->restarts ? KM.shot_t : KM.path_t, me, to, turn);
         return;
     }
-    if (!osk_body_clip_bone(KM.clip, kKmKind[KM_PERSON].torso, KM.t, b)) return;
-    km_turn(h, b[3] * k, b[7] * k, &x, &y);
-    me[0] = A.player.pos[0] + x, me[1] = A.player.pos[1] + y, me[2] = A.player.pos[2] + b[11] * k;
+    if (KM.beast) {
+        if (!osk_actors_node_xform(beast_ref(), osk_anim_name_hash(kKmKind[KM_PERSON].torso), b)) return;
+        me[0] = b[3], me[1] = b[7], me[2] = b[11];
+    } else {
+        if (!osk_body_clip_bone(KM.clip, kKmKind[KM_PERSON].torso, KM.t, b)) return;
+        km_turn(h, b[3] * k, b[7] * k, &x, &y);
+        me[0] = A.player.pos[0] + x, me[1] = A.player.pos[1] + y, me[2] = A.player.pos[2] + b[11] * k;
+    }
     memcpy(to, me, sizeof to);
     if (!s->own && osk_actors_node_xform(KM.ref, osk_anim_name_hash(kKmKind[KM.kind].torso), b)) to[0] = b[3], to[1] = b[7], to[2] = b[11];
     f32 turn = h;

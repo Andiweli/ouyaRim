@@ -52,7 +52,7 @@ typedef struct OccN {
     f32 tile_min[TH * TW] __attribute__((aligned(16)));
     /* Vertex transform scratch (BSS, avoids stack blowup on Vita) */
     f32 cx[MAX_VERTS], cy[MAX_VERTS], cw[MAX_VERTS];
-    f32 vx[MAX_VERTS], vy[MAX_VERTS], vi[MAX_VERTS];
+    f32 vx[MAX_VERTS], vy[MAX_VERTS], vi[MAX_VERTS], xy[MAX_VERTS * 2u] __attribute__((aligned(16)));
     u8 oc[MAX_VERTS] __attribute__((aligned(16))); /* NEON stores 4 outcodes at a time (vst1_lane_u32) */
 } OccN;
 typedef struct OccNPub {
@@ -322,9 +322,16 @@ static inline float32x4_t neon_rcp_f32(float32x4_t x) {
 #endif
 
 u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, const u16 *tris, u32 tri_count) {
+    return osk_occ_neon_add_part(world, verts, 0, vert_count, tris, tri_count);
+}
+
+void osk_occ_neon_compose(f32 m[16], const f32 *world) { compose_rows_013(m, world); }
+
+u32 osk_occ_neon_add_part(const f32 *world, const f32 *verts, u32 first_vert, u32 vert_count, const u16 *tris, u32 tri_count) {
     if (!s_n || !verts || !tris || !vert_count || !tri_count || vert_count > MAX_VERTS) return 0;
     N.st.meshes_in++;
     N.st.tris_in += tri_count;
+    verts += first_vert * 3u;
     f32 m[16];
     if (!compose_check(m, world)) return 0;
 
@@ -354,8 +361,11 @@ u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, co
             vst1q_f32(cw + i, w);
             float32x4_t safe_w = vmaxq_f32(w, vnw);
             float32x4_t iw = neon_rcp_f32(safe_w);
-            vst1q_f32(sx + i, vmlaq_f32(vox, vmulq_f32(x, iw), vsx));
-            vst1q_f32(sy + i, vmlaq_f32(voy, vmulq_f32(y, iw), vsy));
+            float32x4x2_t at;
+            at.val[0] = vmlaq_f32(vox, vmulq_f32(x, iw), vsx), at.val[1] = vmlaq_f32(voy, vmulq_f32(y, iw), vsy);
+            vst1q_f32(sx + i, at.val[0]);
+            vst1q_f32(sy + i, at.val[1]);
+            vst2q_f32(N.xy + i * 2u, at);
             vst1q_f32(si + i, iw);
             /* outcodes in NEON (as the scalar loop: 1 = behind near, else 2/4/8/16 = outside x-/x+/y-/y+): reading the
              * just-stored cx/cy/cw back into VFP registers stalled on store forwarding every 4 vertices */
@@ -391,11 +401,54 @@ u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, co
             if (y > w) c |= 16u;
         }
         oc[i] = c;
+        N.xy[i * 2u] = sx[i], N.xy[i * 2u + 1u] = sy[i];
     }
 
-    u32 drawn = 0;
-    for (u32 t = 0; t < tri_count; t++) {
-        u16 i0 = tris[t * 3u], i1 = tris[t * 3u + 1u], i2 = tris[t * 3u + 2u];
+    u32 drawn = 0, t = 0;
+#if OCCN_HAVE_NEON
+    if (!N.force_scalar) { /* four at a time: most look away, lie outside or fall between the samples */
+        const float32x4_t zero = vdupq_n_f32(0.0f), right = vdupq_n_f32((f32)W), low = vdupq_n_f32((f32)H), turned = vdupq_n_f32(-1e-4f);
+        for (; t + 4u <= tri_count; t += 4u) {
+            const u16 *q = tris + t * 3u;
+            u32 i[12], bad = 0, behind = 0;
+            for (u32 k = 0; k < 12u; k++) i[k] = q[k] - first_vert, bad |= i[k] >= vert_count;
+            if (bad) break; /* (the loop below sorts those out) */
+            for (u32 k = 0; k < 12u; k++) behind |= oc[i[k]];
+            u32 take = 15u;
+            if (!(behind & 1u)) {
+#define OCCN_CORNER(o) vcombine_f32(vld1_f32(&N.xy[i[(o)] * 2u]), vld1_f32(&N.xy[i[(o) + 3u] * 2u])), \
+                       vcombine_f32(vld1_f32(&N.xy[i[(o) + 6u] * 2u]), vld1_f32(&N.xy[i[(o) + 9u] * 2u]))
+                const float32x4x2_t a = vuzpq_f32(OCCN_CORNER(0u)), b = vuzpq_f32(OCCN_CORNER(1u)), c = vuzpq_f32(OCCN_CORNER(2u));
+#undef OCCN_CORNER
+                const float32x4_t area = vmlsq_f32(vmulq_f32(vsubq_f32(b.val[0], a.val[0]), vsubq_f32(c.val[1], a.val[1])),
+                                                   vsubq_f32(b.val[1], a.val[1]), vsubq_f32(c.val[0], a.val[0]));
+                const float32x4_t x0 = vmaxq_f32(vminq_f32(a.val[0], vminq_f32(b.val[0], c.val[0])), zero);
+                const float32x4_t x1 = vminq_f32(vmaxq_f32(a.val[0], vmaxq_f32(b.val[0], c.val[0])), right);
+                const float32x4_t y0 = vmaxq_f32(vminq_f32(a.val[1], vminq_f32(b.val[1], c.val[1])), zero);
+                const float32x4_t y1 = vminq_f32(vmaxq_f32(a.val[1], vmaxq_f32(b.val[1], c.val[1])), low);
+                /* a sample lies between them: the whole number at or below the right end is not left of the left end */
+                uint32x4_t m = osk_vcltq_f32(area, turned);
+                m = vandq_u32(m, osk_vcgeq_f32(vcvtq_f32_s32(vcvtq_s32_f32(x1)), x0));
+                m = vandq_u32(m, osk_vcgeq_f32(vcvtq_f32_s32(vcvtq_s32_f32(y1)), y0));
+                static const u32 k_bit[4] = {1u, 2u, 4u, 8u};
+                m = vandq_u32(m, vld1q_u32(k_bit));
+                uint32x2_t p = vorr_u32(vget_low_u32(m), vget_high_u32(m));
+                p = vpadd_u32(p, p);
+                take = vget_lane_u32(p, 0);
+            }
+            for (; take; take &= take - 1u) {
+                const u32 *v = &i[3u * (u32)__builtin_ctz(take)];
+                const u32 i0 = v[0], i1 = v[1], i2 = v[2];
+                if (oc[i0] & oc[i1] & oc[i2]) continue;
+                if ((oc[i0] | oc[i1] | oc[i2]) & 1u)
+                    drawn += raster_tri_nearclip((ClipV){cx[i0], cy[i0], cw[i0]}, (ClipV){cx[i1], cy[i1], cw[i1]}, (ClipV){cx[i2], cy[i2], cw[i2]});
+                else drawn += (u32)raster_tri_screen(sx[i0], sy[i0], si[i0], sx[i1], sy[i1], si[i1], sx[i2], sy[i2], si[i2]);
+            }
+        }
+    }
+#endif
+    for (; t < tri_count; t++) {
+        const u32 i0 = tris[t * 3u] - first_vert, i1 = tris[t * 3u + 1u] - first_vert, i2 = tris[t * 3u + 2u] - first_vert;
         if (i0 >= vert_count || i1 >= vert_count || i2 >= vert_count) continue;
         u8 c0 = oc[i0], c1 = oc[i1], c2 = oc[i2];
         if (c0 & c1 & c2) continue; /* all behind near or outside same frustum plane */

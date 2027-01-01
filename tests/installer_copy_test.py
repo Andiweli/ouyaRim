@@ -191,6 +191,27 @@ class InstallerCopyTest(unittest.TestCase):
         self.assertEqual(inst.compare_uncached(os.path.join(dest, inst.MANIFEST), os.path.join(self.out, inst.MANIFEST)), "")
         self.assertFalse([n for _, n in inst.vita_leftovers(vol, files) if "manifest" in n])
 
+    def test_the_logo_film(self):
+        """copied like the rest, and nobody's leftover: also one of the player's own stays"""
+        vol = self.vita()
+        dest = inst.vita_target(vol)[0]
+        os.makedirs(dest, exist_ok=True)
+        film = os.path.join(dest, "intro.mp4")
+        with open(film, "wb") as f:
+            f.write(b"my own")
+        files, _ = inst.manifest_state(self.out)
+        self.assertEqual(inst.vita_leftovers(vol, files), [])
+        with open(os.path.join(self.out, "intro.mp4"), "wb") as f:
+            f.write(b"the converter's")
+        with open(os.path.join(self.out, inst.MANIFEST), "a") as f:
+            f.write("extra intro.mp4 15\n")
+        files, problem = inst.manifest_state(self.out)
+        self.assertEqual((files, problem), (dict(self.files, **{"intro.mp4": 15}), ""))
+        self.assertEqual(wait(inst.CopyJob({"out": self.out}, vol, files)), "ok")
+        with open(film, "rb") as f:
+            self.assertEqual(f.read(), b"the converter's")
+        self.assertEqual(inst.vita_leftovers(vol, files), [])
+
     def test_files_of_an_older_version(self):
         """An unchanged v0.6.0 conversion is not ready to copy: the game reads newer formats."""
         v060 = {"records": 5, "scripts": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2, "world2": 2,
@@ -221,12 +242,78 @@ class InstallerCopyTest(unittest.TestCase):
         shutil.rmtree(os.path.join(self.out, ".stages"))
         self.assertIn("outdated", inst.manifest_state(self.out)[1])
 
+    def test_the_installed_program(self):
+        """Issue #231: what the VPK holds replaces what is installed, not only eboot.bin; the program itself comes last."""
+        import zipfile
+        vpk, app = os.path.join(self.tmp, "OpenSKVita.vpk"), os.path.join(self.card, "app", inst.TITLE_ID)
+        parts = {"eboot.bin": b"new program", "sce_sys/param.sfo": b"new version", "sce_sys/livearea/contents/bg0.png": b"new picture"}
+        with zipfile.ZipFile(vpk, "w") as z:
+            for n, d in parts.items():
+                z.writestr(n, d)
+        os.makedirs(os.path.join(app, "sce_sys", "package"))
+        for n in ("eboot.bin", "sce_sys/param.sfo", "sce_sys/package/head.bin"):
+            with open(os.path.join(app, *n.split("/")), "wb") as f:
+                f.write(b"old")
+        def read(n):
+            with open(os.path.join(app, *n.split("/")), "rb") as f:
+                return f.read()
+        inst.find_vpk = lambda: vpk
+        files, _ = inst.manifest_state(self.out)
+        job = inst.CopyJob({"out": self.out}, self.card, files)  # not asked for: left alone
+        self.assertEqual(wait(job), "ok", job.error)
+        self.assertEqual(read("eboot.bin"), b"old")
+        job = inst.CopyJob({"out": self.out}, self.card, files, update_eboot=True)
+        self.assertEqual(wait(job), "ok", job.error)
+        self.assertEqual({n: read(n) for n in parts}, parts)
+        self.assertEqual(read("sce_sys/package/head.bin"), b"old")  # the Vita's own
+        self.assertEqual(job.copied[-1][2], "eboot.bin (installed game)")
+
+    def test_the_language(self):
+        """Issues #193, #238: the languages of the player's copy are shown, one is chosen before converting and kept."""
+        data = os.path.join(self.tmp, "Data")
+        os.makedirs(os.path.join(data, "strings"))
+        conf = {"data": data, "out": self.out}
+        def add(*names):
+            for n in names:
+                open(os.path.join(data, "strings", n), "wb").close()
+        self.assertEqual(inst.language(conf), ("", []))
+        add("Skyrim_German.STRINGS", "Skyrim_German.DLSTRINGS", "Update_French.STRINGS")
+        self.assertEqual(inst.language(conf), ("German", ["German"]))
+        self.assertEqual(inst.convert_options(conf), ["--lang", "German"])  # the only one: nothing to ask
+        add("skyrim_english.strings", "Skyrim_turkish.STRINGS")
+        self.assertEqual(inst.language(conf), ("", ["English", "German", "Turkish"]))
+        self.assertEqual(inst.convert_options(conf), [])
+        conf["lang"] = "german"
+        self.assertEqual(inst.convert_options(conf), ["--lang", "German"])
+        # files in another language than the chosen one are not copied as if they were right
+        self.assertEqual(inst.converted_state(conf)[1], "")
+        for made, right in (("German 2", True), ("English", False), ("Chinese 3", False)):
+            with open(os.path.join(self.out, ".stages", "language"), "w") as f:
+                f.write(made + "\n")
+            files, problem = inst.converted_state(conf)
+            self.assertEqual(bool(files), right, made)
+            self.assertEqual("German is chosen" in problem, not right)
+        # the menu asks once, and again only from Settings
+        class Menu(inst.UI):
+            def __init__(self, conf, answer):
+                self.conf, self.answer, self.asked = conf, answer, []
+            def choose(self, title, items, text="", footer=""):
+                self.asked.append([v for _, v in items])
+                return self.answer
+        with mock.patch.object(inst, "save_conf"):
+            m = Menu({"data": data, "out": self.out, "lang": ""}, "Turkish")
+            self.assertTrue(m.ask_language() and m.ask_language())
+            self.assertEqual((m.asked, m.conf["lang"]), ([["English", "German", "Turkish"]], "Turkish"))
+            m.answer = None  # gone back: the choice stays
+            self.assertFalse(m.ask_language(again=True))
+            self.assertEqual(m.conf["lang"], "Turkish")
+
     def test_voice_archive_names(self):
         data = os.path.join(self.tmp, "Data")
         os.makedirs(data)
-        for n in inst.NEEDED_GAME_FILES:
+        for n in inst.convert_all.needed_game_files(data):
             open(os.path.join(data, n), "w").close()
-        self.assertEqual(inst.check_skyrim(data), (False, "missing Skyrim - Voices.bsa"))
+        self.assertEqual(inst.check_skyrim(data), (False, "missing Skyrim - Voices.bsa (let Steam finish the download, or check the game's files there)"))
         for n in ("Skyrim - Voices.bsa", "Skyrim - Voices_de0.bsa", "Skyrim - Voices_German.bsa", "skyrim - voices_es.bsa"):
             p = os.path.join(data, n)
             open(p, "w").close()

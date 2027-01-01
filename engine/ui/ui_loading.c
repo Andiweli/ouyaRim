@@ -36,7 +36,7 @@ static f32 random01(void) {
     D.seed = D.seed * 1664525u + 1013904223u;
     return (f32)(D.seed >> 8) * (1.f / 16777216.f);
 }
-/* The conditions loading screens have; one this does not know fails. */
+/* The conditions loading screens have. */
 static int holds(const u32 c[OSK_REC_COND_U32], const OskUiContext *ctx) {
     const OskQuestSys *qs = ctx->quests;
     f32 v, w;
@@ -46,7 +46,7 @@ static int holds(const u32 c[OSK_REC_COND_U32], const OskUiContext *ctx) {
     case 59: v = qs ? (f32)osk_quest_stage_done(qs, c[3], c[4]) : 0; break;
     case 543: v = qs ? (f32)osk_quest_is_completed(qs, c[3]) : 0; break;
     case 359: v = qs ? (f32)osk_quest_location_in(qs, osk_quest_player_location(qs), c[3]) : 0; break;
-    default: return 0;
+    default: return ui_cond_player(qs, c);
     }
     memcpy(&w, &c[1], 4);
     switch (c[0] >> 5 & 7) {

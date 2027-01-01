@@ -1,5 +1,6 @@
 // Scenario 14: what the player holds in front of himself (engine/app/app_grab.inc.h, engine/game/pull.h).
-//   - CROSS pressed and let go takes the thing dropped before him; held, it comes up, follows the crosshair and falls when let go
+//   - CROSS pressed and let go takes the thing dropped before him; held, it comes up and follows the crosshair, also with the
+//     button up again, through menus and with a drawn weapon; the next press lets it fall. Too far behind, it slips out
 //   - a body is dragged by where it is held, lies still again afterwards, and CROSS pressed and let go searches it
 //   - whoever drags a body walks
 #include "ingame_harness.h"
@@ -78,14 +79,39 @@ void ig_grab(const std::string &data) {
                  (double)c.z, (double)d.x, (double)d.y, (double)d.z);
         IG_CHECK(ig_prompt().empty(), "nothing is offered with it in hand (%s)", ig_prompt().c_str());
         const IgV3 far = ig_player();
-        ig_hold(OSK_BTN_CROSS, 40, 0.f, 1.f);
+        ig_hold(0, 40, 0.f, 1.f);
         lies(slot, &d);
-        IG_CHECK(ig_dist(far, ig_player()) > 100.f && ig_dist(ig_player(), d) < 260.f, "and goes along (%.0f units walked, it is %.0f off)", (double)ig_dist(far, ig_player()),
-                 (double)ig_dist(ig_player(), d));
+        f32 h[3];
+        IG_CHECK(osk_phys_held(h) && ig_dist(far, ig_player()) > 250.f && ig_dist(ig_player(), d) < 260.f, "and goes along at a run, the button up (%.0f units, it is %.0f off)",
+                 (double)ig_dist(far, ig_player()), (double)ig_dist(ig_player(), d));
+        ig_idle(60);
+        ig_press(OSK_BTN_START, 60);
+        const bool menu = osk_ui_screen() != OSK_UI_NONE;
+        ig_menus_close(), ig_idle(30);
+        IG_CHECK(menu && osk_phys_held(h), "a menu does not take it out of his hand");
+        ig_arm(IG_SWORD, 0x00012EB7u), ig_idle(30);
+        IG_CHECK(osk_phys_held(h), "nor do raised hands");
+        ig_lower(), ig_idle(60);
+        lies(slot, &d);
+        press.pressed = OSK_BTN_CROSS;
+        ig_step(press), ig_hold(OSK_BTN_CROSS, 20);
+        IG_CHECK(osk_phys_held(h), "CROSS down: still held");
+        ig_idle(1);
+        IG_CHECK(!osk_phys_held(h), "up again: let go");
         ig_idle(150);
         IgV3 e{};
         IG_CHECK(lies(slot, &e) && e.z < d.z - 30.f, "let go, it falls (%.0f -> %.0f)", (double)d.z, (double)e.z);
         IG_CHECK(osk_inv_count(inv, HELMET) == n && !osk_phys_awake(osk_phys_find((1ull << 40) | slot)), "and lies still, not taken");
+        near_to(e);
+        ig_aim(e, 60);
+        ig_step(press), ig_hold(OSK_BTN_CROSS, 15);
+        IG_CHECK(osk_phys_held(h), "held once more");
+        const IgV3 me = ig_player();
+        ig_stand({me.x + 200.f, me.y, me.z}, 0.f);
+        ig_idle(3);
+        IG_CHECK(!osk_phys_held(h), "too far from where he wants it, it slips out of his hand");
+        ig_idle(200);
+        lies(slot, &e);
         ig_stand(at, hd);
         ig_aim(e, 60);
     }
@@ -123,7 +149,7 @@ void ig_grab(const std::string &data) {
     ig_step(press);
     for (int i = 0; i < 15; i++) ig_step(hold);
     const IgV3 from = ig_player();
-    OskInput back = hold;
+    OskInput back{};
     back.ly = -1.f;
     for (int i = 0; i < 90; i++) {
         ig_step(back);
@@ -133,9 +159,10 @@ void ig_grab(const std::string &data) {
     const f32 walked = ig_dist(from, ig_player()), dragged = ig_dist({a.pos[0], a.pos[1], 0.f}, {b.pos[0], b.pos[1], 0.f});
     IG_CHECK(dragged > 60.f, "the body comes along (%.0f units, he went %.0f)", (double)dragged, (double)walked);
     IG_CHECK(walked > 100.f && walked < 3.f * 120.f, "at a walk (%.0f units in 3 s)", (double)walked);
-    ig_idle(300);
+    ig_press(OSK_BTN_CROSS, 300);
     osk_actors_get_loaded(ref, &a);
     IG_CHECK(limp(ref) > 1, "and lies still again (rag %u)", (unsigned)limp(ref));
+    if (osk_actors_get_loaded(ref, &a)) IG_CHECK(!osk_actors_floor_gone(a.pos, 200.f) && limp(ref) > 1, "something beside it goes: it lies on, the ground is there");
     const IgV3 now = {a.pos[0], a.pos[1], a.pos[2] + 8.f};
     near_to(now);
     ig_aim(now, 60);

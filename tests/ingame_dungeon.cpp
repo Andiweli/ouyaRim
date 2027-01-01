@@ -623,6 +623,120 @@ static void pass_days(int days) {
         ig_idle(2);
     }
 }
+// Every claw door of the game, opened and left alone in every way a player does: saved there and loaded, gone and come back, saved
+// elsewhere and come back, and when the place is made new. Open it stays open; if it is up its lock takes the claw (#264: up, and
+// the lock would hear no more).
+static void claw_doors() {
+    struct Door { const char *name; u32 cell; IgV3 at; u32 hole, base, ring[3], claw; };
+    static const Door k[] = {
+        {"Dead Men's Respite", 0x1529D, {-496, 208, -1136}, 0x4B03C, 0x4B03D, {0x4B03B, 0x4B03A, 0x4B039}, 0x4B56C},
+        {"Bleak Falls Barrow", 0x371DD, {128, -320, -256}, 0x4E2B9, 0x4E2B8, {0x4E2BA, 0x4E2BB, 0x4E2BC}, 0x39647},
+        {"Korvanjund", 0x2954D, {0, 3648, -672}, 0x5AF4E, 0x5AF4F, {0x5AF4D, 0x5AF4C, 0x5AF4B}, 0x5AF48},
+        {"Shroud Hearth Barrow", 0x6CCBB, {-2784, 6384, -1696}, 0x6F028, 0x6F024, {0x6F025, 0x6F026, 0x6F027}, 0x663D7},
+        {"Forelhost", 0x22F52, {1344, 2560, 1760}, 0x7C25C, 0x7C25D, {0x7C259, 0x7C25A, 0x7C25B}, 0x7C260},
+        {"Valthume", 0x336FB, {-1216, -4736, 6784}, 0x8CDF7, 0x8CDF8, {0x8CDF4, 0x8CDF5, 0x8CDF6}, 0x8CDFA},
+        {"Skuldafn", 0xA73F4, {4000, 14208, 1824}, 0xAB36C, 0xAB370, {0xAB36F, 0xAB36E, 0xAB36D}, 0xAB375},
+        {"Yngol Barrow", 0x151F5, {6317, -2182, -634}, 0xB638A, 0xB6389, {0xB6386, 0xB6387, 0xB6388}, 0xB634C},
+        {"Folgunthur", 0x15280, {-2928, 8160, -1072}, 0xAD5A9, 0xAD5A5, {0xAD5A6, 0xAD5A7, 0xAD5A8}, 0xAB7BB},
+    };
+    const char *one = std::getenv("OSK_CLAW"); // part of a name; empty: every one (a minute each)
+    if (!one) one = "Korvanjund";
+    OskAppPropAnim pa{};
+    for (const Door &d : k) {
+        if (!std::strstr(d.name, one)) continue;
+        const auto up = [&](const char *when) { // which of its parts are not down
+            u32 n = 0;
+            for (u32 r : {d.base, d.hole, d.ring[0], d.ring[1], d.ring[2]}) {
+                OskWorldPropState st{};
+                const bool open = osk_world_prop_state(r, &st) && st.anim && !strncasecmp(st.anim, "Open", 4) && st.time >= st.duration;
+                if (!open) n++, ig_note("%s, %s: %08X is in \"%s\" %.1f of %.1f", d.name, when, r, st.anim ? st.anim : "", (double)st.time, (double)st.duration);
+            }
+            return n;
+        };
+        const auto load = [&](const std::vector<u8> &img) {
+            const u32 done = ig_frame()->transitions_done;
+            IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done), "the save loads");
+            ig_idle(150);
+        };
+        const auto there = [&] { IG_CHECK(ig_travel(0, d.cell, {d.at.x, d.at.y, d.at.z + 340.f}, 0.f), "%s loads", d.name); ig_idle(150); };
+        const auto away = [&] { IG_CHECK(ig_travel(IG_TAMRIEL, 0, {23260.f, -44476.f, -8.f}, 2.3f), "away from %s", d.name); ig_idle(60); };
+        const auto turn = [&] {
+            for (u32 r : d.ring)
+                for (int t = 0; t < 3 && ig_var(r, "ringSolved") != 1; t++) {
+                    osk_quest_activate(ig_qs(), r, OSK_FORM_PLAYER);
+                    ig_idle(4), ig_until(400, [&] { return !osk_app_prop_anim(r, &pa); }), ig_idle(20);
+                }
+        };
+        const auto open = [&](const char *when) {
+            osk_quest_activate(ig_qs(), d.hole, OSK_FORM_PLAYER);
+            IG_CHECK(ig_until(900, [&] { return ig_var(d.hole, "puzzleSolved") == 1; }), "%s, %s: the claw opens it (%d rings right)", d.name, when, ig_var(d.hole, "numRingsSolved"));
+            ig_idle(1100);
+        };
+        osk_inv_add(osk_inv_player(), d.claw, 1, 0);
+        there();
+        for (u32 frames : {2u, 20u, 60u}) { // saved in the middle of a ring's turn: it is no more stuck than one that was let be
+            for (u32 r : d.ring) osk_quest_activate(ig_qs(), r, OSK_FORM_PLAYER);
+            ig_idle(frames);
+            load(ig_save());
+        }
+        ig_idle(120);
+        turn();
+        IG_CHECK(ig_var(d.hole, "numRingsSolved") == 3, "%s: its rings are right (%d)", d.name, ig_var(d.hole, "numRingsSolved"));
+        const std::vector<u8> solved = ig_save();
+        for (u32 frames : {2u, 30u, 90u, 150u, 240u, 400u}) { // and in the middle of its opening
+            load(solved);
+            osk_quest_activate(ig_qs(), d.hole, OSK_FORM_PLAYER);
+            ig_idle(frames);
+            load(ig_save()), ig_idle(1300);
+            const u32 n = up("saved while it opens");
+            IG_CHECK(!n || ig_var(d.hole, "puzzleSolved") != 1, "%s: saved %u frames after the claw went in: down, or the lock still takes it (%u up)", d.name, frames, n);
+            if (n) open("again");
+            IG_CHECK(!up("then"), "%s: and it is down", d.name);
+        }
+        load(solved);
+        open("at first");
+        IG_CHECK(!up("opened"), "%s: it goes down", d.name);
+        const std::vector<u8> opened = ig_save();
+        { // as 1.4 left it: the claw has turned, the lock is used up, and nothing goes down
+            load(solved);
+            OskScriptVM *vm = osk_quest_app_vm();
+            const OskScriptInst lock = osk_script_instance_find(vm, d.hole, 0, osk_script_name(vm, "HallofStoriesKeyholeScript"));
+            const OskScriptValue turn = osk_script_string(vm, "Trigger01");
+            osk_script_call(vm, lock, osk_script_name(vm, "PlayAnimation"), &turn, 1);
+            const OskScriptValue done = osk_script_string(vm, "done");
+            osk_script_call(vm, lock, osk_script_name(vm, "GotoState"), &done, 1);
+            ig_idle(400);
+            osk_script_instance_set_property(vm, lock, osk_script_name(vm, "puzzleSolved"), osk_script_bool(1));
+            const std::vector<u8> stuck = ig_save();
+            IG_CHECK(up("used up") == 5 && ig_var(d.hole, "puzzleSolved") == 1, "%s: up, with its lock used up", d.name);
+            load(stuck), ig_idle(1300);
+            IG_CHECK(!up("stuck in 1.4"), "%s: a save of 1.4 with the lock used up and the door up: it goes down", d.name);
+        }
+        load(opened);
+        IG_CHECK(!up("saved there"), "%s: saved open and loaded it is down", d.name);
+        away(), there();
+        IG_CHECK(!up("come back"), "%s: come back to it is down", d.name);
+        away();
+        const std::vector<u8> off = ig_save();
+        load(off), there();
+        IG_CHECK(!up("saved elsewhere"), "%s: saved elsewhere and come back to it is down", d.name);
+        load(solved), away();
+        const std::vector<u8> right = ig_save();
+        load(right), there();
+        open("its rings turned, saved elsewhere");
+        IG_CHECK(!up("rings, saved elsewhere"), "%s: the rings saved and the claw used later, it goes down", d.name);
+        for (int days : {11, 31}) {
+            load(off), pass_days(days), there();
+            const u32 n = up("days later");
+            ig_note("%s after %d days: %u parts up, rings right %d, solved %d", d.name, days, n, ig_var(d.hole, "numRingsSolved"), ig_var(d.hole, "puzzleSolved"));
+            if (!n) continue;
+            IG_CHECK(n == 5, "%s, %d days later: up as a whole (%u of 5)", d.name, days, n);
+            turn(), open("made new");
+            IG_CHECK(!up("made new and opened again"), "%s, %d days later: up again it can be opened again", d.name, days);
+        }
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, {23260.f, -44476.f, -8.f}, 2.3f), "away");
+    }
+}
 static u32 full_of(u32 ref, u32 base) {
     const OskInventory *inv = osk_loot_open(ref, base, OSK_CONT_KIND_CONTAINER);
     u32 n = 0;
@@ -796,6 +910,7 @@ void ig_dungeon(const std::string &data) {
     if (const char *only = std::getenv("OSK_INGAME_ONLY")) // one part by itself, while working on it
         if (!std::strcmp(only, "visits")) { visits(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "claw")) { claw_door(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "claws")) { claw_doors(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "standins")) { stand_ins(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "anew")) { as_new(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "scripts")) { scripts_as_new(); ig_shutdown(); return; }
@@ -816,6 +931,7 @@ void ig_dungeon(const std::string &data) {
     sanctum();
     ig_budget("temple");
     anew(), claw_door();
+    anew(), claw_doors();
     karthspire();
     anew(), stand_ins();
     anew(), as_new();

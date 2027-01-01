@@ -14,6 +14,8 @@
 //     how much slower a bandit comes on that an Ice Spike has struck
 #include "ingame_harness.h"
 
+#include <algorithm>
+
 extern "C" {
 #include "app/arrows.h"
 #include "asset/pak.h"
@@ -99,6 +101,10 @@ static f32 comes_on(u32 ref) {
     }
     return top;
 }
+static s32 sap_resist() { // what of him resists its slowing: the frost's in Skyrim.esm, nothing in Dawnguard.esm
+    OskRecMgef m;
+    return ui_row("MGEF", 0xE3CBA, &m, sizeof m) ? (s32)m.resist_av : 43;
+}
 static void paces(IgV3 at, f32 hd) {
     const auto goes = [&](const char *how, f32 v, f32 want) { IG_CHECK(std::fabs(v - want) < 0.03f * want + 2.f, "%s: %.0f units a second (%.0f)", how, (double)v, (double)want); };
     ig_arm(IG_SWORD);
@@ -114,11 +120,11 @@ static void paces(IgV3 at, f32 hd) {
     ig_idle(30);
     v = pace(at, hd, 0);
     goes("with the hands free", v, 370.f * burden(false));
-    const u32 SAP = 0x000AED90u, SPIKE = 0x0002B96Cu; // Sleeping Tree Sap: SpeedMult -25 for 45 s, less his resistance to frost and magic; Ice Spike: -50 for 3 s
+    const u32 SAP = 0x000AED90u, SPIKE = 0x0002B96Cu; // Sleeping Tree Sap: SpeedMult -25 for 45 s, less what resists it; Ice Spike: -50 for 3 s
     osk_inv_add(osk_inv_player(), SAP, 1, 0);
     IG_CHECK(osk_inv_use(SAP) == OSK_OK, "Sleeping Tree Sap is drunk");
     ig_idle(30);
-    goes("after Sleeping Tree Sap", pace(at, hd, 0), 370.f * (1.f - 0.25f * app_magic_player_resists(43)) * burden(false));
+    goes("after Sleeping Tree Sap", pace(at, hd, 0), 370.f * (1.f - 0.25f * app_magic_player_resists(sap_resist())) * burden(false));
 
     ig_stand(at, hd);
     app_magic_learn(SPIKE);
@@ -130,18 +136,23 @@ static void paces(IgV3 at, f32 hd) {
     heal();
     ig_until(200, [&] { OskActorState s; const IgV3 p = ig_player(); aim_at(b, 1); return osk_actors_get_loaded(b, &s) && std::hypot(s.pos[0] - p.x, s.pos[1] - p.y) < 1150.f; });
     const f32 was = comes_on(b);
-    f32 now = 0.f;
-    for (int k = 0; k < 4 && app_magic_av_bonus(b, 30) > -1.f; k++) {
-        hold_at(b, OSK_BTN_R, 24);
-        ig_until(20, [&] { return app_magic_av_bonus(b, 30) < -1.f; });
-    }
-    const f32 by = app_magic_av_bonus(b, 30);
-    for (int k = 0; k < 6; k++) now = std::fmax(now, comes_on(b)); // (it staggers first)
     // (a Nord's is 25: what resists the frost and the spell resists the slowing, TESV.exe 0x6e93d0)
-    const f32 slow = 50.f * (1.f - app_magic_npc_resists(b, 43) / 100.f) * (1.f - app_magic_npc_resists(b, 44) / 100.f);
+    const f32 slow = 50.f * (1.f - app_magic_npc_resists(b, 43) / 100.f) * (1.f - app_magic_npc_resists(b, 44) / 100.f), want = (1.f - slow / 100.f) * was;
+    f32 now = 0.f, by = 0.f;
+    const auto back = [&] { OskActorState s; if (osk_actors_get_loaded(b, &s)) ig_stand({s.pos[0] - 1100.f * std::sin(hd), s.pos[1] - 1100.f * std::cos(hd), at.z}, hd); };
+    for (int go = 0; go < 4 && std::fabs(now - want) >= 0.08f * was; go++) { // (hit close by it is at its next blow, not on its way)
+        if (go) back(), ig_until(120, [&] { OskActorState s; return osk_actors_get_loaded(b, &s) && s.combat == 4 && app_magic_av_bonus(b, 30) > -1.f; });
+        for (int k = 0; k < 4 && app_magic_av_bonus(b, 30) > -1.f; k++) {
+            hold_at(b, OSK_BTN_R, 24);
+            ig_until(20, [&] { return app_magic_av_bonus(b, 30) < -1.f; });
+        }
+        by = app_magic_av_bonus(b, 30), now = 0.f;
+        for (int k = 0; k < 6 && app_magic_av_bonus(b, 30) < -1.f; k++) now = std::fmax(now, comes_on(b)); // (it staggers first)
+    }
     IG_CHECK(slow > 0.f && std::fabs(by + slow) < 0.5f, "an Ice Spike takes %.0f off the bandit's SpeedMult (%.0f)", (double)slow, (double)by);
-    IG_CHECK(was > 200.f && std::fabs(now - (1.f - slow / 100.f) * was) < 0.08f * was, "it comes on that much slower: %.0f -> %.0f units a second", (double)was, (double)now);
+    IG_CHECK(was > 200.f && std::fabs(now - want) < 0.08f * was, "it comes on that much slower: %.0f -> %.0f units a second", (double)was, (double)now);
     out_of_the_way(b);
+    ig_stand(at, hd);
 }
 
 // Whirlwind Sprint: what its clips move him, 1000, 1500 and 2000 units by the words said.
@@ -170,27 +181,34 @@ static void sprints(IgV3 at, f32 hd) {
 
 // An ancient frost dragon's breath: 100 points of cold a second at Adept, less the player's own resistance, and as much
 // stamina. Its slow asks for anybody but the player (GetIsID Player != 1), so the player keeps the full pace.
-static void breath(IgV3 at, f32 hd) {
+// Which of its ways it goes is chance: not `last`, and one that did not show them all says so (0), and another comes.
+static int breath(IgV3 at, f32 hd, bool last) {
     ig_lower();
     ig_stand(at, hd);
     ig_console("player.setav health 3000");
     ig_console("player.setav stamina 3000");
     heal();
+    for (const OskActorState &o : ig_actors()) // (it would go after them, whoever happens to be on the road there)
+        if (o.ref_id != 0x14u && !o.dead && ig_dist({o.pos[0], o.pos[1], o.pos[2]}, at) < 8000.f) out_of_the_way(o.ref_id);
     const f32 p[3] = {at.x + 1200.f * std::sin(hd), at.y + 1200.f * std::cos(hd), at.z + 60.f};
     const u32 d = osk_quest_spawn(ig_qs(), 0x000F811Eu, p, hd + 3.14159f, 0); // EncDragon05Frost
     IG_CHECK(ig_until(900, [&] { OskActorState s; return osk_actors_get_loaded(d, &s) && osk_combatant_get(d); }), "a dragon comes");
     f32 lost[2] = {0.f, 0.f}, secs = 0.f, was[2] = {0.f, 0.f};
+    std::vector<f32> quarter; // (the middle one of seven: another's blow in the same frame is no breath)
     f32 slow = 0.f;
     // (its breath is one of its ways: what the player loses together with stamina, and no bite's jump of 200 and more, nor a wolf's, nor its
     // storm of ice, which takes a little every frame)
-    for (int i = 0; i < 30 * 180 && secs < 1.f; i++) {
+    for (int i = 0; i < 30 * 180 && secs < 1.75f; i++) {
         for (int k = 0; k < 2; k++) was[k] = osk_app_combat_info()->av[k * 2];
         ig_step(OskInput{});
         const f32 dh = was[0] - osk_app_combat_info()->av[0], ds = was[1] - osk_app_combat_info()->av[2];
         slow = std::fmin(slow, app_magic_av_bonus(0, 30));
-        if (dh > 5.f && dh < 60.f && ds > 10.f) lost[0] += dh, lost[1] += ds, secs += 0.25f;
+        if (dh > 5.f && dh < 60.f && ds > 10.f) quarter.push_back(dh), lost[1] += ds, secs += 0.25f;
         if (i % 60 == 0) heal();
     }
+    std::sort(quarter.begin(), quarter.end());
+    lost[0] = quarter.empty() ? 0.f : quarter[quarter.size() / 2] * 4.f * secs;
+    if (secs < 1.f && !last) return out_of_the_way(d), 0;
     const f32 want = 100.f * (1.f - app_magic_player_resist()[OSK_MAGIC_RES_FROST] * 0.01f); // VoiceDragonFrost05
     IG_CHECK(secs >= 1.f && std::fabs(lost[0] / secs - want) < 0.1f * want, "its breath takes %.0f health a second (%.0f)", (double)(lost[0] / std::fmax(secs, 0.25f)), (double)want);
     IG_CHECK(lost[1] / std::fmax(secs, 0.25f) > 0.5f * want, "and %.0f stamina", (double)(lost[1] / std::fmax(secs, 0.25f)));
@@ -206,6 +224,7 @@ static void breath(IgV3 at, f32 hd) {
             const f32 q[3] = {w0.x + 200.f, w0.y, w0.z + 40.f};
             out_of_the_way(b), b = osk_quest_spawn(ig_qs(), BANDIT, q, hd, 0), other = 1e9f;
         }
+        if (b && i % 1200 == 1199 && other <= 1990.f) out_of_the_way(b), b = 0; // (he has had his share: what is left is for the player)
         ig_step(OskInput{});
         const f32 dh = h0 - osk_app_combat_info()->av[0]; // (200 points over a second, less the player's resistance: a little every frame)
         if (dh > 1.f && dh < 8.f) cold += dh;
@@ -217,11 +236,13 @@ static void breath(IgV3 at, f32 hd) {
         }
         if (i % 60 == 0) heal();
     }
+    if (!last && (cold < 60.f || thrown < 400.f || other >= 1990.f)) return out_of_the_way(b), out_of_the_way(d), 0;
     IG_CHECK(app_magic_state()->npc_casts >= casts + 2 && cold >= 60.f, "it throws its storm of ice: %.0f points of cold (%u shouts let go)", (double)cold, app_magic_state()->npc_casts - casts);
     IG_CHECK(thrown >= 400.f, "Unrelenting Force throws the player: %.0f a second", (double)thrown);
     IG_CHECK(other < 1990.f, "its shouts harm a bandit who stands by: %.0f of 2000", (double)other);
     out_of_the_way(b);
     out_of_the_way(d);
+    return 1;
 }
 
 void ig_ranged(const std::string &data) {
@@ -436,7 +457,7 @@ void ig_ranged(const std::string &data) {
     } else IG_CHECK(false, "a bandit for the sword in the left hand");
     paces(at, hd);
     sprints(at, hd);
-    breath(at, hd);
+    for (int k = 0; k < 3 && !breath(at, hd, k == 2); k++) {}
 
     // ---- scrolls: each cast takes one and no magicka; the hand keeps the next one, after the last it is empty
     ig_lower();

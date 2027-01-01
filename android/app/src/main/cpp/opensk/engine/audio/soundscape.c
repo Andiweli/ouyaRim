@@ -19,6 +19,7 @@
 #define SS_ROLL_PERIOD 4.0f       /* region one-shot chance is rolled once per this many seconds [M] */
 #define SS_BED_FADE_IN 6.0f       /* fRegionLoopFadeInTime:Audio */
 #define SS_BED_FADE_OUT 8.0f      /* fRegionLoopFadeOutTime:Audio */
+#define SS_HUSH_FADE 0.5f
 #define SS_AS_FADE_IN 3.0f        /* fASFadeInTime:Audio */
 #define SS_AS_FADE_OUT 8.0f       /* fASFadeOutTime:Audio */
 #define SS_WATER_FADE_IN 3.0f     /* fWaterAudioFadeInSeconds:Audio */
@@ -70,7 +71,7 @@ static struct {
     u32 type_count;
     const OskSscTrack *tracks;
     u32 track_count;
-    const u32 *refs;
+    const OskLeU32 *refs;
     u32 ref_count;
     const OskSscRegion *regions;
     u32 region_count;
@@ -137,7 +138,6 @@ static struct {
     /* emitters */
     Emit emit[SS_MAX_EMIT];
     struct { u32 ref; u8 here, heard; } once[SS_MAX_ONCE]; /* the placed one-shots that are there and switched on */
-    int no_world;   /* this update's, OskSoundscapeInput */
     f32 scan_timer;
     /* footsteps */
     f32 step_dist;
@@ -179,7 +179,7 @@ int osk_soundscape_table_valid(const void *table, u32 size)
             return 0;
     /* cross references */
     const u32 nref = h->sec[OSK_SSC_SEC_REFS].count, ntrk = h->sec[OSK_SSC_SEC_TRACKS].count;
-    const u32 *refs = (const u32 *)osk_ssc_section(table, OSK_SSC_SEC_REFS, NULL);
+    const OskLeU32 *refs = (const OskLeU32 *)osk_ssc_section(table, OSK_SSC_SEC_REFS, NULL);
     const OskSscMusicType *mt = (const OskSscMusicType *)osk_ssc_section(table, OSK_SSC_SEC_MUSIC_TYPES, NULL);
     for (u32 i = 0; i < h->sec[OSK_SSC_SEC_MUSIC_TYPES].count; i++)
         if ((u64)mt[i].first_track + mt[i].track_count > nref)
@@ -188,7 +188,7 @@ int osk_soundscape_table_valid(const void *table, u32 size)
     for (u32 i = 0; i < ntrk; i++)
         if ((u64)tr[i].first_child + tr[i].child_count > nref)
             return 0;
-    for (u32 i = 0; i < nref; i++) (void)refs[i]; /* refs are range-checked at use */
+    for (u32 i = 0; i < nref; i++) (void)refs[i].v; /* refs are range-checked at use */
     const OskSscCell *c = (const OskSscCell *)osk_ssc_section(table, OSK_SSC_SEC_CELLS, NULL);
     for (u32 i = 0; i < h->sec[OSK_SSC_SEC_CELLS].count; i++)
         if ((u64)c[i].first_region + c[i].region_count > nref ||
@@ -250,7 +250,7 @@ OskResult osk_soundscape_init_table(const void *table, u32 size)
     S.h = (const OskSscHeader *)table;
     S.types = (const OskSscMusicType *)osk_ssc_section(table, OSK_SSC_SEC_MUSIC_TYPES, &S.type_count);
     S.tracks = (const OskSscTrack *)osk_ssc_section(table, OSK_SSC_SEC_TRACKS, &S.track_count);
-    S.refs = (const u32 *)osk_ssc_section(table, OSK_SSC_SEC_REFS, &S.ref_count);
+    S.refs = (const OskLeU32 *)osk_ssc_section(table, OSK_SSC_SEC_REFS, &S.ref_count);
     S.regions = (const OskSscRegion *)osk_ssc_section(table, OSK_SSC_SEC_REGIONS, &S.region_count);
     S.rsounds = (const OskSscRegionSound *)osk_ssc_section(table, OSK_SSC_SEC_REGION_SOUNDS, &S.rsound_count);
     S.wsounds = (const OskSscWeatherSound *)osk_ssc_section(table, OSK_SSC_SEC_WEATHER_SOUNDS, &S.wsound_count);
@@ -413,7 +413,7 @@ u32 osk_soundscape_cell_location(u32 world, s32 gx, s32 gy, u32 interior_cell)
     return c ? c->location : 0;
 }
 
-static u32 ref_at(u32 i) { return i < S.ref_count ? S.refs[i] : OSK_SSC_NONE; }
+static u32 ref_at(u32 i) { return i < S.ref_count ? S.refs[i].v : OSK_SSC_NONE; }
 
 static u64 hour_bit(f32 hour)
 {
@@ -1064,7 +1064,7 @@ static u8 *once_heard(u32 ref)
     S.once[at].here = 1;
     return &S.once[at].heard;
 }
-static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32 *n, u32 cap)
+static void add_cell_cands(const OskSscCell *c, const f32 lp[3], int loading, Cand *cand, u32 *n, u32 cap)
 {
     if (!c)
         return;
@@ -1084,8 +1084,8 @@ static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32
         f32 d2 = dx * dx + dy * dy + dz * dz;
         const f32 range = (d->flags & OSK_SDESC_3D) ? d->max_distance : 1024.0f;
         if (!(d->flags & OSK_SDESC_LOOP)) {
-            if (S.no_world)
-                continue; /* due anew once the place is seen */
+            if (loading)
+                continue; /* nobody would hear it, and the listener is still where he was */
             u8 *heard = once_heard(e->ref_form_id);
             int sounds = 0;
             for (u32 k = 0; k < SS_MAX_EMIT && !sounds; k++) sounds = S.emit[k].ref == e->ref_form_id;
@@ -1125,16 +1125,15 @@ static void emitters_update(const OskSoundscapeInput *in, const OskSscCell *cell
     const f32 *lp = in->listener->pos;
     Cand cand[SS_MAX_EMIT];
     u32 n = 0;
-    S.no_world = in->no_world;
     for (u32 i = 0; i < SS_MAX_ONCE; i++)
         S.once[i].here = 0;
     if (in->world_form_id) {
         const s32 gx = (s32)floorf(lp[0] / 4096.0f), gy = (s32)floorf(lp[1] / 4096.0f);
         for (s32 dy = -1; dy <= 1; dy++)
             for (s32 dx = -1; dx <= 1; dx++)
-                add_cell_cands(find_ext_cell(in->world_form_id, gx + dx, gy + dy), lp, cand, &n, SS_MAX_EMIT);
+                add_cell_cands(find_ext_cell(in->world_form_id, gx + dx, gy + dy), lp, in->loading, cand, &n, SS_MAX_EMIT);
     } else {
-        add_cell_cands(cell, lp, cand, &n, SS_MAX_EMIT);
+        add_cell_cands(cell, lp, in->loading, cand, &n, SS_MAX_EMIT);
     }
     for (u32 i = 0; i < SS_MAX_ONCE; i++)
         if (!S.once[i].here)
@@ -1163,7 +1162,7 @@ static void emitters_update(const OskSoundscapeInput *in, const OskSscCell *cell
             if (heard && *heard) {
                 slot->keep = 0; /* it is over */
             } else if (slot->retrigger <= 0.0f) {
-                slot->voice = osk_audio_play_desc_ex(cand[c].d, cand[c].e->pos, 1.0f, slot->looping ? 1.0f : 0.0f);
+                slot->voice = osk_audio_play_desc_ex(cand[c].d, OSK_F3(cand[c].e->pos), 1.0f, slot->looping ? 1.0f : 0.0f);
                 if (slot->voice) {
                     S.st.emitters_started++;
                     if (heard)
@@ -1282,6 +1281,23 @@ static void footsteps_update(const OskSoundscapeInput *in)
     }
 }
 
+/* Behind the title and a loading screen: what the place itself sounds like (wind, crickets, a mill) ends, and starts anew after. */
+static void hush(const OskSoundscapeInput *in)
+{
+    for (u32 i = 0; i < SS_MAX_BEDS; i++)
+        if (S.beds[i].voice)
+            osk_audio_stop(S.beds[i].voice, SS_HUSH_FADE);
+    for (u32 i = 0; i < SS_MAX_EMIT; i++)
+        if (S.emit[i].voice)
+            osk_audio_stop(S.emit[i].voice, SS_HUSH_FADE);
+    memset(S.beds, 0, sizeof S.beds);
+    memset(S.emit, 0, sizeof S.emit);
+    memset(S.once, 0, sizeof S.once);
+    S.scan_timer = S.water_amb_fade = S.step_dist = 0.0f;
+    S.was_grounded = in->grounded;
+    S.st.beds_active = S.st.emitters_active = 0;
+}
+
 static f32 ramp_toward(f32 cur, f32 target, f32 dt, f32 t_in, f32 t_out)
 {
     if (!(dt > 0.0f))
@@ -1372,9 +1388,13 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
         osk_audio_set_listener_velocity(in->player_vel);
 
     music_update(in, cell, hb);
-    ambience_update(in, cell, hb);
-    emitters_update(in, cell);
-    footsteps_update(in);
+    if (in->no_world) {
+        hush(in);
+    } else {
+        ambience_update(in, cell, hb);
+        emitters_update(in, cell);
+        footsteps_update(in);
+    }
 
     const u32 us = (u32)(osk_time_us() - t0);
     S.st.update_us_last = us;

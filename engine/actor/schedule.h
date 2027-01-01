@@ -48,6 +48,12 @@ typedef struct OskSchedHooks {
     /* Where a package goes that the tables cannot say (OSK_PACKF_ALIAS locations, Travel / Patrol / Carry destinations
      * inside the procedure tree): 1 and the location + position, 0 unknown (the package is skipped). */
     int (*target)(void *user, u32 pack_form, u32 actor_ref, OskSchedLoc *loc, f32 pos[3]);
+    /* Where a reference is by now, if that is not where the game's files have it (a person who went off, a marker a script
+     * moved): 1 and the location + position; 0 it is where it was put. */
+    int (*moved)(void *user, u32 ref, OskSchedLoc *loc, f32 pos[3]);
+    /* 1 = a running quest has a package for this one: it goes before his own day, wherever the player is, so he does not
+     * leave on his own. Asked only as he would leave. */
+    int (*busy)(void *user, u32 ref);
     void *user;
 } OskSchedHooks;
 void osk_sched_set_hooks(const OskSchedHooks *h);  /* NULL clears */
@@ -84,6 +90,11 @@ static inline OskSchedLoc osk_sched_entry_loc(const OskRecSchedEntry *e) {
  * point/heading in `*next` (where the actor appears). Returns the door ref form id, 0 when there is no route. */
 u32 osk_sched_route(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3], OskSchedLoc to, f32 approach[3],
                     OskSchedLoc *next, f32 exit_pos[3], f32 *exit_heading);
+/* The same, for someone who goes on to `to_pos` in `to` (NULL = not known): of several doors the one with the shortest way
+ * there, stairs and what is left to walk behind it included; one that is locked or "minimal use" only when there is no other
+ * nearby. */
+u32 osk_sched_route_to(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3], OskSchedLoc to, const f32 to_pos[3],
+                       f32 approach[3], OskSchedLoc *next, f32 exit_pos[3], f32 *exit_heading);
 
 /* Skyrim LE 4-tier Actor Process Levels (ProcessLists: High / MiddleHigh / MiddleLow / Low). */
 typedef enum OskProcessLevel {
@@ -120,7 +131,9 @@ typedef struct OskSimActor {
     f32 last_hour;      /* game hour of the last step (< 0: none yet: the first step places at once) */
     f32 travel_left;    /* game hours still on the road (0 = not travelling) */
     f32 travel_len;     /* game hours of the whole trip */
-    f32 from[3];        /* where the trip started (same location: position is interpolated) */
+    f32 from[3];        /* where the stretch he is on begins: the trip, or the door he came out of */
+    f32 leg[3];         /* ... and ends: the next door, or where he is going */
+    f32 gone;           /* units of it behind him (< 0: still in the door) */
     OskSchedLoc to_loc; /* where it ends */
     f32 to_pos[3];
     /* 4-tier process level, cross-cell road hops, activity transitions, and respawn timer */
@@ -136,6 +149,7 @@ enum { OSK_SIM_F_DEFERRED = 1u << 0,    /* arrival was hidden-arrival deferred (
        OSK_SIM_F_TRAVEL = 1u << 1,      /* on the road (OSK_SCHED_TRAVEL_TIME) */
        OSK_SIM_F_DEAD = 1u << 2,        /* actor is dead and tracking respawn_hours off-cell */
        OSK_SIM_F_QMOVED = 1u << 3,      /* left where a quest had moved it (MoveTo): back home once the quest undoes that */
+       OSK_SIM_F_DOOR = 1u << 5,        /* came through a door on this trip, and is not there yet: whoever follows finds him on the way (#263) */
        OSK_SIM_F_STOOD = 1u << 4 };     /* pos is where it stood in the loaded save: it counts for more than where the quest
                                          * had moved it before that (stood_place: that placement) */
 
@@ -188,8 +202,8 @@ u32 osk_sched_sim_tick_batch(const OskSchedTables *t, OskSimActor *sims, u32 cou
 f32 osk_sched_travel_hours(f32 dist, u32 doors);
 
 /* Low step for one unloaded actor: picks the package for the time and, if its location differs from where the actor
- * is, moves the actor there at once (with OSK_SCHED_TRAVEL_TIME in `allow`: it sets off, its position follows the road
- * in its own location, and it arrives after osk_sched_travel_hours; a jump of the clock over 2 hours arrives at once). Arriving inside `current` (the player's location) from elsewhere at a visible
+ * is, moves the actor there at once (with OSK_SCHED_TRAVEL_TIME in `allow`: it sets off, walks from door to door
+ * and through them, and it arrives after osk_sched_travel_hours; a jump of the clock over 2 hours arrives at once). Arriving inside `current` (the player's location) from elsewhere at a visible
  * point: the actor appears at the exit of the door leading into `current` instead (it then walks over once loaded);
  * with no door route the move is deferred until the point is out of view. Location-less packages are runnable only
  * for "here" activities (sandbox, wander, wait, eat, sit, sleep, idle marker). Returns 1 when the actor moved. */

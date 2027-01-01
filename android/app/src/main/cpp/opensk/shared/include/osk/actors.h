@@ -32,6 +32,7 @@
 #define OSK_ACTORS_FORMAT_H
 
 #include <osk/records.h>
+#include <osk/le_begin.h>
 
 #define OSK_ACTOR_KIND_CELLS OSK_FOURCC('A', 'C', 'T', 'C')
 #define OSK_REC_KEY_GRID 2
@@ -206,5 +207,7 @@ static inline int osk_lvln_choose(const u32 *e, u32 n, u32 flags, u32 level, u32
     }
     return -1;
 }
+
+#include <osk/le_end.h>
 
 #endif

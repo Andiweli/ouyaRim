@@ -17,6 +17,7 @@
 #define OSK_ANIM_FORMAT_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SKEL_MAGIC OSK_FOURCC('O', 'S', 'K', 'S')
 #define OSK_SKEL_VERSION 1
@@ -205,5 +206,7 @@ typedef struct OskAnimHeader {
     u32 reserved[3];
 } OskAnimHeader;
 OSK_STATIC_ASSERT(sizeof(OskAnimHeader) == 128, "OskAnimHeader size");
+
+#include <osk/le_end.h>
 
 #endif

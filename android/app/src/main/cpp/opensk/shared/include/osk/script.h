@@ -28,6 +28,7 @@
 
 #include <osk/hash.h>
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_SCR_VERSION 1
 #define OSK_SCR_ASSET_KIND 12u /* synthetic key kind (proposed OskAssetType OSK_ASSET_SCRIPT) */
@@ -328,5 +329,7 @@ typedef struct OskScrBindFrag {
 typedef struct OskScrSaveHeader {
     u32 magic, version, size, section_count;
 } OskScrSaveHeader;
+
+#include <osk/le_end.h>
 
 #endif

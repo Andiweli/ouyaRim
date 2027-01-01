@@ -2,6 +2,8 @@
 // (MQ103, MQ104), a word of power and a dragon soul, wards, armour spells, conjurations, and a save that brings it all back.
 #include "ingame_harness.h"
 
+#include <algorithm>
+
 static const u32 TOWN = 0x1A26F;
 struct Shop { const char *name; u32 cell, outside, inside; IgV3 in_front, entry; f32 in_heading; };
 static const Shop SHOPS[] = {
@@ -202,7 +204,7 @@ static void dragons_die() {
         cb->av.cur[0] = 1.f;
         const f32 from = d.pos[2];
         if (k.way == SPELL) ig_console("player.setav magicka 5000"), ig_console("player.restoreav magicka 5000"), ig_arm(IG_SPELL, 0x2B96C); // (Ice Spike: it breathes fire)
-        for (int t = 0; t < 4 && k.way <= SPELL && !osk_actors_is_dead(ref); t++) {
+        for (int t = 0; t < 10 && k.way <= SPELL && !osk_actors_is_dead(ref); t++) {
             cb->av.cur[0] = 1.f; // (it mends)
             ig_fight(ref, k.way == BOW ? IG_BOW : k.way == SWORD ? IG_SWORD : IG_SPELL, k.way == SWORD ? 260.f : 400.f, 9, true);
         }
@@ -333,9 +335,15 @@ static void magic() {
     f32 left = 0.f;
     IG_CHECK(active(OAKFLESH, &left) == 1 && left > 40.f && left <= 60.f, "Oakflesh is an active effect (%.0f s left)", (double)left);
     IG_CHECK(app_magic_av_bonus(0, 39) > armor + 30.f, "and armours by 40 (%.0f -> %.0f)", (double)armor, (double)app_magic_av_bonus(0, 39));
-    // a familiar
+    // a familiar: 24 feet far at most, so not across the hall, but on the floor before him
     ig_arm(IG_SPELL, FAMILIAR);
     const size_t before = ig_actors().size();
+    ig_hold(OSK_BTN_R, 75);
+    ig_idle(30);
+    IG_CHECK(!active(FAMILIAR), "Conjure Familiar: nothing within its reach, nobody comes");
+    const IgV3 me = ig_player();
+    const f32 h = std::atan2(-ig_frame()->view.view[8], -ig_frame()->view.view[9]);
+    ig_aim({me.x + 250.f * std::sin(h), me.y + 250.f * std::cos(h), me.z});
     ig_hold(OSK_BTN_R, 75);
     ig_idle(90);
     u32 npc = 0, wolf = 0;
@@ -358,7 +366,31 @@ static void magic() {
 }
 
 // ---------------------------------------------------------------- everything into a save and back
+static bool detected(u32 by) { // GetDetected(player), as the game's conditions ask it
+    OskRecCond c{};
+    c.op = OSK_COND_EQ, c.func = OSK_CF_GET_DETECTED, c.param1 = IG_PLAYER, c.value.f = 1.f, c.param3 = -1;
+    OskCondCtx x{};
+    x.subject = by;
+    return osk_quest_cond_eval_list(ig_qs(), &c, 1, &x) != 0;
+}
 static void round_trip() {
+    { // before somebody's eyes: the theft below is only a crime where it is seen
+        std::vector<OskActorState> near;
+        for (const OskActorState &a : ig_actors())
+            if ((a.ref_id >> 24) == 0 && !a.dead && !a.rests) near.push_back(a);
+        const IgV3 me = ig_player();
+        std::sort(near.begin(), near.end(), [&](const OskActorState &a, const OskActorState &b) {
+            return ig_dist(me, {a.pos[0], a.pos[1], a.pos[2]}) < ig_dist(me, {b.pos[0], b.pos[1], b.pos[2]});
+        });
+        bool seen = false;
+        for (std::size_t i = 0; i < near.size() && i < 6 && !seen; i++) {
+            OskActorState s = near[i];
+            osk_actors_get_loaded(s.ref_id, &s);
+            ig_stand({s.pos[0] + 120.f * std::sin(s.heading), s.pos[1] + 120.f * std::cos(s.heading), s.pos[2] + 10.f}, s.heading + 3.14159265f);
+            seen = ig_until(120, [&] { return detected(s.ref_id); });
+            ig_note("%08x sees the player: %s", (unsigned)s.ref_id, seen ? "yes" : "no");
+        }
+    }
     const IgV3 at = ig_player();
     const u32 place = ig_frame()->location_form;
     struct S { s32 gold, q104, q103; u32 items, fus, ro; f32 hour, days, smith, oak; int oaks, souls; u32 bounty; std::string obj; };

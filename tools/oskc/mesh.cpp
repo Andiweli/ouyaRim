@@ -503,6 +503,7 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
                  std::string &err) {
     NifFile nif;
     NifParseOptions po;
+    po.picked = opt.picked;
     po.skinned = opt.bake_skinned;
     if (!opt.pose.empty()) po.node_local = &opt.pose;
     std::map<std::string, bool> shown = opt.shown;
@@ -553,9 +554,15 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     }
     if (opt.balls) seq::geom_balls(std::vector<u8>(data, data + size), nif);
     if (opt.variant) apply_variant(nif, *opt.variant);
+    if (opt.picked) {
+        out.stats.picked = nif.switched;
+        for (NifGeom &g : nif.geoms)
+            if (!nif.switched && g.mat.has_alpha_prop && g.mat.alpha_flags & (1u << 9) && g.mat.alpha_threshold == 128) g.mat.alpha_threshold = 160, out.stats.picked++;
+    }
     MeshStats pre = out.stats;
     if (!build_mesh(nif, path, opt, out, err)) return false;
     out.stats.skinned_baked = pre.skinned_baked;
+    out.stats.picked = pre.picked;
     out.stats.skinned_pose_max_offset = pre.skinned_pose_max_offset;
     return true;
 }

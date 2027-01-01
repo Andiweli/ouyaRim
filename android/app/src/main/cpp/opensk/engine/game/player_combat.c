@@ -118,11 +118,12 @@ OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc) {
 f32 osk_pcombat_power_damage_mult(OskPowerAttackDir mode) { return mode == OSK_PATK_NONE ? 1.f : mode == OSK_PATK_DUAL ? 1.5f : 2.f; }
 f32 osk_pcombat_power_stamina_mult(OskPowerAttackDir mode) { return mode == OSK_PATK_NONE ? 0.f : mode == OSK_PATK_DUAL ? 0.5f : 1.f; }
 
+static f32 xbow_speed(const OskPlayerCombat *pc) { return (pc->speed > 0.05f ? pc->speed : 1.f) * (pc->perk_quick_shot ? 1.3f : 1.f); }
 f32 osk_pcombat_reload_progress(const OskPlayerCombat *pc) {
     if (!pc || !pc->crossbow) return 1.f;
     if (pc->xbow_state == OSK_XBOW_FIRED) return 0.f;
     if (pc->xbow_state != OSK_XBOW_RELOADING) return 1.f;
-    const f32 spd = (pc->speed > 0.05f ? pc->speed : 1.f) * (pc->perk_quick_shot ? 1.3f : 1.f);
+    const f32 spd = xbow_speed(pc);
     const f32 len = (pc->reload_time > 0.f ? pc->reload_time : OSK_XBOW_RELOAD_S) / spd;
     return pc->xbow_t >= len ? 1.f : pc->xbow_t / len;
 }
@@ -176,6 +177,7 @@ static void start(OskPlayerCombat *pc, u32 action) {
     pc->rate = attack && action != OSK_BODY_ACT_BOW_DRAW ? spd : 1.f; /* (a draw's clock: draw_tick) */
     pc->action_len = osk_body_action_duration(action) / pc->rate;
     pc->hit_t = osk_body_action_hit_time(action) / pc->rate;
+    if (pc->crossbow && action == OSK_BODY_ACT_BOW_LOOSE) pc->rate = xbow_speed(pc), pc->action_len = OSK_XBOW_LOOSE_S / pc->rate;
     pc->next_t = swings(action) ? osk_body_action_next_time(action) / pc->rate : pc->hit_t + 0.12f;
     pc->let_go = 0;
     pc->shot_pending = 0;
@@ -328,7 +330,7 @@ f32 osk_pcombat_zoom_fov(const OskPlayerCombat *pc, f32 fov) {
 /* Crossbow: attack held = aim (Eagle Eye works as with a bow), let go = the bolt flies at full power, then reload. */
 static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const OskGameSettings *s, f32 dt, const OskCombatGmst *g) {
     const int busy_now = busy(pc) && pc->action != OSK_BODY_ACT_BOW_LOOSE;
-    if (pc->xbow_state == OSK_XBOW_NONE) pc->xbow_state = pc->has_ammo ? OSK_XBOW_READY : OSK_XBOW_FIRED;
+    if (pc->xbow_state == OSK_XBOW_NONE) pc->xbow_state = OSK_XBOW_READY; /* (drawn, it has its bolt: crossbow_equip's arrowAttach) */
     pc->eagle_zoom = 0;
     pc->time_scale = 1.0f;
     switch (pc->xbow_state) {
@@ -347,13 +349,13 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
             if (zoom_wanted(pc, held, s)) zoom_in(pc, dt, g);
             break;
         }
-        pc->shot = pc->shot_bolt = 1;
         pc->shot_power = 1.f; /* no draw curve */
         pc->shot_power_shot = pc->perk_power_shot;
         pc->shot_bullseye = pc->perk_bullseye;
         pc->attacks++;
         pc->combat_t = 0.f;
         start(pc, OSK_BODY_ACT_BOW_LOOSE);
+        pc->shot_pending = 1;
         pc->xbow_state = OSK_XBOW_FIRED;
         pc->xbow_t = 0.f;
         break;
@@ -600,8 +602,8 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         if (pc->action == OSK_BODY_ACT_EQUIP && pc->action_t >= pc->hit_t) pc->weapon_drawn = 1;
         if (pc->action == OSK_BODY_ACT_UNEQUIP && pc->action_t >= pc->hit_t) pc->weapon_drawn = 0;
         if (pc->shot_pending && pc->action == OSK_BODY_ACT_BOW_LOOSE &&
-            pc->action_t >= (pc->first_person || (pl && pl->sneaking) ? OSK_BOW_FLIES_LATE_S : OSK_BOW_FLIES_S))
-            pc->shot = 1, pc->shot_pending = 0;
+            pc->action_t >= (pc->crossbow ? OSK_XBOW_FLIES_S / pc->rate : pc->first_person || (pl && pl->sneaking) ? OSK_BOW_FLIES_LATE_S : OSK_BOW_FLIES_S))
+            pc->shot = 1, pc->shot_bolt = pc->crossbow, pc->shot_pending = 0;
         if (pc->bash_pending && (pc->action == OSK_BODY_ACT_BASH || pc->action == OSK_BODY_ACT_BASH_POWER) && pc->action_t >= pc->hit_t)
             pc->bash_event = pc->bash_pending, pc->bash_pending = 0;
         /* pressed during the shot or the swing before */

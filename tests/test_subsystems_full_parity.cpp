@@ -249,7 +249,7 @@ static void crime() {
     int take = 0;
     CHECK(!osk_crime_pay_fine(&c, OSK_HOLD_REACH, 44, &paid, &take) && osk_crime_pay_fine(&c, OSK_HOLD_REACH, 45, &paid, &take) && paid == 45 && take && !c.holds[OSK_HOLD_REACH].bounty);
     osk_crime_report(&c, OSK_HOLD_REACH, OSK_CRIME_MURDER, 0, 0x500);
-    CHECK(osk_crime_guard_check(&c, OSK_HOLD_REACH) == OSK_GUARD_ATTACK && !osk_crime_yield(&c, OSK_HOLD_REACH));
+    CHECK(osk_crime_guard_check(&c, OSK_HOLD_REACH) == OSK_GUARD_ARREST && osk_crime_yield(&c, OSK_HOLD_REACH) && !osk_crime_yield(&c, OSK_HOLD_REACH));
     // jail: 1 day for each 100 gold, at most 7; what was stolen stays in the evidence chest, a lockpick stays with the prisoner
     for (u32 b : {1u, 100u, 101u, 650u, 700u, 5000u}) {
         osk_crime_init(&c);

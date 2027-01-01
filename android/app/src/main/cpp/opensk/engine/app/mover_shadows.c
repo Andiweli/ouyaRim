@@ -4,6 +4,7 @@
 #include "core/log.h"
 #include "core/frame.h"
 #include "game/player_body.h"
+#include "gfx/gfx_screen.h"
 #include "core/profile.h"
 
 #include <math.h>
@@ -125,7 +126,7 @@ void osk_mover_shadows_build(const OskFrameView *v, f32 player_sun, OskDrawList 
     memcpy(ax, space.axis, sizeof space.axis);
     /* the near plane's middle, and how far its corners are from it: a volume that comes that close is counted from behind */
     const f32 f = v->proj[14] < 0.f ? -1.f : 1.f; /* (w = f * z of the eye) */
-    const f32 h = v->z_near * tanf(0.5f * v->fov_y), room = h * 2.04f + NEAR_MARGIN;
+    const f32 h = v->z_near * tanf(0.5f * v->fov_y), wide = sqrtf(1.f + OSK_SCREEN_ASPECT * OSK_SCREEN_ASPECT), room = h * (wide > 2.03f ? wide + 0.01f : 2.04f) + NEAR_MARGIN;
     f32 eye[3], c[3];
     for (int k = 0; k < 3; k++) c[k] = f * v->view[8 + k] * v->z_near;
     for (int k = 0; k < 3; k++) eye[k] = dot3(c, ax[k]);

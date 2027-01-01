@@ -33,11 +33,13 @@ void app_phys_put_back(u32 ref); /* its cell is not attached: where it was place
 void app_phys_cell_event(int event, const struct OskWorldCell *c);
 
 /* A character for this frame: feet, capsule, velocity (units/s). Up to 16; cleared by app_phys_frame. */
-void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]);
+void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3], u32 who); /* who: his reference, 0 a limb of the dead */
 void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3]);
 
 /* An explosion of that force (its record's) throws everything loose within `radius` of `c`. Returns how many things moved. */
 u32 app_phys_blast(const f32 c[3], f32 radius, f32 force);
+/* Something solid went (its sphere): the loose things within it with nothing under them any more fall. How many. */
+u32 app_phys_floor_gone(const OskCollisionWorld *col, const f32 c[3], f32 radius);
 #define APP_PHYS_BALL (1ull << 63) /* in a body's user: an effect's ball (app/fx_art.c), neither seen nor heard, which moves nothing */
 /* The same for a body of its own (h of game/physics.h; what flies out of the explosion's model). */
 void app_phys_explode_body(u32 h, const f32 c[3], f32 force, f32 mass);
@@ -60,6 +62,9 @@ int app_phys_lies(u32 ref_form, f32 pos[3]);
 u32 app_phys_body(u32 ref_form);
 /* The nearest loose placed thing the ray goes through within reach; *dist along the ray. 0: none. */
 u32 app_phys_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 *dist);
+/* The first loose thing near the player that stands between two points (dir a unit vector), as they are in the way of the original's
+ * sight (COLL: LOS meets clutter, weapons and props). `gone` tells which are not there (disabled); NULL: all are. */
+int app_phys_between(const f32 from[3], const f32 dir[3], f32 len, int (*gone)(u32 ref));
 
 typedef struct AppPhysStats {
     u32 candidates, near, moved, bodies, awake;

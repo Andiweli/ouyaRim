@@ -1,6 +1,7 @@
 #include "core/letters.h"
 
 #include <string.h>
+#include <osk/le.h>
 
 static struct {
     const u8 *file;
@@ -51,14 +52,14 @@ int osk_letters_get(u32 code, f32 px, f32 shown, OskLetterPic *out) {
     if (code - OSK_LETTERS_PICTURES < 256u) return s_pictures ? s_pictures(code, out) : 0;
     if (!L.file) return 0;
     const OskLettersFile *h = FILE_OF;
-    const u32 *c = (const u32 *)(const void *)(L.file + h->codes_off);
+    const OskLeU32 *c = (const OskLeU32 *)(const void *)(L.file + h->codes_off);
     u32 lo = 0, hi = h->count;
     while (lo < hi) {
         const u32 m = (lo + hi) / 2u;
-        if (c[m] < code) lo = m + 1u;
+        if (c[m].v < code) lo = m + 1u;
         else hi = m;
     }
-    if (lo >= h->count || c[lo] != code) return 0;
+    if (lo >= h->count || c[lo].v != code) return 0;
     u32 s = 0;
     while (s + 1u < h->size_count && shown > h->sizes[s].px * 1.2f) s++;
     const OskLettersSize *z = &h->sizes[s];

@@ -94,6 +94,18 @@ static void turn_to(int i) {
     s_at = i;
 }
 
+/* A menu wants up to 2.8 MB in one piece, and what it is unpacked from besides. After hours of play there may be ten times that free and
+ * no such piece (#275: from the third hour on every other menu was the built-in one), so a piece is held for them while none is open. */
+#define SPARE (3400u << 10)
+static void *volatile s_spare;
+static void spare_hold(void) {
+    if (!s_spare) s_spare = malloc(SPARE);
+}
+static void spare_give(void) {
+    free(s_spare);
+    s_spare = NULL;
+}
+
 static int menu_of(OskUiScreen s) {
     if (!L.ready) return -1;
     for (int i = 0; i < (int)OSK_ARRAY_COUNT(k_menus); i++)
@@ -105,6 +117,7 @@ void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
     L.host = *host;
     snprintf(L.root, sizeof L.root, "%s", root ? root : "ux0:data/opensk/");
     L.ready = 1;
+    spare_hold();
     osk_ui_titles_prewarm();
 }
 
@@ -169,6 +182,7 @@ static void close_movie(void) {
     }
     for (u32 i = 0; i < M.nimg; i++) L.host.image_free(M.img[i]);
     free(M.pak);
+    spare_hold();
     M.pak = NULL;
     M.nimg = M.nkey_up = 0;
     M.cur = -1;
@@ -212,6 +226,7 @@ static int start(int m) {
         return -1;
     }
     if (r < 0) return came_not(m, "the file cannot be opened") ? 1 : -1;
+    spare_give();
     M.cur = m;
     M.reading = 1;
     M.t0 = osk_time_us();
@@ -359,6 +374,8 @@ void osk_ui_swf_tick(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menus); i++) /* closed: the next time from the beginning */
         if ((L.plain[i] || L.failed[i]) && k_menus[i].screen != on_screen() && (s_box_gone || s_movie[1].cur < 0)) L.plain[i] = L.failed[i] = 0, L.wait[i] = 0.f;
     if (M.cur >= 0 && on_screen() != k_menus[M.cur].screen) close_movie();
+    static u32 calls;
+    if (!s_spare && L.ready && s_movie[0].cur < 0 && s_movie[1].cur < 0 && ++calls % 64u == 0) spare_hold();
     if (s_movie[1].cur < 0 || !s_box_gone) return;
     turn_to(1);
     close_movie();

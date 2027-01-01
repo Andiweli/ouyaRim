@@ -9,11 +9,12 @@
  * last layer. The particles stand on a shaken 10 x 10 x 10 grid; the whole field falls with the record's velocity and drifts
  * with the wind. A drop is a streak along the way it flies in a fifteenth of a second, a flake turns and swings round its
  * place with the record's rotation. Neither is lit; their light is added to
- * the picture. Drawn after the translucent pass, depth tested. Nothing indoors, on the maps or under cover (OskGfxWeather.cover
- * from the producer's upward ray: ours, Skyrim's falls through roofs). */
+ * the picture. Drawn after the translucent pass, depth tested. Nothing indoors, on the maps or below a roof (OskGfxWeather.roof:
+ * ours, Skyrim's falls through them). */
 #include <math.h>
 #include <string.h>
 
+#include "env/roof_map.h"
 #include "gfx_internal.h"
 #include "world/synth_mesh.h"
 #include "shaders/embed_shaders.h"
@@ -34,8 +35,9 @@ typedef struct PrecipVert { /* OSK_VF_STATIC, 20 B */
     u8 col[4];
 } PrecipVert;
 
-static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f, 0, {0.f, 0.f}, {0.f, 0.f}, 0.f};
+static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f, 0, {0.f, 0.f}, {0.f, 0.f}, 0.f, NULL};
 static GfxMem s_mem;
+static u16 s_place[PRECIP_N][3]; /* the drops' places in the box, 0..32767, as in the batch */
 static int s_prog = -2;   /* -2 = not tried, -1 = unavailable */
 static const u16 *s_ib;
 static f32 s_made[7];     /* the record's values the batch was made for (size x 2, offset, rotation, subtex x 2; 1 = made) */
@@ -103,6 +105,7 @@ static int precip_make(void) {
         const u32 at[3] = {i / (PRECIP_SIDE * PRECIP_SIDE), i / PRECIP_SIDE % PRECIP_SIDE, i % PRECIP_SIDE};
         s16 p[3];
         for (int a = 0; a < 3; a++) p[a] = (s16)(wrap(((f32)at[a] + rnd01() - 0.5f) / (f32)(PRECIP_SIDE - 1u), 1.f) * 32767.f);
+        for (int a = 0; a < 3; a++) s_place[i][a] = (u16)p[a];
         const f32 ang = (rnd01() - 0.5f) * want[3] * PRECIP_RAD, ca = cosf(ang), sa = sinf(ang), swing = rnd01();
         const u32 cu = (u32)(rnd01() * (f32)nu) % nu, cv = (u32)(rnd01() * (f32)nv) % nv;
         for (u32 c = 0; c < 4; c++) {
@@ -130,6 +133,29 @@ static int precip_make(void) {
     return 1;
 }
 
+/* The indices of a layer's drops with nothing above them (the vertex shader's sum: place + shift, wrapped, from the box's corner
+ * `from`). NULL = all of them, or no room. */
+static const u16 *precip_open(const f32 shift[3], const f32 from[3], f32 box, u32 *count) {
+    const OskRoofMap *m = s_w.roof;
+    u16 *ib = m && m->roofs && box <= OSK_ROOF_CELL * (f32)(OSK_ROOF_N / 2u - 2u) ? (u16 *)gfx_frame_alloc(PRECIP_N * 6u * 2u, 16) : NULL;
+    if (!ib) return NULL;
+    const u32 sx = (u32)(shift[0] * 32768.f), sy = (u32)(shift[1] * 32768.f), sz = (u32)(shift[2] * 32768.f);
+    const f32 unit = box * (1.f / 32768.f), sq = unit * (1.f / OSK_ROOF_CELL), x0 = from[0] * (1.f / OSK_ROOF_CELL), y0 = from[1] * (1.f / OSK_ROOF_CELL);
+    const s32 bx = (s32)floorf(x0), by = (s32)floorf(y0);
+    const f32 fx = x0 - (f32)bx, fy = y0 - (f32)by;
+    u16 *q = ib;
+    for (u32 i = 0; i < PRECIP_N; i++) {
+        const u16 *p = s_place[i];
+        const s32 x = bx + (s32)(fx + (f32)((p[0] + sx) & 32767u) * sq), y = by + (s32)(fy + (f32)((p[1] + sy) & 32767u) * sq);
+        if (from[2] + (f32)((p[2] + sz) & 32767u) * unit < osk_roof_top(m, x, y)) continue;
+        const u16 b = (u16)(i * 4u);
+        q[0] = (u16)(b + 1u), q[1] = b, q[2] = (u16)(b + 2u), q[3] = (u16)(b + 2u), q[4] = b, q[5] = (u16)(b + 3u);
+        q += 6;
+    }
+    *count = (u32)(q - ib);
+    return ib;
+}
+
 u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
     *out = s_sub;
     const f32 t = v->time_seconds;
@@ -143,11 +169,12 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
     const f32 box = s_w.spgd_box, wind = PRECIP_WIND * clamp01(s_w.wind_speed);
     const f32 vel[3] = {s_w.wind_dir[0] * wind, s_w.wind_dir[1] * wind, -s_w.spgd_gravity};
     s_spin = fmodf(s_spin + s_w.spgd_rotation[0] * PRECIP_RAD * dt, 6.28318531f);
-    f32 ahead[3], base[3];
+    f32 ahead[3], base[3], from[3];
     for (int a = 0; a < 3; a++) {
         s_disp[a] = wrap(s_disp[a] + vel[a] * dt, box);
         ahead[a] = -v->view[8 + a] * 0.5f * box; /* half a box along the view (row 2 is backwards) */
         base[a] = wrap(s_disp[a] - v->cam_pos[a] - ahead[a], box) / box;
+        from[a] = v->cam_pos[a] + ahead[a] - 0.5f * box;
     }
     u32 n = 0;
     for (; n < PRECIP_LAYERS && density > (f32)n; n++) {
@@ -170,8 +197,9 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
         memset(d, 0, sizeof *d);
         d->diffuse = s_w.spgd_texture;
         d->vb = s_mem.ptr;
-        d->ib = s_ib;
         d->index_count = PRECIP_N * 6u;
+        const u16 *open = precip_open(mb->v[OSK_M_EXTRA0], from, box, &d->index_count);
+        d->ib = open ? open : s_ib;
         d->vertex_count = PRECIP_N * 4u;
         d->program = (s16)s_prog;
         d->program_pl = d->program_pal = -1;

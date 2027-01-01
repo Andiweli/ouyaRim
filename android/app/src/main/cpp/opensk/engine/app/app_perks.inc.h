@@ -43,6 +43,7 @@ static int app_perk_cond_cb(void *user, const OskRecCond *c, u32 subject) {
     memset(&entry, 0, sizeof entry);
     entry.skill = (sk && sk->using_skill) ? (s32)sk->using_skill - 1 : -1;
     entry.attack_type = s_blow_kind;
+    if (osk_inv_effect_school() >= 0) entry.has_school = 1, entry.school = (u8)osk_inv_effect_school();
     OskCondCtx ctx = {0, subject ? subject : 0x14u, 0, NULL, 0, 0, 0, &entry};
     return osk_quest_cond_eval_list(qs, c, 1, &ctx);
 }

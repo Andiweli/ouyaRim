@@ -42,6 +42,24 @@ OskPak *osk_pak_mounted(u32 i);
 /* Synchronous payload read (load-time only, e.g. world index). Returns bytes or negative OskResult.
  * Reads [offset, offset+size) of the entry's stored payload. */
 s64 osk_pak_read_sync(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size);
+/* A whole entry in memory of its own (free()); NULL = no memory, or it cannot be read. */
+void *osk_pak_read_new(OskPak *pak, const OskPakEntry *e);
+
+/* ---- reading ahead, for the start of the program (pak_ahead.c) ----
+ * A thread opens the paks that are going to be mounted and reads what will be asked for, while the caller does work that
+ * needs no files. It is only quicker: osk_pak_mount takes a pak that is open already, osk_pak_read_new an entry and
+ * osk_pak_read_sync a part of a pak that is in memory, and all three do the work themselves where the thread has not
+ * begun with it. The order of the mounts stays the caller's. A name that is not there, or is never mounted, does no harm. */
+typedef struct OskPakAhead {
+    const char *name; /* behind `root`, with a static life */
+    u64 key;          /* the entry; or one of: */
+} OskPakAhead;
+#define OSK_PAK_AHEAD_OPEN 0ull /* the pak: its header and its table of contents. Before anything else of the same name */
+#define OSK_PAK_AHEAD_ALL 1ull  /* all of the pak in memory until osk_pak_ahead_end: many small reads */
+#define OSK_PAK_AHEAD_MAX 160
+void osk_pak_ahead_start(const char *root, const OskPakAhead *list, u32 n);
+/* The thread stops, and what nobody took goes. Before the first unmount. */
+void osk_pak_ahead_end(void);
 
 #ifdef __cplusplus
 }

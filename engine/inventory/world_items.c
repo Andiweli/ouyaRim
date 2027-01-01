@@ -31,6 +31,8 @@ static struct {
     OskDroppedItem drop[OSK_WITEMS_DROPPED_MAX];
     u32 drop_serial[OSK_WITEMS_DROPPED_MAX]; /* bumped by each drop into the pile (not saved) */
     u16 drop_x[OSK_WITEMS_DROPPED_MAX];      /* extra data entry of the pile, 0 = none */
+    struct { u32 ref, form; u16 flags, xid; } put[OSK_WITEMS_PUT_MAX]; /* what a reference is that a script made of the player's (ref 0 = free) */
+    u32 put_next;
     u32 space_world, space_cell;
     f32 player_pos[3], player_heading;
     OskWitemsStats st;
@@ -40,6 +42,37 @@ static void free_drop(u32 i) {
     inv_xd_free(W.drop_x[i]);
     W.drop_x[i] = 0;
     memset(&W.drop[i], 0, sizeof W.drop[i]);
+}
+
+/* ---- things of the player's that a script put into the world */
+static void free_put(u32 i) {
+    inv_xd_free(W.put[i].xid);
+    memset(&W.put[i], 0, sizeof W.put[i]);
+}
+static int put_of(u32 ref) {
+    for (u32 i = 0; ref && i < OSK_WITEMS_PUT_MAX; i++) if (W.put[i].ref == ref) return (int)i;
+    return -1;
+}
+u32 osk_witems_put_form(u32 ref) { const int i = put_of(ref); return i < 0 ? 0 : W.put[i].form; }
+int osk_witems_put_ref(u32 ref, u32 item) {
+    OskInventory *inv = osk_inv_player();
+    int at = -1, worn = 0;
+    for (u32 i = 0; i < inv->n; i++) { /* the one he holds or wears */
+        const OskInvStack *s = &inv->s[i];
+        if (s->form != item && osk_item_base(s->form) != item) continue;
+        const int w = (s->flags & (OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L)) != 0;
+        if (at < 0 || w > worn) at = (int)i, worn = w;
+    }
+    if (!ref || at < 0) return 0;
+    const OskInvStack s = inv->s[at];
+    const u16 flags = (u16)(s.flags & OSK_INVF_STOLEN), xid = (u16)inv_xd_clone(inv_xid(&s));
+    if (osk_inv_remove_at(inv, (u32)at, 1) != 1) { inv_xd_free(xid); return 0; }
+    if (s.form == item && !flags && !xid) return 1; /* like any other */
+    u32 i = 0;
+    while (i < OSK_WITEMS_PUT_MAX && W.put[i].ref) i++;
+    if (i == OSK_WITEMS_PUT_MAX) free_put(i = W.put_next++ % OSK_WITEMS_PUT_MAX); /* (the oldest is a plain one from now on) */
+    W.put[i].ref = ref, W.put[i].form = s.form, W.put[i].flags = flags, W.put[i].xid = xid;
+    return 1;
 }
 
 /* The levelled lists dropped in a save from before issue #29: what each gives lies in its place. */
@@ -66,6 +99,7 @@ u32 inv_drops_unlist(void) {
 
 void osk_witems_reset(void) {
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) free_drop(i);
+    for (u32 i = 0; i < OSK_WITEMS_PUT_MAX; i++) free_put(i);
     u32 nidx = W.nidx;
     static IndexEnt keep[OSK_WITEMS_INDEX_MAX]; /* the index describes loaded cells: survives a reset */
     memcpy(keep, W.idx, sizeof(IndexEnt) * nidx);
@@ -116,6 +150,7 @@ static void plant_stands(u32 ref) {
     W.stands[p] = 1;
     W.revision++; /* the world may have hidden it already */
 }
+void osk_witems_stands(u32 ref) { plant_stands(ref); }
 static void index_stands(u32 ref) { /* 0 = every plant of the index */
     for (u32 i = 0; i < W.nidx; i++)
         if (W.idx[i].type == OSK_WTARGET_USE && W.idx[i].kind == OSK_WUSE_PLANT && (!ref || W.idx[i].ref == ref)) plant_stands(W.idx[i].ref);
@@ -450,6 +485,15 @@ s32 osk_witems_take(const OskWorldItemTarget *t) { return osk_witems_take_to(t, 
 s32 osk_witems_take_to(const OskWorldItemTarget *t, OskInventory *inv) {
     if (t->type == OSK_WTARGET_ITEM) {
         if (osk_witems_is_taken(t->ref)) return 0;
+        const int put = put_of(t->ref);
+        if (put >= 0) {
+            const s32 n = inv_add_id(inv, W.put[put].form, 1, W.put[put].flags, W.put[put].xid);
+            if (n <= 0) return n;
+            W.put[put].xid = 0; /* the inventory's now */
+            free_put((u32)put);
+            osk_witems_set_taken(t->ref, 1);
+            return n;
+        }
         OskItemExtra x;
         if (t->owned && t->owner) memset(&x, 0, sizeof x), x.has = OSK_XD_OWNER, x.owner = t->owner;
         s32 n = osk_inv_add_extra(inv, t->base, t->count > 0 ? t->count : 1, t->owned ? OSK_INVF_STOLEN : 0,
@@ -559,19 +603,22 @@ void osk_witems_stats(OskWitemsStats *o) {
 
 /* ------------------------------------------------------------------ WITM blob
  * v1: magic, version, taken, piles; the taken refs; the piles. v2: then a count and {pile, OskItemExtra} of those with
- * extra data. v3: a pile has `from` and `from_base` (OLD_PILE bytes before). */
+ * extra data. v3: a pile has `from` and `from_base` (OLD_PILE bytes before). v4: then a count and {SavedPut, OskItemExtra}. */
+typedef struct SavedPut { u32 ref, form, flags; } SavedPut;
+#define PUT_SAVED ((u32)(sizeof(SavedPut) + sizeof(OskItemExtra)))
 #define OLD_PILE 32u
 #define WITM_MAGIC OSK_FOURCC('O', 'S', 'W', 'I')
 u32 osk_witems_save(void *dst, u32 cap) {
-    u32 nd = 0, nx = 0;
+    u32 nd = 0, nx = 0, np = 0;
+    for (u32 i = 0; i < OSK_WITEMS_PUT_MAX; i++) np += W.put[i].ref != 0;
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
         OskItemExtra x;
         nd += W.drop[i].used, nx += W.drop[i].used && inv_xd_get(W.drop_x[i], &x);
     }
-    const u32 need = 20u + W.ntaken * 4u + nd * (u32)sizeof(OskDroppedItem) + nx * INV_XD_SAVED;
+    const u32 need = 20u + W.ntaken * 4u + nd * (u32)sizeof(OskDroppedItem) + nx * INV_XD_SAVED + 4u + np * PUT_SAVED;
     if (cap < need) return 0;
     u8 *p = (u8 *)dst;
-    const u32 head[4] = {WITM_MAGIC, 3, W.ntaken, nd};
+    const u32 head[4] = {WITM_MAGIC, 4, W.ntaken, nd};
     INV_PUT(p, head);
     memcpy(p, W.taken, W.ntaken * 4u);
     p += W.ntaken * 4u;
@@ -584,20 +631,36 @@ u32 osk_witems_save(void *dst, u32 cap) {
         if (inv_xd_get(W.drop_x[i], &x)) { INV_PUT(p, at); INV_PUT(p, x); }
         at++;
     }
+    INV_PUT(p, np);
+    for (u32 i = 0; i < OSK_WITEMS_PUT_MAX; i++) {
+        if (!W.put[i].ref) continue;
+        const SavedPut s = {W.put[i].ref, W.put[i].form, W.put[i].flags};
+        OskItemExtra x;
+        memset(&x, 0, sizeof x);
+        inv_xd_get(W.put[i].xid, &x);
+        INV_PUT(p, s);
+        INV_PUT(p, x);
+    }
     return need;
 }
 
 OskResult osk_witems_load(const void *src, u32 size) {
     const u8 *p = (const u8 *)src;
-    u32 head[4], nx = 0;
+    u32 head[4], nx = 0, np = 0;
     if (size < sizeof head) return OSK_ERR_FORMAT;
     INV_GET(p, head);
     const u32 ver = head[1], nt = head[2], nd = head[3];
-    if (head[0] != WITM_MAGIC || ver < 1 || ver > 3 || nt > OSK_WITEMS_TAKEN_MAX || nd > OSK_WITEMS_DROPPED_MAX) return OSK_ERR_FORMAT;
+    if (head[0] != WITM_MAGIC || ver < 1 || ver > 4 || nt > OSK_WITEMS_TAKEN_MAX || nd > OSK_WITEMS_DROPPED_MAX) return OSK_ERR_FORMAT;
     const u32 pile = ver < 3 ? OLD_PILE : (u32)sizeof(OskDroppedItem), body = 16u + nt * 4u + nd * pile;
     if (size < body + (ver >= 2 ? 4u : 0u)) return OSK_ERR_FORMAT;
     if (ver >= 2) memcpy(&nx, (const u8 *)src + body, 4);
     if (nx > nd || (nx && size < body + 4u + nx * INV_XD_SAVED)) return OSK_ERR_FORMAT;
+    const u32 puts = body + 4u + nx * INV_XD_SAVED;
+    if (ver >= 4) {
+        if (size < puts + 4u) return OSK_ERR_FORMAT;
+        memcpy(&np, (const u8 *)src + puts, 4);
+        if (np > OSK_WITEMS_PUT_MAX || size < puts + 4u + np * PUT_SAVED) return OSK_ERR_FORMAT;
+    }
     for (u32 i = 1; i < nt; i++) { /* must be strictly ascending */
         u32 a, b;
         memcpy(&a, p + (i - 1) * 4u, 4);
@@ -622,6 +685,16 @@ OskResult osk_witems_load(const void *src, u32 size) {
         INV_GET(p, at);
         INV_GET(p, x);
         if (at < nd && !W.drop_x[at]) W.drop_x[at] = (u16)inv_xd_new(&x);
+    }
+    for (u32 i = 0; i < OSK_WITEMS_PUT_MAX; i++) free_put(i);
+    W.put_next = 0;
+    p += 4;
+    for (u32 i = 0; i < np; i++) {
+        SavedPut s;
+        OskItemExtra x;
+        INV_GET(p, s);
+        INV_GET(p, x);
+        W.put[i].ref = s.ref, W.put[i].form = s.form, W.put[i].flags = (u16)s.flags, W.put[i].xid = (u16)inv_xd_new(&x);
     }
     W.revision++;
     return OSK_OK;

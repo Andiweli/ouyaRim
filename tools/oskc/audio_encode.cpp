@@ -79,6 +79,7 @@ bool parse_xwm(const u8 *data, size_t size, XwmInfo &out, std::string *err) {
                 out.rate = rd32(p + 4);
                 out.avg_bytes = rd32(p + 8);
                 out.block_align = rd16(p + 12);
+                out.extra = n >= 18 && rd16(p + 16) > 0;
                 have_fmt = true;
             } else if (!std::memcmp(id, "dpds", 4) && n >= 4) {
                 dpds = p;
@@ -199,6 +200,46 @@ void downmix_mono(Pcm &p) {
     p.channels = 1;
 }
 
+namespace {
+
+// resample() where every output sample falls on an input sample (44.1 kHz -> 22.05 kHz: every voice and all music): the
+// weights are the same everywhere, so many outputs are summed side by side, each in the order the general loop has.
+// `in`: `taps` samples from the first output's first weight on, one channel, `step` input samples an output.
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+#define OSK_RESAMPLE_CLONES 1
+#endif
+template <int N> inline __attribute__((always_inline)) void decimate(const float *const *phase, u32 step, const float *w, u32 taps, double norm,
+                                                                     u32 count, s16 *out, u32 out_stride) {
+    for (u32 i = 0; i < count; i += N) {
+        double acc[N] = {};
+        for (u32 j = 0; j < taps; j++) {
+            const float *x = phase[j % step] + j / step + i;
+            const float wj = w[j];
+            for (int k = 0; k < N; k++) acc[k] += (double)(wj * x[k]);
+        }
+        const u32 n = std::min<u32>(N, count - i);
+        for (u32 k = 0; k < n; k++) {
+            const double v = norm != 0 ? acc[k] / norm : 0;
+            out[(size_t)(i + k) * out_stride] = (s16)std::max(-32768.0, std::min(32767.0, std::round(v)));
+        }
+    }
+}
+#ifdef OSK_RESAMPLE_CLONES
+__attribute__((target("avx2"))) void decimate_avx2(const float *const *phase, u32 step, const float *w, u32 taps, double norm, u32 count, s16 *out,
+                                                   u32 out_stride) {
+    decimate<16>(phase, step, w, taps, norm, count, out, out_stride);
+}
+#endif
+void decimate_any(const float *const *phase, u32 step, const float *w, u32 taps, double norm, u32 count, s16 *out, u32 out_stride) {
+#ifdef OSK_RESAMPLE_CLONES
+    static const bool avx2 = __builtin_cpu_supports("avx2");
+    if (avx2) return decimate_avx2(phase, step, w, taps, norm, count, out, out_stride);
+#endif
+    decimate<16>(phase, step, w, taps, norm, count, out, out_stride);
+}
+
+}  // namespace
+
 void resample(Pcm &p, u32 rate) {
     if (rate == p.rate || !p.frames()) return;
     const double ratio = (double)rate / p.rate;
@@ -218,7 +259,29 @@ void resample(Pcm &p, u32 rate) {
     const u32 ch = p.channels;
     const s64 ls = p.loop_start, le = p.loop_end;
     std::vector<s16> out((size_t)out_n * ch);
-    for (u32 i = 0; i < out_n; i++) {
+    const u32 step = p.rate % rate == 0 ? p.rate / rate : 0;
+    if (step > 1 && step <= 8 && !p.looped && 1.0 / ratio == (double)step) {
+        const u32 taps = 2 * (u32)half - 1;  // (the one at +half has no weight)
+        std::vector<float> w(taps);
+        double norm = 0;
+        for (u32 j = 0; j < taps; j++) {
+            w[j] = table[(size_t)std::abs((int)j - half + 1) * kPhases];
+            norm += w[j];
+        }
+        const size_t need = (size_t)(out_n + 16) + taps / step + 2;
+        std::vector<std::vector<float>> split(step, std::vector<float>(need));
+        const float *phase[8];
+        for (u32 c = 0; c < ch; c++) {
+            for (u32 f = 0; f < step; f++) {
+                phase[f] = split[f].data();
+                for (size_t i = 0; i < need; i++) {
+                    const s64 s = std::max<s64>(0, std::min<s64>((s64)(i * step + f) - half + 1, in_n - 1));
+                    split[f][i] = p.samples[(size_t)s * ch + c];
+                }
+            }
+            decimate_any(phase, step, w.data(), taps, norm, out_n, out.data() + c, ch);
+        }
+    } else for (u32 i = 0; i < out_n; i++) {
         double t = i / ratio;
         s64 centre = (s64)t;
         double acc[2] = {0, 0}, norm = 0;
@@ -273,22 +336,228 @@ double greedy_error(OskImaState s, const s16 *x, u32 n) {
 
 }  // namespace
 
+namespace {
+
+// What the search needs of every (step index, code): the change of the predictor and the next index, as osk_ima_step makes them.
+struct ImaTables {
+    s32 delta[89][16];
+    u8 next[89][16];
+    u64 recip[89];  // ceil(2^40 / step): (n * recip) >> 40 == n / step for n < 2^18
+    ImaTables() {
+        for (int i = 0; i < 89; i++) {
+            recip[i] = ((u64)1 << 40) / (u64)osk_ima_steps[i] + 1;
+            for (u32 c = 0; c < 16; c++) {
+                OskImaState s{0, i};
+                osk_ima_step(&s, c);
+                const s32 step = osk_ima_steps[i];
+                s32 d = step >> 3;
+                if (c & 4) d += step;
+                if (c & 2) d += step >> 1;
+                if (c & 1) d += step >> 2;
+                delta[i][c] = (c & 8) ? -d : d;
+                next[i][c] = (u8)s.index;
+            }
+        }
+    }
+};
+const ImaTables g_ima;
+
+// The search of ima_encode_block for a beam of 4, the only one the paks use. Same candidates in the same order and the same
+// ties: a list of four, sorted by error, the earlier one first among equals, one entry a state. The errors are sums of squares of whole
+// numbers, below 2^42 for a block.
+void search4(const s16 *x, int start_index, u8 *codes, int *end_index) {
+    constexpr s64 kNone = INT64_MAX;
+    s64 e0 = 0, e1 = kNone, e2 = kNone, e3 = kNone;  // errors
+    u32 p0 = ((u32)((s32)x[0] + 32768) << 16) | ((u32)start_index << 8), p1 = 0, p2 = 0, p3 = 0;  // predictor, index, parent, code
+    u8 back[OSK_SOUND_BLOCK_FRAMES][4];
+    for (u32 i = 0; i < OSK_SOUND_BLOCK_FRAMES; i++) {
+        const s64 ce[4] = {e0, e1, e2, e3};
+        const u32 cp[4] = {p0, p1, p2, p3};
+        const s32 xi = x[i];
+        e0 = e1 = e2 = e3 = kNone;
+        p0 = p1 = p2 = p3 = 0xFFFFFFFFu;  // index 255: no state
+        for (u32 b = 0; b < 4; b++) {
+            const s64 base = ce[b];
+            if (base >= e3) break;  // nor can any of its candidates, or of the nodes after it, get in (also: no more nodes)
+            const s32 pred = (s32)(cp[b] >> 16) - 32768;
+            const u32 idx = (cp[b] >> 8) & 0xFF;
+            s32 diff = xi - pred;
+            const u32 sign = diff < 0 ? 8 : 0;
+            diff = diff < 0 ? -diff : diff;
+            const int mag = (int)std::min<u64>(7, ((u64)(diff * 4) * g_ima.recip[idx]) >> 40);
+            const s32 *delta = g_ima.delta[idx] + sign;
+            const u8 *nx = g_ima.next[idx] + sign;
+            const int hi = std::min(7, mag + 2);
+            for (int m = std::max(0, mag - 1); m <= hi; m++) {
+                const s32 p = std::max(-32768, std::min(32767, pred + delta[m]));
+                const s64 d = xi - p;
+                const s64 e = base + d * d;
+                const u32 q = ((u32)(p + 32768) << 16) | ((u32)nx[m] << 8) | (b << 4) | sign | (u32)m;
+                const int pos = (e0 <= e) + (e1 <= e) + (e2 <= e) + (e3 <= e);
+                int k = 3;  // the entry that makes room: the last one, or the same state
+                k = ((p2 ^ q) >> 8) == 0 ? 2 : k;
+                k = ((p1 ^ q) >> 8) == 0 ? 1 : k;
+                k = ((p0 ^ q) >> 8) == 0 ? 0 : k;
+                if (pos > k) continue;  // too bad, or the state is there at no more cost
+                const bool s3 = k >= 3, s2 = k >= 2 && pos < 2, s1 = k >= 1 && pos < 1;
+                e3 = s3 ? (pos == 3 ? e : e2) : e3;
+                p3 = s3 ? (pos == 3 ? q : p2) : p3;
+                e2 = pos == 2 ? e : s2 ? e1 : e2;
+                p2 = pos == 2 ? q : s2 ? p1 : p2;
+                e1 = pos == 1 ? e : s1 ? e0 : e1;
+                p1 = pos == 1 ? q : s1 ? p0 : p1;
+                e0 = pos == 0 ? e : e0;
+                p0 = pos == 0 ? q : p0;
+            }
+        }
+        back[i][0] = (u8)p0;
+        back[i][1] = (u8)p1;
+        back[i][2] = (u8)p2;
+        back[i][3] = (u8)p3;
+    }
+    u32 node = 0;
+    for (u32 i = OSK_SOUND_BLOCK_FRAMES; i-- > 0;) {
+        codes[i] = back[i][node] & 15;
+        node = back[i][node] >> 4;
+    }
+    *end_index = (int)((p0 >> 8) & 0xFF);
+}
+
+void write_block(s16 first, int start_index, const u8 *codes, u8 *block) {
+    block[0] = (u8)(first & 0xff);
+    block[1] = (u8)((first >> 8) & 0xff);
+    block[2] = (u8)start_index;
+    block[3] = 0;
+    for (u32 i = 0; i < OSK_SOUND_BLOCK_FRAMES; i += 2) block[4 + i / 2] = (u8)(codes[i] | (codes[i + 1] << 4));
+}
+
+}  // namespace
+
+namespace {
+
+#if defined(__clang__) || defined(__GNUC__)
+#define OSK_IMA_LANES 1
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define IMA_FN search_lanes4
+#define IMA_LANES 4
+#define IMA_TARGET
+#include "audio_ima_simd.h"
+u32 ima_lanes() { return 4; }
+u32 search_lanes(const s16 (*x)[OSK_SOUND_BLOCK_FRAMES], const int *start, u8 (*codes)[OSK_SOUND_BLOCK_FRAMES], int *end) {
+    return search_lanes4(x, start, codes, end);
+}
+#elif defined(__x86_64__)
+#define IMA_FN search_lanes4
+#define IMA_LANES 4
+#define IMA_TARGET __attribute__((target("sse4.1")))
+#include "audio_ima_simd.h"
+#define IMA_FN search_lanes8
+#define IMA_LANES 8
+#define IMA_TARGET __attribute__((target("avx2")))
+#include "audio_ima_simd.h"
+u32 ima_lanes() {
+    static const u32 n = __builtin_cpu_supports("avx2") ? 8 : __builtin_cpu_supports("sse4.1") ? 4 : 0;
+    return n;
+}
+u32 search_lanes(const s16 (*x)[OSK_SOUND_BLOCK_FRAMES], const int *start, u8 (*codes)[OSK_SOUND_BLOCK_FRAMES], int *end) {
+    return ima_lanes() == 8 ? search_lanes8(x, start, codes, end) : search_lanes4(x, start, codes, end);
+}
+#else
+#undef OSK_IMA_LANES
+#endif
+#endif
+#ifndef OSK_IMA_LANES
+u32 ima_lanes() { return 0; }
+u32 search_lanes(const s16 (*)[OSK_SOUND_BLOCK_FRAMES], const int *, u8 (*)[OSK_SOUND_BLOCK_FRAMES], int *) { return ~0u; }
+#endif
+
+// Each stream restarts from the true first sample of a block, so error never carries across blocks; its first block
+// starts at the step size that suits it best.
+int first_index(const s16 *x) {
+    int start_index = 0;
+    double best = 1e300;
+    for (int i = 0; i < 89; i++) {
+        OskImaState s{x[0], i};
+        double e = greedy_error(s, x, 64);
+        if (e < best) { best = e; start_index = i; }
+    }
+    return start_index;
+}
+
+}  // namespace
+
+void ima_encode_streams(ImaStream *streams, size_t count) {
+    struct Lane { ImaStream *s; u32 block; int index; };
+    const u32 width = ima_lanes();
+    s16 x[8][OSK_SOUND_BLOCK_FRAMES];
+    u8 codes[8][OSK_SOUND_BLOCK_FRAMES];
+    Lane lanes[8] = {};
+    size_t next = 0;
+    auto load = [&](u32 l) {  // the lane's next block; false when there is no more work for it
+        Lane &a = lanes[l];
+        while (!a.s || a.block * OSK_SOUND_BLOCK_FRAMES >= a.s->frames) {
+            if (next >= count) return false;
+            a = Lane{&streams[next++], 0, -1};
+        }
+        const u32 first = a.block * OSK_SOUND_BLOCK_FRAMES, n = std::min<u32>(OSK_SOUND_BLOCK_FRAMES, a.s->frames - first);
+        const s16 *in = a.s->samples + (size_t)first * a.s->stride;
+        for (u32 i = 0; i < n; i++) x[l][i] = in[(size_t)i * a.s->stride];
+        for (u32 i = n; i < OSK_SOUND_BLOCK_FRAMES; i++) x[l][i] = x[l][n - 1];
+        if (a.index < 0) a.index = first_index(x[l]);
+        return true;
+    };
+    auto store = [&](u32 l, int end) {
+        Lane &a = lanes[l];
+        write_block(x[l][0], a.index, codes[l], a.s->blocks + (size_t)a.block * a.s->block_step);
+        a.index = end;
+        a.block++;
+    };
+    while (width) {
+        u32 have = 0, busy = 0;
+        int start[8], end[8];
+        for (u32 l = 0; l < width; l++)
+            if (load(l)) have |= 1u << l, busy++;
+        for (u32 l = 0; l < width; l++)
+            if (!(have >> l & 1)) std::memset(x[l], 0, sizeof x[l]), lanes[l].index = 0;
+        if (busy < 2) {  // the last one
+            for (u32 l = 0; l < width; l++) {
+                if (!(have >> l & 1)) continue;
+                do {
+                    int e;
+                    search4(x[l], lanes[l].index, codes[l], &e);
+                    store(l, e);
+                } while (lanes[l].block * OSK_SOUND_BLOCK_FRAMES < lanes[l].s->frames && load(l));
+            }
+            return;
+        }
+        for (u32 l = 0; l < width; l++) start[l] = lanes[l].index;
+        const u32 again = search_lanes(x, start, codes, end);
+        for (u32 l = 0; l < width; l++) {
+            if (!(have >> l & 1)) continue;
+            if (again >> l & 1) search4(x[l], start[l], codes[l], &end[l]);
+            store(l, end[l]);
+        }
+    }
+    while (load(0)) {
+        int e;
+        search4(x[0], lanes[0].index, codes[0], &e);
+        store(0, e);
+    }
+}
+
 void ima_encode_block(const s16 *samples, u32 count, u8 *block, int *index, int beam) {
     s16 x[OSK_SOUND_BLOCK_FRAMES];
     for (u32 i = 0; i < OSK_SOUND_BLOCK_FRAMES; i++) x[i] = count ? samples[std::min(i, count - 1)] : 0;
     beam = std::max(1, std::min(beam, kMaxBeam));
 
-    // Each block restarts from the true first sample, so error never carries across blocks.
-    int start_index = *index;
-    if (start_index < 0) {
-        double best = 1e300;
-        for (int i = 0; i < 89; i++) {
-            OskImaState s{x[0], i};
-            double e = greedy_error(s, x, 64);
-            if (e < best) { best = e; start_index = i; }
-        }
-    }
+    const int start_index = *index < 0 ? first_index(x) : *index;
 
+    u8 codes[OSK_SOUND_BLOCK_FRAMES];
+    if (beam == 4) {
+        search4(x, start_index, codes, index);
+        write_block(x[0], start_index, codes, block);
+        return;
+    }
     struct Node { OskImaState s; double err; };
     struct Back { u8 code, parent; };
     Node cur[kMaxBeam], next[kMaxBeam];
@@ -332,21 +601,16 @@ void ima_encode_block(const s16 *samples, u32 count, u8 *block, int *index, int 
         std::copy(next, next + n_next, cur);
     }
 
-    u8 codes[OSK_SOUND_BLOCK_FRAMES];
     int node = 0;
     for (u32 i = OSK_SOUND_BLOCK_FRAMES; i-- > 0;) {
         codes[i] = back[i][node].code;
         node = back[i][node].parent;
     }
-    block[0] = (u8)(x[0] & 0xff);
-    block[1] = (u8)((x[0] >> 8) & 0xff);
-    block[2] = (u8)start_index;
-    block[3] = 0;
-    for (u32 i = 0; i < OSK_SOUND_BLOCK_FRAMES; i += 2) block[4 + i / 2] = (u8)(codes[i] | (codes[i + 1] << 4));
+    write_block(x[0], start_index, codes, block);
     *index = cur[0].s.index;
 }
 
-std::vector<u8> build_sound(const Pcm &p, u8 flags, int beam) {
+static std::vector<u8> sound_header(const Pcm &p, u8 flags) {
     const u32 frames = p.frames(), ch = p.channels;
     const u32 blocks = (frames + OSK_SOUND_BLOCK_FRAMES - 1) / OSK_SOUND_BLOCK_FRAMES;
     OskSoundHeader h{};
@@ -368,6 +632,13 @@ std::vector<u8> build_sound(const Pcm &p, u8 flags, int beam) {
     h.data_size = blocks * OSK_SOUND_BLOCK_BYTES * ch;
     std::vector<u8> out(sizeof h + h.data_size);
     std::memcpy(out.data(), &h, sizeof h);
+    return out;
+}
+
+std::vector<u8> build_sound(const Pcm &p, u8 flags, int beam) {
+    std::vector<u8> out = sound_header(p, flags);
+    const u32 frames = p.frames(), ch = p.channels;
+    const u32 blocks = (frames + OSK_SOUND_BLOCK_FRAMES - 1) / OSK_SOUND_BLOCK_FRAMES;
     for (u32 c = 0; c < ch; c++) {
         int index = -1;
         s16 tmp[OSK_SOUND_BLOCK_FRAMES];
@@ -375,9 +646,29 @@ std::vector<u8> build_sound(const Pcm &p, u8 flags, int beam) {
             u32 first = b * OSK_SOUND_BLOCK_FRAMES;
             u32 n = std::min<u32>(OSK_SOUND_BLOCK_FRAMES, frames - first);
             for (u32 i = 0; i < n; i++) tmp[i] = p.samples[(size_t)(first + i) * ch + c];
-            ima_encode_block(tmp, n, out.data() + sizeof h + (size_t)(b * ch + c) * OSK_SOUND_BLOCK_BYTES, &index, beam);
+            ima_encode_block(tmp, n, out.data() + sizeof(OskSoundHeader) + (size_t)(b * ch + c) * OSK_SOUND_BLOCK_BYTES, &index, beam);
         }
     }
+    return out;
+}
+
+std::vector<std::vector<u8>> build_sounds(const std::vector<const Pcm *> &pcm, const std::vector<u8> &flags, int beam) {
+    std::vector<std::vector<u8>> out(pcm.size());
+    std::vector<ImaStream> streams;
+    for (size_t i = 0; i < pcm.size(); i++) {
+        const Pcm &p = *pcm[i];
+        if (beam != 4) {
+            out[i] = build_sound(p, flags[i], beam);
+            continue;
+        }
+        out[i] = sound_header(p, flags[i]);
+        for (u32 c = 0; c < p.channels; c++)
+            streams.push_back({p.samples.data() + c, p.frames(), p.channels, out[i].data() + sizeof(OskSoundHeader) + (size_t)c * OSK_SOUND_BLOCK_BYTES,
+                               p.channels * OSK_SOUND_BLOCK_BYTES});
+    }
+    // the longest first, so that the lanes stay full to the end
+    std::stable_sort(streams.begin(), streams.end(), [](const ImaStream &a, const ImaStream &b) { return a.frames > b.frames; });
+    ima_encode_streams(streams.data(), streams.size());
     return out;
 }
 

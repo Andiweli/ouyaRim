@@ -9,7 +9,7 @@
   vita_usb.py awake HOURS                no automatic standby for that long (0: as usual again). Runs keep to it: they
                                          no longer hand the Vita back to standby at their end while it lasts. The end
                                          time is kept in ~/.opensk/vita_awake_until; after a Vita restart, run it again.
-  vita_usb.py ls PATH | get PATH FILE | put FILE PATH | rm PATH     files on the Vita (ux0:data/opensk..., ux0:app/OSKV00001/)
+  vita_usb.py ls PATH | get PATH FILE | put FILE PATH | rm PATH | mkdir PATH     files on the Vita (ux0:data/opensk..., ux0:app/OSKV00001/)
   vita_usb.py run [options]              an unattended test run:
       --eboot             load this checkout's build first (build/vita; must be a clean commit, --allow-dirty overrides)
       --routes DIR        benchmark routes (bench/routes, bench/routes_full ...); --matrix: the GPU matrix
@@ -510,7 +510,7 @@ def main():
     for c in ("status", "launch", "quit", "off"):
         sp.add_parser(c)
     sp.add_parser("awake").add_argument("hours", type=float)
-    for c, args in (("ls", ["path"]), ("get", ["path", "file"]), ("put", ["file", "path"]), ("rm", ["path"])):
+    for c, args in (("ls", ["path"]), ("get", ["path", "file"]), ("put", ["file", "path"]), ("rm", ["path"]), ("mkdir", ["path"])):
         p = sp.add_parser(c)
         for x in args:
             p.add_argument(x)
@@ -567,6 +567,8 @@ def main():
         print(f"{v.put(a.file, a.path) / 1048576:.1f} MB/s")
     elif a.cmd == "rm":
         print("ok" if v.rm(a.path) else "not removed")
+    elif a.cmd == "mkdir":
+        print(v.ok(f"mkdir {a.path}") or "ok")
 
 
 if __name__ == "__main__":

@@ -215,6 +215,7 @@ static void move_pick(f32 by) {
     if ((moved != 0 && V.moved == 0) || (((moved > 0 && to < from) || (moved < 0 && to > from)) && rand() % 2 == 0)) ui_swf_sound("UILockpickingPickMovement");
     V.moved = moved;
 }
+#define PICK_BY_MOUSE 240.f /* degrees for the screen's width */
 static void lock_tick(f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (V.open > 0) {

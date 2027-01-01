@@ -38,7 +38,7 @@
 #pragma once
 #include <osk/types.h>
 
-#define OSK_DOOR_PARTS 16 /* 13: the floor that opens onto Blackreach (Raldbthar, Mzinchaleft) */
+#define OSK_DOOR_PARTS 24 /* 22: the stairs down to the Aetherium Forge; 16 in files made before 1.5, whose rows end there */
 #define OSK_DOOR_KEYS 9 /* evenly spread over the opening, shut first */
 
 enum { /* DOOR FNAM */
@@ -71,8 +71,8 @@ typedef struct OskRecDoorAnim {
     u32 frame[2];           /* mesh key of what does not move (0 = nothing); its collision has the mesh's collision key */
     f32 frame_sphere[4];
     OskRecDoorPart part[OSK_DOOR_PARTS];
-} OskRecDoorAnim;           /* 560 B */
-OSK_STATIC_ASSERT(sizeof(OskRecDoorAnim) == 560, "OskRecDoorAnim size");
+} OskRecDoorAnim;           /* 816 B */
+OSK_STATIC_ASSERT(sizeof(OskRecDoorAnim) == 816, "OskRecDoorAnim size");
 
 typedef struct OskRecPiece {
     u32 mesh[2];    /* mesh key; in the model's space, as it is when the fall begins */

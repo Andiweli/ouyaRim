@@ -262,6 +262,24 @@ static void test_racemenu(const std::string &dir, const char *preview) {
         composite(art.data(), &list, img);
         write_ppm(std::string(preview) + "/racemenu_name.ppm", img);
     }
+    /* the keyboard's first row: the digits (#276). */
+    osk_racemenu_use_osk(rm);
+    const size_t named = std::strlen(osk_racemenu_look(rm)->name);
+    const u32 typing[] = {OSK_RM_BTN_CROSS, OSK_RM_BTN_RIGHT, OSK_RM_BTN_CROSS, OSK_RM_BTN_START};
+    for (u32 b : typing) {
+        in.pressed = b;
+        osk_racemenu_update(rm, &in, 0.016f);
+        in.pressed = 0;
+        osk_racemenu_update(rm, &in, 0.016f);
+    }
+    CHECK_EQ(osk_racemenu_state(rm), (u32)OSK_RM_DONE);
+    CHECK(!std::strcmp(osk_racemenu_look(rm)->name + named, "12"));
+    osk_racemenu_open(rm, osk_racemenu_look(rm), 0); /* a second time, as the console's showracemenu does: another name */
+    for (u32 b : {OSK_RM_BTN_START, OSK_RM_BTN_CROSS}) {
+        in.pressed = b;
+        osk_racemenu_update(rm, &in, 0.016f);
+    }
+    CHECK_EQ(osk_racemenu_state(rm), (u32)OSK_RM_NAME);
     CHECK_EQ(osk_racemenu_name_result(rm, "Lydia Test"), 0);
     CHECK_EQ(osk_racemenu_state(rm), (u32)OSK_RM_DONE);
     CHECK(!std::strcmp(osk_racemenu_look(rm)->name, "Lydia Test"));

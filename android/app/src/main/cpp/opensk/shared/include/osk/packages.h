@@ -26,6 +26,7 @@
 #define OSK_PACKAGES_FORMAT_H
 
 #include <osk/records.h>
+#include <osk/le_begin.h>
 
 typedef struct OskClipProp {
     u32 clip_hi;            /* high 32 bits of the clip's path key */
@@ -135,5 +136,7 @@ OSK_STATIC_ASSERT(sizeof(OskRecPackage) == 48, "OskRecPackage");
 OSK_STATIC_ASSERT(sizeof(OskRecSchedEntry) == 32, "OskRecSchedEntry");
 OSK_STATIC_ASSERT(sizeof(OskRecActorSched) == 16, "OskRecActorSched");
 #endif
+
+#include <osk/le_end.h>
 
 #endif

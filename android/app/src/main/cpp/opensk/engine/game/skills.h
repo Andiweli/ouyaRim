@@ -29,7 +29,7 @@ extern "C" {
 #define OSK_SKILL_START 15.f
 #define OSK_SKILL_MAX 100.f
 #define OSK_SKILLS_TRAININGS 5u /* lessons a character level */
-#define OSK_SKILLS_MAX_PERKS 256u /* fits all 251 vanilla Skyrim LE playable perks */
+#define OSK_SKILLS_MAX_PERKS 384u /* the 251 of Skyrim, and the DLCs' (a skill tree for vampires, one for werewolves, hidden ones) */
 
 typedef struct OskSkillCurve {
     f32 use_mult, use_offset;         /* AVSK @0, @4 */

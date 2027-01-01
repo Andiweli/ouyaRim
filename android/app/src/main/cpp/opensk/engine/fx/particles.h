@@ -41,6 +41,8 @@ typedef struct OskParticlesConfig {
     u32 max_emitters;        /* active emitter slots (64) */
     u32 max_per_emitter;     /* particles per emitter (64, <= 256) */
     u32 max_particles;       /* live particles over all emitters (2048) */
+    u32 max_effects;         /* > 0: gameplay effects and what only a clip starts (a word wall's streams) do not count there, they
+                              * have so many of their own; for a small max_particles, which mist and dust would keep full */
     u32 max_candidates;      /* refs with particles in the loaded cells (2048) */
     f32 radius;              /* activation distance from the camera to the set bounds, units (4096) */
     f32 lod_distance;        /* BSPSysLODModifier distances are fractions of this (20000) [INF] */

@@ -59,6 +59,10 @@ struct MeshOptions {
                                  // side, gfx_mlp_on: +6 ms GPU in Alftand; scripts/build_mlp_fix.sh)
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
     bool quivers = false;   // every arrow of a quiver a submesh of its own (OSK_SUBMESH_ARROW)
+    // A plant once it is picked (TESV.exe 0x455bd0): a switch of two shows the second (stems of mushrooms, a nest without
+    // eggs); a model without one has its alpha test go from 128 to 160, which its blossoms' alpha in the texture lies between
+    // (iFloraFullAlpha, iFloraEmptyAlpha). MeshStats::picked = shapes or switches it changed.
+    bool picked = false;
     bool balls = false;     // shapes on the loose balls of an explosion become submeshes of their own (OSK_BILLBOARD_BALL)
     bool sun_split = false; // triangles the model's own walls and roof keep out of the sun become submeshes of their own
     bool lod_blocks = false;
@@ -73,6 +77,7 @@ struct MeshOptions {
 };
 
 struct MeshStats {
+    u32 picked = 0;
     u32 geoms = 0, submeshes = 0, materials = 0, vertices = 0, indices = 0, vertex_format = 0;
     u32 billboard_submeshes = 0;  // [v1.10] submeshes with a camera-facing frame
     u32 src_vertices = 0, src_triangles = 0;

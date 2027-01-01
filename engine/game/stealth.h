@@ -58,6 +58,7 @@ typedef struct OskStealthWatcher {
     f32 pos[3], heading;         /* feet; radians, 0 = +Y, clockwise */
     f32 skill;                   /* Sneak: what they notice */
     f32 blindness;               /* actor value 84, % */
+    f32 eye[3];                  /* where the eyes are; 0 0 0: 110 above the feet */
     u8 player, sleeping, alert, other_fight, flying, night_eye, pad[2]; /* other_fight: fights somebody else */
 } OskStealthWatcher;
 

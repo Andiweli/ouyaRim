@@ -202,10 +202,10 @@ void ig_placed(const std::string &data) {
         ig_idle(60);
         const f32 a[3] = {176589.f, -95932.f, 11260.f}, b[3] = {176182.f, -95956.f, 11612.f}, c[3] = {176589.f, -95532.f, 11260.f};
         OskWorldPropState st{};
-        IG_CHECK(!osk_quest_shot_passes(ig_qs(), a, c), "a shot the other way hits nothing");
+        IG_CHECK(!osk_quest_shot_passes(ig_qs(), a, c, 0), "a shot the other way hits nothing");
         ig_idle(30);
         IG_CHECK(!osk_world_prop_state(ramp, &st) || strcasecmp(st.anim, "Trigger01"), "the ramp stands (\"%s\")", st.anim);
-        IG_CHECK(osk_quest_shot_passes(ig_qs(), a, b) == 0x00075924u, "a shot at the beam sets it off");
+        IG_CHECK(osk_quest_shot_passes(ig_qs(), a, b, 0) == 0x00075924u, "a shot at the beam sets it off");
         ig_idle(60);
         IG_CHECK(osk_world_prop_state(ramp, &st) && !strcasecmp(st.anim, "Trigger01"), "the ramp falls (\"%s\")", st.anim);
     } else IG_CHECK(false, "into Riften");

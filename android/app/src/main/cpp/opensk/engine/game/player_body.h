@@ -45,6 +45,7 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_BASH_POWER,
     OSK_BODY_ACT_FALL,       /* knocked off his feet, whole body; lies until ... */
     OSK_BODY_ACT_GET_UP,
+    OSK_BODY_ACT_RELOAD,     /* a crossbow is spanned anew */
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
 #define osk_body_act_down(a) ((a) == OSK_BODY_ACT_FALL || (a) == OSK_BODY_ACT_GET_UP) /* he lies, or gets up */
@@ -70,6 +71,7 @@ typedef struct OskBodyRide {
     const OskRidePose *pose;
     f32 pos[3], heading;
     f32 saddle[12];
+    int clip;   /* osk_body_clip: he sits in this one instead of a horse's (a dragon), 0 = none */
     u8 at_once; /* he is put there (a loaded game), he did not get on */
 } OskBodyRide;
 
@@ -83,6 +85,7 @@ typedef struct OskBodyFrame {
     f32 yaw, pitch;          /* camera angles (first person arms) */
     u32 action;              /* OskBodyAction */
     f32 action_t;            /* seconds since the action started (3rd-person clip time) */
+    u8 spanned;              /* a crossbow: a bolt lies in it */
     f32 move_dir;            /* the way it goes, from the way it faces: radians, clockwise */
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
     int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
@@ -227,6 +230,10 @@ typedef struct OskBodyMagicHand {
 
 void osk_body_set_magic_hands(int left, int right);
 void osk_body_set_magic_state(const OskBodyMagicHand hands[2]);
+void osk_body_magic_state(OskBodyMagicHand out[2]); /* what was set last; no spell there: state OSK_BODY_MAG_NONE */
+/* Another body stands in for his (a beast form): fn says where its bones are, by name (hand -1) or as the hand spells leave from
+ * (0 left, 1 right); returns 0 while that body is not to be seen, then his own answers as ever. */
+void osk_body_stand_in(int (*fn)(u32 node, int hand, f32 out[12]));
 /* issue #4: the player's weapon struck flesh: its weapon-blood submeshes draw from now, fading (game/scabbard.h
  * osk_weapon_blood_alpha); a weapon change cleans it. */
 void osk_body_weapon_blood(void);

@@ -1,15 +1,17 @@
 /* Part of actor.c. Steps to every side: who circles, or gives ground, keeps his eyes on whom he fights and steps sideways or
  * back, with the walks his behaviour graph has for that. A kind without one to the side turns and walks; without any it stays. */
-enum { GS_LONG = 0, GS_LONGS, GS_SHORT, GS_LETTER, GS_COUNT };
+enum { GS_LONG = 0, GS_LONGS, GS_SHORT, GS_LETTER, GS_BACK, GS_COUNT };
 static const char *const kGaitWay[GS_COUNT][8] = { /* forward, then clockwise */
     {"forward", "forwardright", "right", "backwardright", "backward", "backwardleft", "left", "forwardleft"},
     {"forward", "forwardright", "right", "backwardsright", "backwards", "backwardsleft", "left", "forwardleft"},
     {"forward", "forwardr", "right", "backr", "back", "backl", "left", "forwardl"},
     {NULL, NULL, "r", NULL, "b", NULL, "l", NULL},
+    {"forward", "forwardright", "right", "backright", "back", "backleft", "left", "forwardleft"},
 };
 /* by skeleton folder and what is in hand (AK_*, -1 whatever); ways NULL: right, back and left by name */
 static const struct { const char *dir; s8 arm, way; const char *pre, *post, *side[3]; } kGaits[] = {
     {"character", AK_2H, GS_LONG, "2hm_walk", "", {0}}, {"character", AK_BOW, GS_LONG, "bow_walk", "", {0}},
+    {"character", AK_XBOW, GS_LONG, "dlc01/crossbow_walk", "", {0}},
     {"character", -1, GS_LONG, "1hm_walk", "", {0}},
     {"draugr", AK_1H, GS_LONG, "1hm", "", {0}}, {"draugr", AK_2H, GS_LONG, "2hm", "", {0}}, {"draugr", AK_BOW, GS_LONG, "bow", "", {0}},
     {"draugr", -1, GS_LONG, "_h2h", "", {0}},
@@ -27,6 +29,13 @@ static const struct { const char *dir; s8 arm, way; const char *pre, *post, *sid
     {"mammoth", -1, -1, "", "", {NULL, "walkbackward", NULL}}, {"horker", -1, -1, "", "", {NULL, "walkbackward", NULL}},
     {"goat", -1, -1, "", "", {NULL, "walkbackward", NULL}}, {"deer", -1, -1, "", "", {NULL, "walkbackward", NULL}},
     {"cow", -1, -1, "", "", {NULL, "walkbackward", NULL}}, {"atronachflame", -1, -1, "", "", {NULL, "walkbackward", NULL}},
+    {"vampirelord", -1, GS_LONG, "mt_walk", "", {0}}, {"dlc01/vampirebrute", -1, GS_BACK, "walk", "", {0}},
+    {"dlc01/chaurusflyer", -1, -1, "", "", {NULL, "runb", "runl"}},
+    {"dlc02/benthiclurker", -1, GS_SHORT, "combatwalk", "", {0}}, {"dlc02/dwarvenballistacenturion", -1, GS_LONG, "combat_", "", {0}},
+    {"dlc02/hmdaedra", -1, GS_LONG, "mt_", "", {0}},
+    {"dlc02/riekling", AK_2H, GS_LETTER, "spear_walk", "", {0}}, {"dlc02/riekling", AK_BOW, GS_LETTER, "crossbow_walk", "", {0}},
+    {"dlc02/riekling", -1, GS_LETTER, "mt_walk", "", {0}},
+    {"dlc02/boarriekling", -1, -1, "", "", {NULL, "walkbackward", NULL}}, {"dlc02/scrib", -1, -1, "", "", {NULL, "walkbackward", NULL}},
 };
 typedef struct GaitSet { FurnClip c[8]; f32 speed[8]; u8 keys; } GaitSet;
 
@@ -38,10 +47,8 @@ static GaitSet *gait_set(AnimSet *S, int arm) {
     GaitSet *g = &S->gait[arm];
     if (g->keys) return g;
     g->keys = 1;
-    const char *sk = S->desc ? S->desc->skeleton : NULL, *d = sk ? strstr(sk, "actors/") : NULL;
-    const char *e = d ? strchr(d + 7, '/') : NULL;
-    for (u32 i = 0; e && i < OSK_ARRAY_COUNT(kGaits); i++) {
-        if (strlen(kGaits[i].dir) != (size_t)(e - d - 7) || strncmp(d + 7, kGaits[i].dir, (size_t)(e - d - 7)) || (kGaits[i].arm >= 0 && kGaits[i].arm != arm)) continue;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kGaits); i++) {
+        if (!set_of(S, kGaits[i].dir) || (kGaits[i].arm >= 0 && kGaits[i].arm != arm)) continue;
         for (int k = 0; k < 8; k++) {
             const char *way = kGaits[i].way >= 0 ? kGaitWay[kGaits[i].way][k] : k == 2 || k == 4 || k == 6 ? kGaits[i].side[k / 2 - 1] : NULL;
             char path[160];

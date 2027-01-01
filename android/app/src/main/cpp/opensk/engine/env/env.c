@@ -101,8 +101,7 @@ static u32 find_id(const OskEnv *env, OskEnvTable t, size_t elem, u32 form_id)
     u32 lo = 0, hi = t.count;
     while (lo < hi) {
         u32 mid = lo + (hi - lo) / 2;
-        u32 id;
-        memcpy(&id, env->base + t.offset + (size_t)mid * elem, 4);
+        const u32 id = osk_le32_at(env->base, t.offset + (u32)(mid * elem));
         if (id == form_id) return mid;
         if (id < form_id) lo = mid + 1;
         else hi = mid;
@@ -1194,7 +1193,7 @@ int osk_env_init_rooms(OskEnv *env, const void *payload, u32 size)
     env->rooms = NULL;
     env->room_table_count = 0;
     if (!payload || size < 8 || ((uintptr_t)payload & 3u)) return OSK_ERR_FORMAT;
-    memcpy(h, payload, 8);
+    osk_le32_copy(h, payload, 8);
     if (h[0] != OSK_ENV_ROOMS_MAGIC || h[1] > (size - 8) / sizeof(OskEnvRoom)) return OSK_ERR_FORMAT;
     env->rooms = (const OskEnvRoom *)((const u8 *)payload + 8);
     env->room_table_count = h[1];

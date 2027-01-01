@@ -1268,6 +1268,30 @@ static void test_runes(void) {
     CHECK(runes_live(&r) == 0 && g_hits[1] >= 1 && g_hits[2] >= 1); /* but is hurt by it too */
 }
 
+/* A rune or a summon goes as far as its record says, in feet; aimed at nothing that near, it is not cast and costs nothing. */
+static void test_location_range(void) {
+    for (int k = 0; k < 4; k++) { /* 24 ft and a wall at 500; at 600; none said: 600; none: at 6000 */
+        OskMagicSpell s;
+        make_firebolt(&s);
+        s.form_id = 0x5DB90, s.base_cost = 5.f, s.proj.type = OSK_PROJ_LOBBER, s.proj.proximity = 150.f, s.proj.blast = 250.f;
+        s.delivery = OSK_DELIVERY_TARGET_LOCATION, s.range = k < 2 ? 24.f : 0.f;
+        setup();
+        g_wall = k == 0 ? 500.f : k == 3 ? 6000.f : 600.f;
+        osk_magic_set_targets(&g_m, NULL, NULL, 0);
+        osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+        const u32 casts = g_m.st.casts;
+        cast_right();
+        run(3.f);
+        const OskMagicRune *r = NULL;
+        const u32 want = k == 0 || k == 2;
+        CHECK(g_m.st.casts - casts == want);
+        CHECK(runes_live(&r) == want);
+        if (r) NEAR(r->pos[1], g_wall, 20.f);
+        CHECK(g_m.hand[1].state == OSK_MAGIC_ST_IDLE);
+    }
+    g_wall = 1e9f;
+}
+
 /* What casting teaches (TESV.exe 0x4098a0, 0x656a30, 0x664740, 0x6ec6a0). */
 static f32 g_xp[5];
 static void t_skill(void *u, s16 av, f32 xp) { (void)u; CHECK(av >= 18 && av <= 22); g_xp[av - 18] += xp; }
@@ -1364,6 +1388,7 @@ int main(void) {
     test_summon_lifecycle();
     test_protected();
     test_runes();
+    test_location_range();
     test_burst();
     test_splash();
     test_blame();

@@ -14,6 +14,7 @@
 #define OSK_ENV_FORMAT_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_ENV_MAGIC OSK_FOURCC('O', 'S', 'K', 'E')
 #define OSK_ENV_VERSION 1
@@ -217,7 +218,7 @@ typedef struct OskEnvCloudHeader { u32 magic, base_count, weather_count, ref_cou
 typedef struct OskEnvCloudBase { u32 form_id, sets; } OskEnvCloudBase;          /* STAT; bit k: list k names it */
 typedef struct OskEnvCloudWeather { u32 form_id, set; } OskEnvCloudWeather;     /* WTHR; its list */
 
-typedef struct OskEnvCloudRef { u64 mesh_key; u32 world_form_id, base; f32 world[12]; } OskEnvCloudRef; /* 64 B; base: index */
+typedef struct OskEnvCloudRef { u64 mesh_key; u32 world_form_id, base; OSK_NATIVE_F32(world, 12); } OskEnvCloudRef; /* 64 B; base: index */
 
 #define OSK_ENV_ROOMS_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
 typedef struct OskEnvRoom {
@@ -232,5 +233,7 @@ OSK_STATIC_ASSERT(sizeof(OskEnvLighting) == 84, "OskEnvLighting size");
 OSK_STATIC_ASSERT(sizeof(OskEnvInterior) == 104, "OskEnvInterior size");
 OSK_STATIC_ASSERT(sizeof(OskEnvWeather) % 4 == 0, "OskEnvWeather align");
 OSK_STATIC_ASSERT(sizeof(OskEnvHeader) == 136, "OskEnvHeader size");
+
+#include <osk/le_end.h>
 
 #endif

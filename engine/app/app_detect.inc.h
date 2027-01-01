@@ -118,6 +118,12 @@ static void app_watcher(OskStealthWatcher *w, const OskActorState *s, OskQuestSy
     memset(w, 0, sizeof *w);
     w->ref = s->ref_id, w->heading = s->heading;
     memcpy(w->pos, s->pos, sizeof w->pos);
+    /* The eyes are where the head is: lower on somebody who sits, inside the bucket over it (#189). Not where an old pose had it. */
+    static u32 head;
+    f32 m[12];
+    if (!head) head = osk_anim_name_hash("NPC Head [Head]");
+    if (osk_actors_node_xform(s->ref_id, head, m) && hypotf(m[3] - s->pos[0], m[7] - s->pos[1]) < 60.f && fabsf(m[11] - s->pos[2]) < 200.f)
+        w->eye[0] = m[3], w->eye[1] = m[7], w->eye[2] = m[11];
     w->skill = qs && osk_quest_actor_stats(qs, s->ref_id, s->npc_id, &st) ? (f32)st.skill[OSK_AV_SNEAK - OSK_AV_FIRST_SKILL] : 15.f;
     w->sleeping = s->rests == 2 || s->rests == 4;
     w->flying = s->flies;

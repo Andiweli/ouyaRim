@@ -75,7 +75,8 @@ int osk_stealth_line(const OskStealthGmst *g, const OskStealthHider *h, const Os
         reach *= 1.f + (angle - g->los_angle) / (180.f - g->los_angle) * ((h->exterior ? g->los_exterior : g->los_interior) - 1.f);
     if (!(dist < reach)) return 0;
     if (fn) { /* the head, then the middle */
-        const f32 eye[3] = {w->pos[0], w->pos[1], w->pos[2] + 110.f}, head = h->eye_z > 0.f ? h->eye_z : 80.f;
+        const int known = w->eye[0] != 0.f || w->eye[1] != 0.f || w->eye[2] != 0.f;
+        const f32 eye[3] = {known ? w->eye[0] : w->pos[0], known ? w->eye[1] : w->pos[1], known ? w->eye[2] : w->pos[2] + 110.f}, head = h->eye_z > 0.f ? h->eye_z : 80.f;
         const f32 to[2][3] = {{h->pos[0], h->pos[1], h->pos[2] + head}, {h->pos[0], h->pos[1], h->pos[2] + 0.55f * head}};
         if (!fn(user, eye, to[0]) && !fn(user, eye, to[1])) return 0;
     }

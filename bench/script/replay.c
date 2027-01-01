@@ -303,7 +303,7 @@ static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_se
         for (u32 j = 0; j < ns; j++) if (set[j]->form_kind == OSK_SCR_BK_INFO) lines[nl++] = set[j]->form;
         for (u32 j = 0; j < nl; j++) {
             const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, lines[j]);
-            if (!in || (again && (!(in->flags & OSK_INFO_F_SAY_ONCE) || osk_quest_info_said(qs, lines[j]))) || (g_app_does && !later && replay_asked_first(qs, in, lines, &nl, 96))) continue;
+            if (!in || (again && (in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(qs, lines[j])) || (g_app_does && !later && replay_asked_first(qs, in, lines, &nl, 96))) continue;
             int dup = 0;
             for (u32 t = 0; t < g_ntgt; t++) dup |= g_tgt[t] == in->topic;
             if (later) {
@@ -1439,6 +1439,16 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
 /* T-QUEST8: a scene of the quest waits for the player to hold up a ward (Tolfdir's lesson, MG01) */
 /* T-QUEST8: the script of `ref` did nothing when used: it may want something common the player can buy (a roll of paper
  * and charcoal for Calcelmo's stone, TG06): the ordinary things it names that the player lacks. */
+static int bot_unique(const OskQuestSys *qs, u32 item) { /* a quest has made the one there is and put it somewhere (the halves of Vahlok's claw) */
+    for (u32 i = 0; i < qs->nquest; i++) {
+        const OskRecQust *q = &qs->qrows[i];
+        for (u32 k = 0; k < q->aliases.count && osk_quest_is_running(qs, qs->qkeys[i]); k++) {
+            const u32 f = qs->alias_fill[q->aliases.first + k];
+            if (f >= OSK_DYN_REF_BASE && osk_q_ref_base(qs, f) == item) return 1;
+        }
+    }
+    return 0;
+}
 static u32 bot_shop(OskQuestSys *qs, u32 ref) { /* how many things he got */
     u32 got = 0;
     const u32 forms[2] = {ref, osk_q_ref_base(qs, ref)};
@@ -1449,7 +1459,7 @@ static u32 bot_shop(OskQuestSys *qs, u32 ref) { /* how many things he got */
             const OskScrBindProp *pr = (const OskScrBindProp *)((const u8 *)qs->bind + at[k].prop_off);
             for (u32 j = 0; j < at[k].prop_count; j++) {
                 const u32 it = pr[j].value.type == OSK_SCR_T_OBJECT ? pr[j].value.v.u : 0;
-                if (!it || it == 0xF || osk_q_fdir(qs, it) != OSK_FOURCC('M', 'I', 'S', 'C') || osk_q_item_count(qs, OSK_PLAYER_REF, it) > 0) continue;
+                if (!it || it == 0xF || osk_q_fdir(qs, it) != OSK_FOURCC('M', 'I', 'S', 'C') || osk_q_item_count(qs, OSK_PLAYER_REF, it) > 0 || bot_unique(qs, it)) continue;
                 osk_q_item_add(qs, OSK_PLAYER_REF, it, 1);
                 osk_quest_item_taken(qs, 0, it, 1, 0, 0);
                 got++;
@@ -3587,11 +3597,11 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         res->ai = as;
         OSK_LOGI("replay AI: tracked %u (peak %u) | packages started %u completed %u changes %u, fragments %u | evals %u, "
                  "conditions %u | moves logical %u live %u, door hops %u | triggers enter %u leave %u (checks %u) | anim "
-                 "regs %u emulated events %u | abstract kills %u, activations %u | scene pkg blocking %u done %u | update "
+                 "regs %u emulated events %u | activations %u | scene pkg blocking %u done %u | update "
                  "us max %u | load events %u unload %u",
                  as.tracked, as.tracked_peak, as.packages_started, as.packages_completed, as.package_changes,
                  as.fragments_run, as.evals, as.cond_evals, as.moves_logical, as.moves_live, as.door_hops, as.trig_enter,
-                 as.trig_leave, as.trig_checks, as.anim_regs, as.anim_events_emulated, as.abstract_kills, as.activations,
+                 as.trig_leave, as.trig_checks, as.anim_regs, as.anim_events_emulated, as.activations,
                  as.scene_pkg_blocking, as.scene_pkg_done, as.update_us_max, as.load_events, as.unload_events);
         OSK_LOGI("replay AI passes (T-QSPIKE): triggers %u runs avg %.1f us max %u | alias scan + load scan %u runs avg %.1f us max %u",
                  as.trig_runs, as.trig_runs ? (double)as.trig_us_sum / as.trig_runs : 0.0, as.trig_us_max, as.scan_runs,

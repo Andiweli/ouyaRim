@@ -20,6 +20,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/profile.h"
+#include "gfx/gfx_screen.h"
 #include "world/synth_mesh.h"
 #include "world/world.h"
 
@@ -481,7 +482,7 @@ void osk_particles_cell_event(int event, const OskWorldCell *c) {
         memcpy(k->world, ref->world, sizeof k->world);
         const OskPsysSet *s = &P.sets[b->set_index];
         k->scale = sqrtf(ref->world[0] * ref->world[0] + ref->world[4] * ref->world[4] + ref->world[8] * ref->world[8]);
-        m34_point(ref->world, s->sphere, k->center);
+        m34_point(ref->world, OSK_F4(s->sphere), k->center);
         k->radius = s->sphere[3] * k->scale;
         k->dist = 1e30f;
         k->enabled = 1;
@@ -501,7 +502,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
 static u32 more_first(const void *table, u32 count, u32 stride, u32 e) {
     u32 lo = 0, hi = count;
     while (lo < hi) {
-        const u32 mid = (lo + hi) >> 1, x = *(const u32 *)(const void *)((const u8 *)table + (size_t)mid * stride);
+        const u32 mid = (lo + hi) >> 1, x = osk_le32_at(table, (size_t)mid * stride);
         if (x < e) lo = mid + 1;
         else hi = mid;
     }
@@ -518,13 +519,13 @@ static void stands(u32 emitter, int carried, const f32 world[12], f32 out[12]) {
         if (g->kind != OSK_PSYS_UPRIGHT) continue;
         const f32 front[3] = {g->strength, g->decay, g->falloff};
         f32 at[3], y[3];
-        m34_point(world, g->center, at);
+        m34_point(world, OSK_F3(g->center), at);
         m34_dir(world, front, y);
         if (carried) y[0] = P.eye[0] - at[0], y[1] = P.eye[1] - at[1];
         f32 l = sqrtf(y[0] * y[0] + y[1] * y[1]);
         if (!(l > 1e-3f)) y[0] = 0.f, y[1] = l = 1.f;
         y[0] /= l, y[1] /= l;
-        const f32 s = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]), *z = g->axis;
+        const f32 s = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]), *z = OSK_F3(g->axis);
         const f32 x[3] = {front[1] * z[2] - front[2] * z[1], front[2] * z[0] - front[0] * z[2], front[0] * z[1] - front[1] * z[0]};
         for (int k = 0; k < 3; k++) { /* x (= y x up), y, up times what x, front and axis are in the model */
             out[k] = s * (y[1] * x[k] + y[0] * front[k]);
@@ -547,18 +548,18 @@ static void emitter_place(Slot *s) {
     const OskPsysEmitter *e = &P.em[s->emitter];
     f32 at[12];
     if (s->ndrive) clip_place(s, at);
-    m34_mul(s->E, s->ndrive ? at : s->W, e->xform);
+    m34_mul(s->E, s->ndrive ? at : s->W, OSK_F12(e->xform));
     for (int k = 0; k < 3; k++) s->E[k * 4 + 3] += s->ride[k];
     const int world = (e->flags & OSK_PSYS_F_GRAVITY_WORLD) != 0;
-    if (world) memcpy(s->grav, e->gravity, sizeof s->grav);
-    else m34_dir(s->W, e->gravity, s->grav);
+    if (world) osk_le32_copy(s->grav, e->gravity, sizeof s->grav);
+    else m34_dir(s->W, OSK_F3(e->gravity), s->grav);
     s->nf = 0;
     if (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY && e->gravity_sph != 0.f) { /* 1.0 */
         Force *f = &s->f[s->nf++];
         memset(f, 0, sizeof *f);
         f->kind = OSK_PSYS_GRAVITY_POINT, f->k = e->gravity_sph * s->scale;
-        if (world) memcpy(f->c, e->gravity_center, sizeof f->c);
-        else m34_point(s->W, e->gravity_center, f->c);
+        if (world) osk_le32_copy(f->c, e->gravity_center, sizeof f->c);
+        else m34_point(s->W, OSK_F3(e->gravity_center), f->c);
     }
     if (!P.more) return;
     const u32 first = more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter);
@@ -568,9 +569,9 @@ static void emitter_place(Slot *s) {
         const f32 k = i - first < FORCES ? s->own[OSK_PSYS_DRIVE_FORCE + (i - first)] : g->strength;
         if (k == 0.f) continue; /* switched off */
         Force *f = &s->f[s->nf++];
-        m34_point(s->W, g->center, f->c);
+        m34_point(s->W, OSK_F3(g->center), f->c);
         for (int k = 0; k < 3; k++) f->c[k] += s->ride[k];
-        m34_dir(s->W, g->axis, f->a);
+        m34_dir(s->W, OSK_F3(g->axis), f->a);
         const f32 l = sqrtf(f->a[0] * f->a[0] + f->a[1] * f->a[1] + f->a[2] * f->a[2]);
         for (int k = 0; k < 3; k++) f->a[k] = l > 1e-6f ? f->a[k] / l : 0.f;
         const int fades = g->kind == OSK_PSYS_GRAVITY || g->kind == OSK_PSYS_GRAVITY_POINT;
@@ -992,11 +993,11 @@ static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
 
 static void color_at(const OskPsysEmitter *e, f32 t, f32 c[4]) {
     if (!(e->flags & OSK_PSYS_F_SIMPLE_COLOR)) {
-        memcpy(c, e->color0, 16);
+        osk_le32_copy(c, e->color0, 16);
         return;
     }
-    const f32 *k = e->color_t;
-    const f32(*C)[4] = e->colors;
+    f32 k[4], C[3][4];
+    osk_le32_copy(k, e->color_t, sizeof k), osk_le32_copy(C, e->colors, sizeof C);
     int a = 0, b = 0;
     f32 f = 0.f;
     if (t <= k[0]) a = b = 0;
@@ -1076,7 +1077,7 @@ static void strip_turn(f32 F[6], const f32 to[3], const f32 from[3]) {
 }
 /* How much of the line from a to b (pixels from the middle) lies in the picture. */
 static f32 in_picture(const f32 a[2], const f32 b[2]) {
-    const f32 lim[2] = {480.f, 272.f}, d[2] = {b[0] - a[0], b[1] - a[1]};
+    const f32 lim[2] = {272.f * OSK_SCREEN_ASPECT, 272.f}, d[2] = {b[0] - a[0], b[1] - a[1]};
     f32 t0 = 0.f, t1 = 1.f;
     for (int c = 0; c < 2; c++) {
         if (fabsf(d[c]) < 1e-3f) { if (fabsf(a[c]) > lim[c]) return 0.f; continue; }
@@ -1293,7 +1294,7 @@ static f32 on_screen(const f32 p[3], f32 half, f32 proj_scale) {
     if (z < 0.f) z = -z; /* (which way the axis points does not matter: the caller culls) */
     if (z < 8.f) z = 8.f;
     const f32 k = proj_scale / z, x = (d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2]) * k,
-              y = (d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2]) * k, h = half * k, hh = 0.5f * P.cfg.viewport_h, hw = hh * (960.f / 544.f);
+              y = (d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2]) * k, h = half * k, hh = 0.5f * P.cfg.viewport_h, hw = hh * OSK_SCREEN_ASPECT;
     const f32 w = fminf(x + h, hw) - fmaxf(x - h, -hw), v = fminf(y + h, hh) - fmaxf(y - h, -hh);
     return w > 0.f && v > 0.f ? w * v : 0.f;
 }
@@ -1341,7 +1342,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 cap_px = s->fire && !s->fx ? 2.f * P.cfg.max_px : (s->fx ? 2.5f * P.cfg.max_px : P.cfg.max_px);
     const int grand = s->fx && !s->additive; /* a fireball's flames, 150 units across, may fill the screen */
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
-    const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
+    const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * OSK_SCREEN_ASPECT;
     u32 ni = 0, seen = 0;
     /* fill budget (the last frame's decision): only `keep` of a blended material's particles is drawn, each one denser */
     const MatMesh *mm = &P.mm[e->material];
@@ -1630,25 +1631,27 @@ static int depth_cmp(const void *a, const void *b) {
 /* Of a blended effect's sprites, back to front in `inst`, keeps those of which the most is to be seen, up to `room` pixels:
  * the nearest few hide the rest of a fireball's 72 flames, which would each fill the screen. A coarse picture of what still
  * shows through is filled from the front; a sprite is taken for a disc of half its opacity. Returns how many are left. */
-#define FRONT_W 20
+#define FRONT_W 32 /* the most: 20 of them are a 16:9 screen */
 #define FRONT_H 12
 #define FRONT_MAX 512u
 static u32 fx_front(Inst *inst, u32 n, f32 room) {
     f32 thru[FRONT_H][FRONT_W], seen[FRONT_MAX], area[FRONT_MAX];
+    const f32 w = 20.f * OSK_PART_Y / OSK_PART_X;
+    const int wide = w > (f32)FRONT_W ? FRONT_W : (int)(w + 0.5f);
     if (n > FRONT_MAX) memmove(inst, inst + (n - FRONT_MAX), FRONT_MAX * sizeof *inst), n = FRONT_MAX;
     for (u32 y = 0; y < FRONT_H; y++)
         for (u32 x = 0; x < FRONT_W; x++) thru[y][x] = 1.f;
-    const f32 cell = P.cfg.viewport_h / (f32)FRONT_H, px = cell * P.cfg.viewport_h * (960.f / 544.f) / (f32)FRONT_W, inv = 1.f / cell;
+    const f32 cell = P.cfg.viewport_h / (f32)FRONT_H, px = cell * P.cfg.viewport_h * OSK_SCREEN_ASPECT / w, inv = 1.f / cell;
     f32 best = 0.f, all = 0.f;
     for (u32 i = n; i-- > 0;) {
         const Inst *o = &inst[i];
         const f32 d[3] = {o->pos[0] - P.eye[0], o->pos[1] - P.eye[1], o->pos[2] - P.eye[2]};
         const f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), k = P.scale / (dist > 8.f ? dist : 8.f) * inv;
-        const f32 x = 0.5f * FRONT_W + (d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2]) * k,
+        const f32 x = 0.5f * (f32)wide + (d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2]) * k,
                   y = 0.5f * FRONT_H + (d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2]) * k, h = o->half * k > 0.5f ? o->half * k : 0.5f;
         const f32 a = 0.5f * (f32)o->col[3] * (1.f / 255.f);
         int x0 = (int)(x - h), x1 = (int)(x + h) + 1, y0 = (int)(y - h), y1 = (int)(y + h) + 1;
-        x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > FRONT_W ? FRONT_W : x1, y1 = y1 > FRONT_H ? FRONT_H : y1;
+        x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > wide ? wide : x1, y1 = y1 > FRONT_H ? FRONT_H : y1;
         f32 sum = 0.f;
         u32 cells = 0;
         for (int cy = y0; cy < y1; cy++)
@@ -1865,7 +1868,7 @@ OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration) 
         k->fx_left = duration;
         memcpy(k->world, world, sizeof k->world);
         k->scale = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
-        m34_point(world, set->sphere, k->center);
+        m34_point(world, OSK_F4(set->sphere), k->center);
         k->radius = set->sphere[3] * k->scale;
         k->enabled = 1;
         activate(P.ncand - 1, P.frame * 0x27D4EB2Du + id * 0x9E3779B1u);
@@ -1905,7 +1908,7 @@ void osk_particles_fx_move(OskFxId id, const f32 world[12]) {
         f32 sc = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
         if (sc > 1e-4f) k->scale = sc;
         const OskPsysSet *set = &P.sets[k->set];
-        m34_point(world, set->sphere, k->center);
+        m34_point(world, OSK_F4(set->sphere), k->center);
         for (u32 i = 0; i < P.cfg.max_emitters; i++) {
             Slot *s = &P.slot[i];
             if (s->cand != ci) continue;
@@ -1949,7 +1952,7 @@ u32 osk_particles_fx_balls(u64 mesh_key, OskFxBall *out, u32 max) {
             OskFxBall *b = &out[n++];
             b->number = g->fade, b->radius = g->strength, b->mass = g->decay, b->restitution = g->falloff;
             b->friction = g->axis[0], b->lin_damp = g->axis[1], b->ang_damp = g->axis[2];
-            memcpy(b->at, g->center, sizeof b->at);
+            osk_le32_copy(b->at, g->center, sizeof b->at);
         }
     }
     s_p = saved;
@@ -1987,6 +1990,8 @@ int osk_particles_fx_alive(OskFxId id) {
     return r;
 }
 
+/* max_effects is for this one, not max_particles. */
+static int own_room(const Slot *s) { return P.cfg.max_effects && (s->fx || s->trail || P.sets[P.cand[s->cand].set].flags & OSK_PSYS_SETF_EVENT); }
 u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     P.st.live = P.st.drawn = P.st.draws = P.st.dropped_budget = P.st.shrunk = P.st.visible = P.st.births = P.st.deaths = 0;
     P.st.est_px = 0.f;
@@ -2040,9 +2045,9 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         }
         list[j] = x;
     }
-    u32 live = 0;
-    for (u32 i = 0; i < n; i++) live += P.slot[list[i]].n;
-    u32 room = P.cfg.max_particles > live ? P.cfg.max_particles - live : 0;
+    u32 live = 0, own = 0;
+    for (u32 i = 0; i < n; i++) *(own_room(&P.slot[list[i]]) ? &own : &live) += P.slot[list[i]].n;
+    u32 room = P.cfg.max_particles > live ? P.cfg.max_particles - live : 0, room_own = P.cfg.max_effects > own ? P.cfg.max_effects - own : 0;
     for (u32 i = 0; i < n; i++) {
         Slot *s = &P.slot[list[i]];
         const OskPsysEmitter *e = &P.em[s->emitter];
@@ -2051,10 +2056,10 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
          * holding 64-slot capacities do not falsely exhaust `room` and starve spell FX with allow = 0. */
         u32 want = (u32)((s->rate > e->birth_rate ? s->rate : e->birth_rate) * s->rate_scale * dt * 2.f) + 4u;
         if (want > cap_left) want = cap_left;
-        u32 a = want;
-        if (a > room) a = room, osk_fid_note("budget", "particles.pool_full"); /* the game has no shared cap */
+        u32 a = want, *left = own_room(s) ? &room_own : &room;
+        if (a > *left) a = *left, osk_fid_note("budget", "particles.pool_full"); /* the game has no shared cap */
         s->allow = a;
-        room -= a;
+        *left -= a;
     }
     memcpy(P.right, v->view, sizeof P.right);
     memcpy(P.up, v->view + 4, sizeof P.up);
@@ -2354,7 +2359,7 @@ u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f
             k->set = i;
             memcpy(k->world, world, sizeof k->world);
             k->scale = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
-            m34_point(world, P.sets[i].sphere, k->center);
+            m34_point(world, OSK_F4(P.sets[i].sphere), k->center);
             k->radius = P.sets[i].sphere[3] * k->scale;
             P.cfg.prewarm_s = prewarm_s;
             activate(0, P.st.activations + 1);

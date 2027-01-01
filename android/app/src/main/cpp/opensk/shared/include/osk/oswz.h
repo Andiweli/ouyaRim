@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_OSWZ_MAGIC OSK_FOURCC('O', 'S', 'W', 'Z')
 typedef struct OskOswzHeader {
@@ -55,5 +56,7 @@ static inline int osk_lz4_unpack(const u8 *in, u32 size, u8 *out, u32 raw_size) 
     }
     return o == raw_size;
 }
+
+#include <osk/le_end.h>
 
 #endif

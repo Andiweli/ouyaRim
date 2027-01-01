@@ -32,6 +32,13 @@ static SceneRun *run_of(const OskQuestSys *qs, u32 scene) {
 }
 
 int osk_quest_scene_playing(const OskQuestSys *qs, u32 scene) { return scene && run_of(qs, scene) != NULL; }
+u32 osk_quest_scene_of(const OskQuestSys *qs, u32 quest) {
+    for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) {
+        const OskRecScen *s = qs->scenes[i].scene && !SCENE_WAITS(&qs->scenes[i]) ? scen(qs, qs->scenes[i].scene) : NULL;
+        if (s && s->quest == quest) return qs->scenes[i].scene;
+    }
+    return 0;
+}
 
 int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_index) {
     const OskRecScen *s = scen(qs, scene);
@@ -96,9 +103,9 @@ u32 osk_quest_scene_looks(const OskQuestSys *qs, OskSceneLook *out, u32 cap) {
         const SceneRun *r = &qs->scenes[k];
         const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
         if (!s || SCENE_WAITS(r) || !osk_rec_find(qs->t.scax, r->scene)) continue;
-        const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+        const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
         for (u32 i = 0; act && i < s->actors.count && n < cap; i++) {
-            u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i]), j = 0;
+            u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i].v), j = 0;
             if (!ref || ref == OSK_PLAYER_REF) continue;
             for (; j < n; j++) if (out[j].actor == ref) break;
             if (j < n) continue;
@@ -114,9 +121,25 @@ int osk_quest_actor_in_scene(const OskQuestSys *qs, u32 ref) {
         const SceneRun *r = &qs->scenes[k];
         const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
         if (!s || SCENE_WAITS(r)) continue;
-        const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+        const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
         for (u32 i = 0; i < s->actors.count; i++)
-            if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) return 1;
+            if (osk_quest_alias_ref(qs, s->quest, act[2 * i].v) == ref) return 1;
+    }
+    return 0;
+}
+
+/* A scene says of each of its actors whether the player may activate them meanwhile ("No Player Activation": the funeral guests
+ * at the Skyforge, the prisoners breaking out of Cidhna Mine). All others can be talked to whatever they are doing, on the way
+ * somewhere too: they stop, and the scene waits if it says so (scene_upset). */
+int osk_quest_scene_no_activation(const OskQuestSys *qs, u32 ref) {
+    if (!qs || !ref) return 0;
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        const SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        if (!s || SCENE_WAITS(r)) continue;
+        const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+        for (u32 i = 0; act && i < s->actors.count; i++)
+            if (act[2 * i + 1].v & OSK_SCEN_ACTOR_NO_ACTIVATION && osk_quest_alias_ref(qs, s->quest, act[2 * i].v) == ref) return 1;
     }
     return 0;
 }
@@ -126,22 +149,22 @@ int osk_quest_actor_in_scene(const OskQuestSys *qs, u32 ref) {
 static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker, u32 avoid_info) {
     const OskRecDial *d = qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, topic) : NULL;
     if (!d || !qs->t.info) return 0;
-    const u32 *infos = osk_rec_list(qs->t.dial, d->infos, 1);
+    const OskLeU32 *infos = osk_rec_list(qs->t.dial, d->infos, 1);
     OskCondCtx ctx = {d->quest ? d->quest : quest, speaker, OSK_PLAYER_REF, NULL, 0, 1, 0, NULL};
     u32 cand[32], ncand = 0;
     for (u32 i = 0; i < d->infos.count; i++) {
-        const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, infos[i]);
+        const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, infos[i].v);
         if (!in) continue;
         const int is_rand = (in->flags & OSK_INFO_F_RANDOM) != 0;
         const int is_rand_end = (in->flags & OSK_INFO_F_RANDOM_END) != 0;
         if (ncand && !is_rand) break;
-        if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(qs, infos[i])) {
+        if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(qs, infos[i].v)) {
             if (ncand && is_rand_end) break;
             continue;
         }
         if (osk_quest_cond_eval(qs, in->cond, &ctx)) {
-            if (!is_rand) return infos[i];
-            if (ncand < OSK_ARRAY_COUNT(cand)) cand[ncand++] = infos[i];
+            if (!is_rand) return infos[i].v;
+            if (ncand < OSK_ARRAY_COUNT(cand)) cand[ncand++] = infos[i].v;
             if (is_rand_end) break;
         } else if (ncand && is_rand_end) {
             break;
@@ -158,9 +181,9 @@ static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker, u32 avo
 u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref) {
     for (u32 k = 0; ref && k < OSK_Q_MAX_SCENES; k++) {
         const OskRecScen *s = qs->scenes[k].scene && !SCENE_WAITS(&qs->scenes[k]) ? scen(qs, qs->scenes[k].scene) : NULL;
-        const u32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
+        const OskLeU32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
         for (u32 i = 0; act && i < s->actors.count; i++)
-            if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) return qs->scenes[k].scene;
+            if (osk_quest_alias_ref(qs, s->quest, act[2 * i].v) == ref) return qs->scenes[k].scene;
     }
     return 0;
 }
@@ -419,9 +442,9 @@ static SceneRun *scene_holding(OskQuestSys *qs, u32 ref, const SceneRun *but) {
         SceneRun *r = &qs->scenes[k];
         if (!r->scene || r == but || SCENE_WAITS(r) || (held && held->order >= r->order)) continue;
         const OskRecScen *s = scen(qs, r->scene);
-        const u32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
+        const OskLeU32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
         for (u32 i = 0; act && i < s->actors.count; i++)
-            if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) { held = r; break; }
+            if (osk_quest_alias_ref(qs, s->quest, act[2 * i].v) == ref) { held = r; break; }
     }
     return held;
 }
@@ -430,14 +453,14 @@ static SceneRun *scene_holding(OskQuestSys *qs, u32 ref, const SceneRun *but) {
  * trigger in the longhouse starts the talk before the ritual again and again; every time it had Atub and Yamarz back from
  * their way to the shrine, for as long as the player stood there. Returns the scene to wait for (0 = none). */
 static u32 scene_take_actors(OskQuestSys *qs, const SceneRun *r, const OskRecScen *s, int force) {
-    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
     for (u32 i = 0; act && i < s->actors.count; i++) {
-        const u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i]);
+        const u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i].v);
         SceneRun *in = ref ? scene_holding(qs, ref, r) : NULL;
         if (!in) continue;
         const OskRecScen *is = scen(qs, in->scene);
         if (force || (is && (is->flags & SCEN_F_INTERRUPTIBLE))) finish_scene_ex(qs, in, 1);
-        else if (!(act[2 * i + 1] & OSK_SCEN_ACTOR_OPTIONAL)) return in->scene;
+        else if (!(act[2 * i + 1].v & OSK_SCEN_ACTOR_OPTIONAL)) return in->scene;
     }
     return 0;
 }
@@ -462,11 +485,11 @@ static void scene_begin(OskQuestSys *qs, SceneRun *r, const OskRecScen *s) {
 /* TESV 5582c0: every actor of a scene says what becomes of it when they die, get into a fight or are talked to: 1 = it holds
  * still meanwhile, 2 = it is over. */
 static int scene_upset(OskQuestSys *qs, const OskRecScen *s) {
-    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
     int what = 0;
     for (u32 i = 0; act && i < s->actors.count; i++) {
-        const u32 f = act[2 * i + 1];
-        const u32 ref = f > 0xFFu ? osk_quest_alias_ref(qs, s->quest, act[2 * i]) : 0;
+        const u32 f = act[2 * i + 1].v;
+        const u32 ref = f > 0xFFu ? osk_quest_alias_ref(qs, s->quest, act[2 * i].v) : 0;
         if (!ref) continue;
         if (osk_q_ref_dead(qs, ref)) {
             if (f & OSK_SCEN_ACTOR_DEATH_END) return 2;
@@ -491,9 +514,9 @@ static void scene_held(OskQuestSys *qs, const SceneRun *r, const OskRecScen *s, 
     const f32 was = t;
     t += dt;
     if ((int)(was / 60.f) == (int)(t / 60.f)) return;
-    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
     for (u32 i = 0; act && i < s->actors.count; i++) {
-        const u32 ref = act[2 * i + 1] > 0xFFu ? osk_quest_alias_ref(qs, s->quest, act[2 * i]) : 0, foe = ref ? osk_quest_combat_target(qs, ref) : 0;
+        const u32 ref = act[2 * i + 1].v > 0xFFu ? osk_quest_alias_ref(qs, s->quest, act[2 * i].v) : 0, foe = ref ? osk_quest_combat_target(qs, ref) : 0;
         if (foe || (ref && qs->talking == ref))
             OSK_LOGI("quest: scene %08X held for %.0f s in phase %d: %08X (dead %d) %s %08X (dead %d)", (unsigned)scene, (double)t, (int)r->phase, (unsigned)ref,
                      osk_q_ref_dead(qs, ref), foe ? "fights" : "is talked to by", (unsigned)(foe ? foe : OSK_PLAYER_REF), foe ? osk_q_ref_dead(qs, foe) : 0);
@@ -563,9 +586,9 @@ int osk_quest_scene_paused(const OskQuestSys *qs, u32 scene) {
 /* the player talks to an actor of the scene (osk_quest_set_talking) */
 static int scene_actor_talking(const OskQuestSys *qs, const OskRecScen *s) {
     if (!qs->talking) return 0;
-    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
     for (u32 i = 0; act && i < s->actors.count; i++)
-        if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == qs->talking) return 1;
+        if (osk_quest_alias_ref(qs, s->quest, act[2 * i].v) == qs->talking) return 1;
     return 0;
 }
 
@@ -575,7 +598,18 @@ static int cond_on_player(OskQuestSys *qs, u32 quest, const OskRecCond *c) {
     const int of_him = c->run_on == OSK_COND_RUN_REFERENCE && c->reference == OSK_PLAYER_REF;
     switch (c->func) {
     case OSK_CF_GET_STAGE: case OSK_CF_GET_STAGE_DONE: case OSK_CF_GET_VM_QUEST_VARIABLE: return osk_quest_is_running(qs, c->param1);
+    case OSK_CF_GET_VM_SCRIPT_VARIABLE: { /* a thing he works (the seal of Nchardak's workshop, Karthspire's pillars); the gates of Helgen's keep others open */
+        const u32 ref = c->flags & OSK_COND_F_USE_ALIASES ? osk_quest_alias_ref(qs, quest, c->param1) : c->param1;
+        return ref && quest != 0x0003372Bu && osk_quest_ref_disabled(qs, ref) <= 0;
+    }
     case OSK_CF_GET_CURRENT_TIME: return 1;
+    case OSK_CF_GET_DEAD: { /* a fight goes on until it is won (Jyrik under Saarthal: Tolfdir went to the Eye after 20 s of it); not one he only
+                             * looks on at (MQ206: the heroes' finishing move on the dragon may fail) */
+        if (qs->player_controls & OSK_QCTL_FIGHTING) return 0;
+        const u32 who = c->run_on == OSK_COND_RUN_ALIAS ? (c->param3 >= 0 ? osk_quest_alias_ref(qs, quest, (u32)c->param3) : 0)
+                        : c->run_on == OSK_COND_RUN_REFERENCE ? c->reference : 0;
+        return who && osk_quest_ref_disabled(qs, who) <= 0 && c->op == OSK_COND_EQ && c->value.f == 1.f && !(c->flags & OSK_COND_F_USE_GLOBAL);
+    }
     case OSK_CF_GET_GLOBAL_VALUE: return c->param1 >= 0x35u && c->param1 <= 0x39u; /* GameYear .. GameDaysPassed */
     case OSK_CF_GET_DISTANCE: case OSK_CF_GET_IN_SAME_CELL:
         if (!(c->flags & OSK_COND_F_USE_ALIASES) && c->param1 == OSK_PLAYER_REF) { /* somebody who is there to be come to */
@@ -645,9 +679,9 @@ static int phase_waits_on_player(const OskQuestSys *qs, const OskRecScen *s, con
     f32 pp[3], ap[3];
     u32 pw = 0, pc = 0, aw = 0, ac = 0;
     if (!osk_quest_ref_position(qs, OSK_PLAYER_REF, pp, &pw, &pc)) return 0;
-    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    const OskLeU32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
     for (u32 i = 0; act && i < s->actors.count; i++) {
-        u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i]);
+        u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i].v);
         if (!ref || !osk_quest_ref_position(qs, ref, ap, &aw, &ac)) continue;
         if (pc ? ac == pc : (!ac && aw == pw)) {
             f32 dx = ap[0] - pp[0], dy = ap[1] - pp[1];

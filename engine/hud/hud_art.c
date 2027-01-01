@@ -206,6 +206,7 @@ typedef struct TextStyle {
     f32 spacing; /* screen px */
     int kern;
     int shadow; /* the field's DropShadowFilter (subtitles, the activation prompt): see run_shadow */
+    u32 head; /* so many bytes of the run are in grey: a subtitle's speaker (iSubtitleSpeakerNameColor) */
 } TextStyle;
 
 static f32 run_width(const TextStyle *ts, const char *s, u32 n) {
@@ -224,12 +225,13 @@ static f32 run_width(const TextStyle *ts, const char *s, u32 n) {
 
 static void run_draw(OskHudList *o, const TextStyle *ts, f32 pen, f32 base, u32 rgba, const char *s, u32 n) {
     u32 prev = 0;
+    const char *head = s + ts->head;
     for (const char *e = n == 0xFFFFFFFFu ? NULL : s + n; *s && (!e || s < e);) {
-        const u32 c = osk_utf8_next(&s);
+        const u32 col = s < head ? (rgba & 0xFF000000u) | 0x888888u : rgba, c = osk_utf8_next(&s);
         HudGlyph g;
         if (!glyph(ts->f, c, &g)) continue;
         if (prev && ts->kern) pen += kerning(ts->f, prev, c);
-        hud_glyph_quad(o, &g, 0, floorf(pen + 0.5f) + g.x, base + g.y, rgba);
+        hud_glyph_quad(o, &g, 0, floorf(pen + 0.5f) + g.x, base + g.y, col);
         pen += g.advance + ts->spacing;
         prev = c;
     }
@@ -300,6 +302,7 @@ static TextStyle anchor_style(const OskHudSprite *a, const char *fname, f32 px_o
     ts.spacing = isfinite(a->fill_x1) ? a->fill_x1 : 0.f;
     ts.kern = (a->flags & OSK_HUD_SPRITE_KERN) != 0;
     ts.shadow = 0;
+    ts.head = 0;
     return ts;
 }
 
@@ -355,10 +358,13 @@ int osk_hud_anchor_text(OskHudList *o, const char *anchor, u32 rgba, const char 
     return 0;
 }
 
-int osk_hud_subtitle(OskHudList *o, const char *s) {
+int osk_hud_subtitle(OskHudList *o, const char *who, const char *s) {
     const OskHudSprite *a = A.hdr ? sprite("text_subtitle") : NULL;
     if (!a) return -1;
     if (!s || !*s) return 0;
+    char named[640];
+    u32 nwho = who && *who ? (u32)snprintf(named, sizeof named, "%s: %s", who, s) : 0u;
+    if (nwho) nwho = (u32)strlen(who), s = named;
     /* a larger size takes the baked font closest to it (crisp glyphs: 24 px at 1.5), the rest is a scale of the
      * block about its bottom centre; the box widens with it, up to 760 px (longer lines are hard to follow) */
     const f32 want = a->aux[2] * s_sub_scale;
@@ -376,7 +382,10 @@ int osk_hud_subtitle(OskHudList *o, const char *s) {
     f32 y = bottom - 4.f * stage_scale() - lh * (f32)n;
     u32 col = anchor_colour(a, 0, 1.f);
     const u32 i0 = o->quad_count;
-    for (u32 j = 0; j < n; j++) line_box(o, &ts, bx, y + lh * (f32)j, bw, (int)a->aux[3], col, st[j], ln[j]);
+    for (u32 j = 0; j < n; j++) {
+        ts.head = j ? 0u : nwho;
+        line_box(o, &ts, bx, y + lh * (f32)j, bw, (int)a->aux[3], col, st[j], ln[j]);
+    }
     grow(o, i0, cx, bottom, k);
     return (int)n;
 }
@@ -911,6 +920,12 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             if (in->item_info) item_info(o, in->item_weight, in->item_value);
         }
     }
+    if (in->leads_to && !(in->prompt && in->prompt[0] == '~') && !in->dead) { /* SavedRolloverText: the text alone, no button */
+        const OskHudSprite *ra = sprite("text_rollover");
+        TextStyle ts = {0};
+        if (ra) ts = anchor_style(ra, MEDIUM, 0.f), ts.shadow = 1;
+        if (ts.f) line_box(o, &ts, ra->x, ra->y, ra->aux[0], 2, 0xFFFFFFFFu, in->leads_to, (u32)strlen(in->leads_to));
+    }
     {
         const OskHudSprite *ra = sprite("text_rollover");
         grow(o, g0, mid_x, ra ? ra->y : mid_y, hs);
@@ -1053,6 +1068,6 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         text_box(o, MEDIUM, 22.f, OSK_HUD_W * 0.08f, OSK_HUD_H * 0.46f, OSK_HUD_W * 0.42f, 0, (a << 24) | 0x00FFFFFFu, in->help);
     }
     /* ---- subtitles */
-    if (in->subtitle) osk_hud_subtitle(o, in->subtitle);
+    if (in->subtitle) osk_hud_subtitle(o, NULL, in->subtitle);
     if (in->dead) text_box(o, MEDIUM, 24.f, 0.f, OSK_HUD_H / 2 - 20, OSK_HUD_W, 2, 0xFFFFFFFFu, "You Died");
 }

@@ -466,8 +466,7 @@ int main(int argc, char **argv) {
     }
     lo.set_strings(&st);
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-    for (const std::string &n : oska::list_dir(data_dir))
-        if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0) world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err);
+    for (const std::string &n : oska::all_archives(data_dir)) world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err);
     oska::BsaSet bsas;  // the behaviour graphs and AnimObjects
     if (!bsas.open_data_dir(data_dir, {"Animations", "Meshes"}, &err)) std::fprintf(stderr, "warning: %s (no AnimObjects)\n", err.c_str());
     else opt.read_file = [&](const std::string &p, std::vector<u8> &b) { return bsas.extract(p, b); };

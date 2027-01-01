@@ -754,7 +754,7 @@ static f32 hurt(OskMagicTargetInfo *ti, u32 id, u32 by, int avi, f32 amount, u8 
         if (s_dmg_delay_max > 0.f && d > s_dmg_delay_max) d = s_dmg_delay_max;
         if (ti->av->delay[avi] < d) ti->av->delay[avi] = d;
     }
-    if (avi == OSK_AV_HEALTH && before > 0.f && after <= 0.f && killed) *killed = 1;
+    if (avi == OSK_AV_HEALTH && before > 0.f && after <= 0.f && !(ti->av->essential & 4u) && killed) *killed = 1;
     return avi == OSK_AV_HEALTH ? before - after : 0.f;
 }
 static f32 heal(OskMagicTargetInfo *ti, int avi, f32 amount) {
@@ -1891,6 +1891,18 @@ static f32 location_range(const OskMagic *m, const OskMagicSpell *s, f32 range) 
     return range;
 }
 
+/* TESV.exe 0x660480: that far (SPIT's range in feet, 5000 units if it says none). Whoever aims it by hand and has nothing there that
+ * near, the sky or a hillside beyond it, casts nothing: the hand stays full and it costs nothing (measured in the game). */
+static f32 player_location_range(const OskMagic *m, const OskMagicSpell *s) {
+    return location_range(m, s, s->range > 0.f ? s->range * OSK_MAGIC_FOOT : 5000.f);
+}
+static int location_ok(const OskMagic *m, const OskMagicSpell *s, const f32 o[3], const f32 dir[3]) {
+    f32 d;
+    u32 id;
+    return s->delivery != OSK_DELIVERY_TARGET_LOCATION || !m->hooks.raycast ||
+           ray_target(m, s, 0, o, dir, player_location_range(m, s), s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &id) != -1;
+}
+
 static OskMagicProjectile *spawn_projectile_ex(OskMagic *m, const OskMagicSpell *s, const f32 o[3], const f32 dir[3], int wave, int dual) {
     OskMagicProjectile *p = NULL;
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ && !p; i++)
@@ -1964,7 +1976,8 @@ static void cast_release_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFrameI
     }
     u16 t = s->proj.form ? s->proj.type : 0;
     if (t & (OSK_PROJ_MISSILE | OSK_PROJ_LOBBER | OSK_PROJ_ARROW) || s->delivery == OSK_DELIVERY_TARGET_LOCATION) {
-        spawn_projectile_ex(m, s, origin, dir, 0, dual);
+        OskMagicProjectile *p = spawn_projectile_ex(m, s, origin, dir, 0, dual);
+        if (s->delivery == OSK_DELIVERY_TARGET_LOCATION) p->range = player_location_range(m, s);
     } else if (t & OSK_PROJ_CONE) {
         spawn_projectile_ex(m, s, origin, dir, 1, dual);
     } else { /* beam / flame / target actor / contact: hitscan */
@@ -2165,6 +2178,14 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
         break;
     }
     case OSK_MAGIC_ST_READY:
+        if (!held && !location_ok(m, s, m->dual_origin, m->dual_dir)) {
+            c0->state = c1->state = OSK_MAGIC_ST_IDLE;
+            c0->t = c1->t = 0.f;
+            c0->dual = c1->dual = 0;
+            c0->want_cast = c1->want_cast = 0;
+            m->dual_cast = 0;
+            break;
+        }
         if (!held) { /* DualMagic_AimRelease / SelfRelease starts; the spell leaves at its SpellFire_Event */
             c0->state = c1->state = OSK_MAGIC_ST_RELEASE;
             c0->t = c1->t = 0.f;
@@ -2177,7 +2198,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
     case OSK_MAGIC_ST_RELEASE:
         if (c0->fire_pending && c0->t + SPELLFIRE_EPS >= c0->fire_at) {
             c0->fire_pending = 0;
-            if (mp >= cost) cast_release_ex(m, c0, in, m->dual_origin, m->dual_dir, dual), c0->fired++;
+            if (mp >= cost && location_ok(m, s, m->dual_origin, m->dual_dir)) cast_release_ex(m, c0, in, m->dual_origin, m->dual_dir, dual), c0->fired++;
             else { c0->fizzled = c1->fizzled = 1; m->st.fizzles++; }
         }
         if (!c0->fire_pending && c0->t + SPELLFIRE_EPS >= c0->fire_at) {
@@ -2251,7 +2272,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         if (c->fire_pending && !in->ready) c->fire_pending = 0; /* put away before it left: nothing is cast */
         if (c->fire_pending && c->t + SPELLFIRE_EPS >= c->fire_at) { /* SpellFire_Event of the release clip */
             c->fire_pending = 0;
-            if (mp >= cost) cast_release_ex(m, c, in, c->origin, c->dir, 0), c->fired++;
+            if (mp >= cost && location_ok(m, s, c->origin, c->dir)) cast_release_ex(m, c, in, c->origin, c->dir, 0), c->fired++;
             else { c->fizzled = 1; m->st.fizzles++; }
         }
         if (c->fire_pending || c->t + SPELLFIRE_EPS < c->fire_at) break;
@@ -2306,6 +2327,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         break;
     case OSK_MAGIC_ST_READY:
         if (!in->ready) { c->state = OSK_MAGIC_ST_IDLE; c->t = 0.f; break; }
+        if (!held && !location_ok(m, s, c->origin, c->dir)) { c->state = OSK_MAGIC_ST_IDLE; c->t = 0.f; break; }
         if (!held) { /* the release clip starts; the spell leaves at its SpellFire_Event */
             c->state = OSK_MAGIC_ST_RELEASE;
             c->t = 0.f;
@@ -2313,7 +2335,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
             c->fire_at = osk_magic_spellfire_delay(s);
             if (c->fire_at <= 0.f) { /* (no delay: this frame) */
                 c->fire_pending = 0;
-                if (mp >= cost) cast_release_ex(m, c, in, c->origin, c->dir, 0), c->fired++;
+                if (mp >= cost && location_ok(m, s, c->origin, c->dir)) cast_release_ex(m, c, in, c->origin, c->dir, 0), c->fired++;
                 else { c->fizzled = 1; m->st.fizzles++; }
             }
         }
@@ -2769,7 +2791,9 @@ static void update_projectiles(OskMagic *m, f32 dt) {
                 int placed = 0;
                 for (u32 k = 0; k < s->effect_count; k++) {
                     const OskMagicEffect *e = &s->effects[k];
-                    if (e->skipped || (e->asks && !e->gate.on) || !osk_magic_gate_open(m, &e->gate, pc, 1u, &none)) continue;
+                    if (e->skipped) continue; /* asked of the caster: nobody is where it lands (Durnehviir, the soul horse, Karstaag) */
+                    if (e->asks && m->hooks.holds ? !m->hooks.holds(m->hooks.user, e, pc, pc)
+                                                  : (e->asks && !e->gate.on) || !osk_magic_gate_open(m, &e->gate, pc, 1u, &none)) continue;
                     f32 km, kd;
                     dual_factors(m, s, e, p->dual, &km, &kd);
                     f32 mag = e->magnitude * km;

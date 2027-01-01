@@ -532,7 +532,27 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
         OskCmd cg = { .type = CMD_GAIN, .slot = (u8)slot, .gen = g.gen, .cache = -1, .stream = -1, .a = volume, .b = pan, .c = lpf };
         push(a, &cg);
     }
+    a->begun[a->begun_n++ % OSK_ARRAY_COUNT(a->begun)] = key;
     return (g.gen << 8) | (u32)slot;
+}
+
+u32 osk_audio_started(u64 *keys, u32 cap)
+{
+    const OskAudio *a = osk_audio_state;
+    if (!a)
+        return 0;
+    for (u32 i = 0; i < cap; i++)
+        keys[i] = i < a->begun_n && i < OSK_ARRAY_COUNT(a->begun) ? a->begun[(a->begun_n - 1u - i) % OSK_ARRAY_COUNT(a->begun)] : 0;
+    return a->begun_n;
+}
+
+u64 osk_audio_desc_key(const OskSoundDesc *d, u32 i)
+{
+    const OskAudio *a = osk_audio_state;
+    if (!a || !a->bank || !d || i >= d->file_count)
+        return 0;
+    const OskSoundBankHeader *h = (const OskSoundBankHeader *)a->bank;
+    return (u64)d->first_file + d->file_count > h->file_count ? 0 : ((const u64 *)(a->bank + h->file_offset))[d->first_file + i];
 }
 
 static void send_stop(OskAudio *a, u32 slot)

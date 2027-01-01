@@ -55,6 +55,7 @@ typedef struct OskHudInput {
     u8 dead;
     const char *back;             /* "Back" with its button at the bottom right: a follower is given orders. NULL: no */
     const char *prompt;           /* activation prompt ("~ Open door"), NULL none */
+    const char *leads_to;         /* "To Bleak Falls Barrow": an automatic door is near (SetLoadDoorInfo); shows while there is no prompt */
     const char *objective;        /* active quest objective line, NULL none */
     const char *enemy_name;       /* enemy health bar (last target hit), NULL none */
     f32 enemy_health;             /* 0..1 */
@@ -64,6 +65,7 @@ typedef struct OskHudInput {
     f32 shout;                    /* shout recharge 0..1 (T-HUD art only); has_shout = 0: drawn full */
     u8 has_shout;
     const char *location;         /* location name banner when entering (T-HUD art only), NULL none */
+    u8 location_quiet;            /* the place is known, but its banner is not shown now (a conversation) */
     const char *subtitle;         /* dialogue subtitle line, NULL none */
     const char *help;             /* Message.ShowAsHelpMessage text (centre left, mid screen), NULL none */
     f32 help_alpha;               /* its opacity 0..1 (the app fades it) */
@@ -212,9 +214,9 @@ int osk_hud_message(OskHud *h, const char *text);
 void osk_hud_on_message(void (*said)(const char *text)); /* (tests) hears each one */
 /* Only those messages (they stay up over the menus), added to the list. */
 void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o);
-/* T-HUD2: subtitle in the original box (text_subtitle): words wrapped to the box, the block bottom-aligned
+/* T-HUD2: subtitle in the original box (text_subtitle), the speaker's name in grey before it (who, NULL = none): words wrapped to the box, the block bottom-aligned
  * (SubtitleText.verticalAutoSize "bottom"). Returns the lines drawn, -1 without art. */
-int osk_hud_subtitle(OskHudList *o, const char *s);
+int osk_hud_subtitle(OskHudList *o, const char *who, const char *s);
 /* Issue #4: the HUD's size (compass, enemy bar, prompt, notes, messages; the meters stop at 1.3, where they would meet)
  * and the subtitles' (a larger baked font, wrapped to a box as much wider, up to 760 px), 1 = the original's. Process-wide. */
 #define OSK_HUD_SCALE_MAX 1.6f

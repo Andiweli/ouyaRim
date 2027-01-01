@@ -29,6 +29,7 @@
 #define OSK_TEXTAIL_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_TEXTAIL_MAGIC OSK_FOURCC('O', 'S', 'T', 'T')
 #define OSK_TEXTAIL_VERSION 1
@@ -73,5 +74,7 @@ typedef struct OskTexTailEntry {
     u32 src_data_offset; /* source OskTextureHeader.data_offset (start of level 0 in the source payload) */
 } OskTexTailEntry;
 OSK_STATIC_ASSERT(sizeof(OskTexTailEntry) == 48, "OskTexTailEntry size");
+
+#include <osk/le_end.h>
 
 #endif

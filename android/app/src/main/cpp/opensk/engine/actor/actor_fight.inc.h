@@ -89,6 +89,7 @@ static void guard_step(Actor *a, f32 dt) {
 /* The guard over the rest of the pose: all of it standing, from the spine up on the move. */
 static void guard_pose(Actor *a, AnimSet *S, OskAnimPose *pa, OskAnimPose *pb) {
     if (a->guard_w < 0.01f) return;
+    if (a->q_dir == 2 && a->qi_slot >= 0) return; /* half of a finishing move, a scene's clip: that is all of it, blocking or not when it began */
     const OskAnimClip *c = a->guard_hit > 0.f ? ft_clip(a, S, "blockhit") : NULL;
     f32 t = a->guard_hit;
     if (c && t >= c->duration) a->guard_hit = 0.f, c = NULL;
@@ -140,6 +141,6 @@ void osk_actors_as_foe(u32 ref, OskActorFoe *f) { /* what whom fights `ref` sees
     f->staggered = a->combat == 1 || a->knocked_down;
     f->swings = a->combat == 3 ? a->tactic == OSK_TACTIC_POWER_ATTACK ? 2 : 1 : 0;
     f->blocking = (u8)guard_up(a), f->in_water = a->swimming;
-    f->melee = !(a->arm_kind == AK_BOW && !a->by_hand);
+    f->melee = !(SHOOTS(a->arm_kind) && !a->by_hand);
     f->radius = body_of(a)->radius * a->scale;
 }

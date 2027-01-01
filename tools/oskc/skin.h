@@ -79,6 +79,8 @@ struct SkinResult {
 
 bool build_skinned_mesh(const NifFile &nif, const std::string &norm_path, const SkinOptions &opt, SkinResult &out,
                         std::string &err);
+// The node the model hangs on: its "Prn" string ("" = none).
+std::string hung_on(const NifFile &nif, const u8 *data, size_t size);
 bool convert_skinned_nif(const u8 *data, size_t size, const std::string &norm_path, const SkinOptions &opt,
                          SkinResult &out, std::string &err);
 // Structural validation of a skinned OSKM (validate_oskm + skin section). Empty string when valid.

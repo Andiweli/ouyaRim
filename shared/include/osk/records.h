@@ -26,6 +26,7 @@
  *   'EDHX' key_kind = OSK_REC_KEY_EDID_HASH (osk_rec_edid_hash), row = u32 form id (collisions: first wins,
  *          count reported by the converter; resolve with 'EDID' when it matters)
  *   'FDIR' key = form id, row = u32 table fourcc (which table holds the form)
+ *   'BTYP' key = form id, row = u32 record type of a placed base no table holds: DOOR ACTI FURN MSTT TREE FLOR TACT APPA IDLM
  *   'GMST' key_kind = OSK_REC_KEY_EDID_HASH (game settings are looked up by name)
  */
 #ifndef OSK_RECORDS_FORMAT_H

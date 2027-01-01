@@ -11,7 +11,8 @@ void main() {
     for (uint t = 0u; t < pc.num_tiles; t++) {
         uint cv = ind_vis[t].vertexCount;
         ind_vis[t].firstVertex = sv;
-        ind_vis[t].instanceCount = (cv > 0u) ? 1u : 0u;
+        ind_vis[t].instanceCount = 1u;
+        ind_vis[t].vertexCount = 0u; // (counted again as the triangles are taken over)
         sv += cv;
     }
     if (sv > pc.capv) {

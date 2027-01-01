@@ -147,8 +147,8 @@ static int cmd_fpcam(const HkxBsa &bsa, const char *out, std::vector<std::string
 // The ways the cameras go that show a finishing move (a NIF each, Camera Shot records): the same payload as fpcam, where the camera
 // is and how it is turned; "<path>#fov": x is half the picture's height one unit ahead.
 static int cmd_killcam(const char *meshes_bsa, const char *out, const std::vector<std::string> &list) {
-    oska::BsaArchive ar;
-    if (!ar.open(meshes_bsa)) { std::fprintf(stderr, "cannot read %s\n", meshes_bsa); return 1; }
+    oska::BsaSet ar;
+    if (!ar.open_with_plugins(meshes_bsa)) { std::fprintf(stderr, "cannot read %s\n", meshes_bsa); return 1; }
     const f32 hz = 30.f;
     std::map<u64, std::vector<f32>> tracks;
     for (const std::string &name : list) {
@@ -158,7 +158,7 @@ static int cmd_killcam(const char *meshes_bsa, const char *out, const std::vecto
         std::string err;
         oska::NifFile nif;
         oska::NifParseOptions po;
-        if (!f || !ar.extract(*f, d, &err) || !oska::nif_parse(d.data(), d.size(), po, nif, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+        if (!f || !ar.extract(path, d, &err) || !oska::nif_parse(d.data(), d.size(), po, nif, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
         const oska::seq::File file{d, nif};
         oska::seq::Track move;
         oska::NifShaderAnim fov;
@@ -239,7 +239,7 @@ static int usage() {
                  "usage: osk-anim list <bsa> [prefix]\n"
                  "       osk-anim dump <bsa> <path.hkx>\n"
                  "       osk-anim convert <bsa> <out.osk> <report.txt> [list.txt] [--meshes <Meshes.bsa>] [--skip-pak <base.osk>]\n"
-                 "           [--base <bsa the skeletons are in>]\n"
+                 "           [--base <bsa the skeletons are in>] [--patched]\n"
                  "       osk-anim tails <bsa> <out.osk> <pak with the body clips>...\n"
                  "       osk-anim builtin-list [all|sets]\n");
     return 2;
@@ -318,7 +318,8 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "killcam") && argc >= 5) return cmd_killcam(argv[2], argv[3], std::vector<std::string>(argv + 4, argv + argc));
     HkxBsa bsa;
     std::string err;
-    if (!bsa.open(argv[2], &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    const bool patched = std::any_of(argv + 2, argv + argc, [](const char *a) { return !std::strcmp(a, "--patched"); });
+    if (!bsa.open(argv[2], &err, patched)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     if (cmd == "list") {
         std::string prefix = argc > 3 ? hkx_norm_path(argv[3]) : std::string();
         for (auto &f : bsa.files())
@@ -401,6 +402,7 @@ int main(int argc, char **argv) {
             if (a == "--meshes" && i + 1 < argc) ex.meshes_bsa = argv[++i];
             else if (a == "--skip-pak" && i + 1 < argc) ex.skip_pak = argv[++i];
             else if (a == "--base" && i + 1 < argc) ex.base_bsa = argv[++i];
+            else if (a == "--patched") continue;
             else if (!list && a.compare(0, 2, "--") != 0) list = argv[i];
             else return usage();
         }

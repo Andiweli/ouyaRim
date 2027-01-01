@@ -1,5 +1,6 @@
 // Host tests for the environment converter and runtime. Every ESM byte is built here.
 #include "env/env.h"
+#include "env/roof_map.h"
 #include "env_convert.h"
 
 #include <cmath>
@@ -703,6 +704,44 @@ static void test_eye_adaptation(OskEnv &e) {
     CHECK_NEAR(e.adapt_luma, 0.72, 1e-4);
 }
 
+// ---------------- roofs over rain (issue #248) ----------------
+static int g_rays = 0;
+/* one roof: x 0..480, y 0..480, 300 high */
+static int one_roof(void *, const f32 from[3], f32 down, f32 *z) {
+    g_rays++;
+    if (from[0] < 0.f || from[0] > 480.f || from[1] < 0.f || from[1] > 480.f || from[2] < 300.f || from[2] - down > 300.f) return 0;
+    *z = 300.f;
+    return 1;
+}
+static f32 roof_at(const OskRoofMap &m, f32 x, f32 y) { return osk_roof_top(&m, osk_roof_square(x), osk_roof_square(y)); }
+static void test_roof_map() {
+    static OskRoofMap m; /* zeroed, as calloc gives it */
+    const f32 cam[3] = {100.f, 100.f, 60.f};
+    CHECK(roof_at(m, 100.f, 100.f) == OSK_ROOF_OPEN); /* nothing known: it rains */
+    CHECK(osk_roof_update(&m, cam, 1000.f, 1u, one_roof, nullptr) == 1u);
+    CHECK_NEAR(roof_at(m, 100.f, 100.f), 300.0, 1e-3); /* the camera's own square comes first */
+    CHECK(m.roofs == 1u);
+    for (int i = 0; i < 400; i++) CHECK(osk_roof_update(&m, cam, 1000.f, 6u, one_roof, nullptr) <= 6u);
+    /* under the roof nothing falls, beyond it it does, on every side */
+    CHECK_NEAR(roof_at(m, 10.f, 470.f), 300.0, 1e-3);
+    CHECK(roof_at(m, -30.f, 100.f) == OSK_ROOF_OPEN && roof_at(m, 100.f, -30.f) == OSK_ROOF_OPEN);
+    CHECK(roof_at(m, 600.f, 100.f) == OSK_ROOF_OPEN && roof_at(m, 100.f, 600.f) == OSK_ROOF_OPEN);
+    /* standing still costs next to nothing once all is known */
+    g_rays = 0;
+    for (int i = 0; i < 60; i++) osk_roof_update(&m, cam, 1000.f, 6u, one_roof, nullptr);
+    CHECK(g_rays < 60);
+    /* a map's width away the same places of the array are other squares of the world */
+    const f32 far_x = 100.f + OSK_ROOF_CELL * (f32)OSK_ROOF_N;
+    CHECK(roof_at(m, far_x, 100.f) == OSK_ROOF_OPEN);
+    const f32 cam2[3] = {far_x, 100.f, 60.f};
+    osk_roof_update(&m, cam2, 1000.f, 1u, one_roof, nullptr);
+    CHECK(roof_at(m, far_x, 100.f) == OSK_ROOF_OPEN && roof_at(m, 100.f, 100.f) == OSK_ROOF_OPEN); /* its place is taken */
+    osk_roof_update(&m, cam, 1000.f, 1u, one_roof, nullptr);
+    CHECK_NEAR(roof_at(m, 100.f, 100.f), 300.0, 1e-3); /* and found again on the way back */
+    osk_roof_reset(&m);
+    CHECK(m.roofs == 0u && roof_at(m, 100.f, 100.f) == OSK_ROOF_OPEN);
+}
+
 int main() {
     esm::LoadOrder lo;
     std::string err;
@@ -731,6 +770,7 @@ int main() {
     test_moons(e);
     test_interior(e);
     test_eye_adaptation(e);
+    test_roof_map();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

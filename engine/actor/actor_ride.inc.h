@@ -73,17 +73,24 @@ static int ride_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAnimP
     return sum > 0.f;
 }
 
+/* A dragon's: "NPC Saddlebone" hangs on its neck (Dragonborn's actors/dragon/character assets/skeleton.nif; its animation skeleton has
+ * none, so neither have our clips). */
+static const f32 k_dragon_saddle[12] = {0.0099f, 0.9972f, -0.0735f, 36.634f, -0.0081f, -0.0735f, -0.9973f, -38.888f, -0.9999f, 0.0105f, 0.0073f, -2.33f};
+
 /* The saddle as drawn this frame, where the horse stands and the way it faces taken off (rows x y z: right, ahead, up). */
 int osk_actors_saddle(u32 ref, f32 out[12]) {
     const Actor *a = find_actor(ref);
     if (!a || !a->active || !a->model_valid) return 0;
     AnimSet *S = &G.sets[a->set];
     if (!S->saddle_bone) {
-        const int b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SaddleBone"));
+        int b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SaddleBone"));
+        if (b < 0 && S->set_flags & OSK_ASET_DRAGON) b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Neck4"));
         S->saddle_bone = (s16)(b < 0 ? -1 : b);
     }
     if (S->saddle_bone < 0) return 0;
-    const f32 *m = a->model[S->saddle_bone], c = cosf(a->lean[0]), s = sinf(a->lean[0]);
+    f32 on[12];
+    if (S->set_flags & OSK_ASET_DRAGON) mat34_mul(a->model[S->saddle_bone], k_dragon_saddle, on);
+    const f32 *m = S->set_flags & OSK_ASET_DRAGON ? on : a->model[S->saddle_bone], c = cosf(a->lean[0]), s = sinf(a->lean[0]);
     for (int k = 0; k < 4; k++) {
         const f32 z = k == 3 ? a->scale : 1.f;
         out[k] = z * m[k];

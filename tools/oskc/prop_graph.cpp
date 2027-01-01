@@ -19,11 +19,17 @@ std::string lower(std::string s) {
     return s;
 }
 
-// Fields of the 32-bit layout (Skyrim's files of 2011).
-enum : u32 { NODE_NAME = 32, GENERATOR = 40, SM_START = 56, ST_ENTER = 40, ST_TO = 48, ST_PLAYS = 52, ST_ID = 60, TO_EVENT = 40, TO_STATE = 44, TO_FLAGS = 58, TO_SIZE = 60 };
+// Where the fields lie: Skyrim's files of 2011 have 32-bit pointers, the Special Edition's 64-bit ones.
+struct Layout {
+    u32 ptr, body /* behind hkReferencedObject */, event /* of an array of events: {id, payload} */;
+    u32 GENERATOR, SM_START, ST_ENTER, ST_EXIT, ST_TO, ST_PLAYS, ST_ID, TO_EFFECT, TO_EVENT, TO_STATE, TO_FLAGS, TO_SIZE;
+    u32 BLEND_SECONDS /* hkbBlendingTransitionEffect */, BYE_EVENT, BYE_PAYLOAD /* BSEventOnDeactivateModifier */;
+    // hkbClipGenerator: its animation is where a BGSGamebryoSequenceGenerator has its clip (GENERATOR).
+    u32 CLIP_TRIGGERS, CLIP_FROM, CLIP_SPEED, CLIP_AT, CLIP_MODE, TRIGGER_SIZE;
+};
+constexpr Layout kLayout32 = {4, 8, 8, 40, 56, 40, 44, 48, 52, 60, 32, 40, 44, 58, 60, 44, 44, 48, 44, 56, 60, 68, 74, 16};
+constexpr Layout kLayout64 = {8, 16, 16, 72, 104, 64, 72, 80, 88, 104, 32, 48, 52, 66, 72, 80, 80, 88, 80, 96, 100, 108, 114, 32};
 enum : u32 { ALLOW_SELF = 512 };
-// hkbClipGenerator: its animation is where a BGSGamebryoSequenceGenerator has its clip (GENERATOR).
-enum : u32 { CLIP_TRIGGERS = 44, CLIP_FROM = 56, CLIP_SPEED = 60, CLIP_AT = 68, CLIP_MODE = 74, TRIGGER_SIZE = 16 };
 
 struct Graph {
     const HkxPack &pk;
@@ -32,15 +38,20 @@ struct Graph {
     const char *plays_what = "BGSGamebryoSequenceGenerator";
     std::map<u32, u32> node{}; // state object -> its place in out
     std::vector<u32> gen{};    // the generators whose clips are in out
-    struct To { std::string event; s32 state; u32 flags; };
+    struct To { std::string event; s32 state; u32 flags; f32 blend; };
+    const Layout &L = pk.ptr_size() == 8 ? kLayout64 : kLayout32;
 
     bool is(u32 o, const char *cls) const { const char *c = pk.class_of(o); return c && !std::strcmp(c, cls); }
     std::string event(s32 id) const { return id >= 0 && (size_t)id < events.size() ? events[(size_t)id] : std::string(); }
     std::vector<To> tos(u32 list) const {
         std::vector<To> r;
         u32 d = 0, n = 0;
-        if (!list || !is(list, "hkbStateMachineTransitionInfoArray") || !pk.array(list + 8, d, n)) return r;
-        for (u32 i = 0; i < n; i++) r.push_back({event(pk.s32_at(d + i * TO_SIZE + TO_EVENT)), pk.s32_at(d + i * TO_SIZE + TO_STATE), pk.u16_at(d + i * TO_SIZE + TO_FLAGS)});
+        if (!list || !is(list, "hkbStateMachineTransitionInfoArray") || !pk.array(list + L.body, d, n)) return r;
+        for (u32 i = 0; i < n; i++) {
+            const u32 fx = pk.ptr(d + i * L.TO_SIZE + L.TO_EFFECT);
+            r.push_back({event(pk.s32_at(d + i * L.TO_SIZE + L.TO_EVENT)), pk.s32_at(d + i * L.TO_SIZE + L.TO_STATE), pk.u16_at(d + i * L.TO_SIZE + L.TO_FLAGS),
+                         fx && is(fx, "hkbBlendingTransitionEffect") ? pk.f32_at(fx + L.BLEND_SECONDS) : 0.f});
+        }
         return r;
     }
     // The clips and machines a state plays (through blenders and the like), in the file's order.
@@ -53,33 +64,55 @@ struct Graph {
             const char *c = k ? pk.class_of(k) : nullptr;
             if (c && !std::strstr(c, "Transition") && !std::strstr(c, "EventProperty") && !std::strstr(c, "VariableBinding")) plays(k, clips, machines, seen);
             u32 d = 0, n = 0; // the children of a blender: an array of pointers
-            if (!k && at + 12 <= e && pk.array(at, d, n) && n && n < 256)
-                for (u32 i = 0; i < n; i++) if (const u32 q = pk.ptr(d + i * 4)) if (const char *qc = pk.class_of(q); qc && !std::strstr(qc, "StateInfo")) plays(q, clips, machines, seen);
+            if (!k && at + L.ptr + 8 <= e && pk.array(at, d, n) && n && n < 256)
+                for (u32 i = 0; i < n; i++) if (const u32 q = pk.ptr(d + i * L.ptr)) if (const char *qc = pk.class_of(q); qc && !std::strstr(qc, "StateInfo")) plays(q, clips, machines, seen);
         }
     }
     struct Machine { std::map<s32, u32> states; std::vector<To> wild; s32 start; };
     Machine machine(u32 m) const {
         Machine r;
-        r.start = pk.s32_at(m + SM_START);
-        for (u32 at = m + GENERATOR, e = pk.object_end(m); at + 4 <= e; at += 4) {
+        r.start = pk.s32_at(m + L.SM_START);
+        for (u32 at = m + L.GENERATOR, e = pk.object_end(m); at + 4 <= e; at += 4) {
             u32 d = 0, n = 0;
             if (const u32 k = pk.ptr(at); k && is(k, "hkbStateMachineTransitionInfoArray")) r.wild = tos(k);
-            else if (!k && at + 12 <= e && pk.array(at, d, n) && n < 1024)
-                for (u32 i = 0; i < n; i++) if (const u32 s = pk.ptr(d + i * 4); s && is(s, "hkbStateMachineStateInfo")) r.states.emplace(pk.s32_at(s + ST_ID), s);
+            else if (!k && at + L.ptr + 8 <= e && pk.array(at, d, n) && n < 1024)
+                for (u32 i = 0; i < n; i++) if (const u32 s = pk.ptr(d + i * L.ptr); s && is(s, "hkbStateMachineStateInfo")) r.states.emplace(pk.s32_at(s + L.ST_ID), s);
         }
         return r;
     }
     void inside(u32 state, std::vector<u32> &clips, std::vector<u32> &machines) const {
         std::set<u32> seen;
-        plays(pk.ptr(state + ST_PLAYS), clips, machines, seen);
+        plays(pk.ptr(state + L.ST_PLAYS), clips, machines, seen);
+    }
+    std::string said(u32 id_at, u32 payload_at) const {
+        std::string e = event(pk.s32_at(id_at));
+        const u32 p = pk.ptr(payload_at);
+        if (p && is(p, "hkbStringEventPayload")) e += "." + pk.str(p + L.body);
+        return e;
+    }
+    void says(u32 list, std::vector<std::string> &to) const { // all of an array of events
+        u32 d = 0, n = 0;
+        if (!list || !is(list, "hkbStateMachineEventPropertyArray") || !pk.array(list + L.body, d, n)) return;
+        for (u32 i = 0; i < n; i++) if (const std::string e = said(d + i * L.event, d + i * L.event + L.ptr); !e.empty()) to.push_back(e);
+    }
+    void byes(u32 o, std::vector<std::string> &to, std::set<u32> &seen) const { // the modifiers that speak when a state goes
+        if (!o || !seen.insert(o).second || is(o, "hkbStateMachine")) return;
+        if (is(o, "BSEventOnDeactivateModifier"))
+            if (const std::string e = said(o + L.BYE_EVENT, o + L.BYE_PAYLOAD); !e.empty()) to.push_back(e);
+        for (u32 at = o, e = pk.object_end(o); at + 4 <= e; at += 4) {
+            u32 d = 0, n = 0;
+            if (const u32 k = pk.ptr(at); k) { if (pk.class_of(k)) byes(k, to, seen); }
+            else if (at + L.ptr + 8 <= e && pk.array(at, d, n) && n && n < 256)
+                for (u32 i = 0; i < n; i++) if (const u32 q = pk.ptr(d + i * L.ptr)) if (pk.class_of(q)) byes(q, to, seen);
+        }
     }
     std::string sound(u32 list) const {
         u32 d = 0, n = 0;
-        if (!list || !is(list, "hkbStateMachineEventPropertyArray") || !pk.array(list + 8, d, n)) return "";
+        if (!list || !is(list, "hkbStateMachineEventPropertyArray") || !pk.array(list + L.body, d, n)) return "";
         for (u32 i = 0; i < n; i++) {
-            std::string e = event(pk.s32_at(d + i * 8));
-            const u32 p = pk.ptr(d + i * 8 + 4);
-            if (p && is(p, "hkbStringEventPayload")) e += "." + pk.str(p + 8);
+            std::string e = event(pk.s32_at(d + i * L.event));
+            const u32 p = pk.ptr(d + i * L.event + L.ptr);
+            if (p && is(p, "hkbStringEventPayload")) e += "." + pk.str(p + L.body);
             if (!lower(e).compare(0, 10, "soundplay.") && e.size() > 10) return e;
         }
         return "";
@@ -92,13 +125,18 @@ struct Graph {
                 std::vector<u32> clips, machines;
                 inside(s.second, clips, machines);
                 std::vector<std::string> with;
-                for (u32 k : clips) with.push_back(pk.str(k + GENERATOR));
+                for (u32 k : clips) with.push_back(pk.str(k + L.GENERATOR));
                 with.insert(with.end(), beside.begin(), beside.end());
                 if (depth < 8) for (u32 k : machines) collect(k, depth + 1, first && start, with);
                 if (clips.empty() || with[0].empty() || (!machines.empty() && has(machines)) || node.count(s.second)) continue;
                 PropGraphState o;
                 o.beside.assign(with.begin() + 1, with.end());
-                o.clip = with[0], o.sound = sound(pk.ptr(s.second + ST_ENTER)), o.start = first && start;
+                o.clip = with[0], o.sound = sound(pk.ptr(s.second + L.ST_ENTER)), o.start = first && start;
+                says(pk.ptr(s.second + L.ST_ENTER), o.hello);
+                if (const auto x = std::find(o.hello.begin(), o.hello.end(), o.sound); x != o.hello.end()) o.hello.erase(x);
+                says(pk.ptr(s.second + L.ST_EXIT), o.bye);
+                std::set<u32> seen;
+                byes(pk.ptr(s.second + L.ST_PLAYS), o.bye, seen);
                 node[s.second] = (u32)out.size();
                 out.push_back(o), gen.push_back(clips[0]);
             }
@@ -126,14 +164,19 @@ struct Graph {
         for (const auto &x : w) if (lower(x.first) == lower(e)) return;
         w.emplace_back(e, (u32)to);
     }
+    int into(u32 state, f32 blend) { // where a way leads to, which takes that long
+        const int e = entry(state, 0);
+        if (e >= 0) out[(size_t)e].blend = std::max(out[(size_t)e].blend, blend);
+        return e;
+    }
     void link(u32 m, const Way &outer, int depth) {
         const Machine q = machine(m);
         for (const auto &s : q.states) {
             Way w;
-            for (const To &t : tos(pk.ptr(s.second + ST_TO)))
-                if (const auto x = q.states.find(t.state); x != q.states.end()) add(w, t.event, entry(x->second, 0));
+            for (const To &t : tos(pk.ptr(s.second + L.ST_TO)))
+                if (const auto x = q.states.find(t.state); x != q.states.end()) add(w, t.event, into(x->second, t.blend));
             for (const To &t : q.wild)
-                if (const auto x = q.states.find(t.state); x != q.states.end() && (t.state != s.first || t.flags & ALLOW_SELF)) add(w, t.event, entry(x->second, 0));
+                if (const auto x = q.states.find(t.state); x != q.states.end() && (t.state != s.first || t.flags & ALLOW_SELF)) add(w, t.event, into(x->second, t.blend));
             for (const auto &x : outer) add(w, x.first, (int)x.second);
             const auto n = node.find(s.second);
             if (n != node.end()) { out[n->second].to = w; continue; }
@@ -168,7 +211,6 @@ template <class F> static bool with_graph(const BsaSet &bsa, const std::string &
         if (!bsa.extract(f, d, &err) || !p.parse(d, &err)) { report = f + ": " + err; continue; }
         const std::vector<u32> names = p.of_class("hkbBehaviorGraphStringData"), graph = p.of_class("hkbBehaviorGraph"), machines = p.of_class("hkbStateMachine");
         if (names.empty() || machines.empty()) continue;
-        if (p.ptr_size() != 4) { report = f + ": not a 32-bit file"; continue; }
         std::vector<PropGraphState> none;
         Graph look{p, none, {}};
         u32 root = 0; // the one no other holds
@@ -177,7 +219,7 @@ template <class F> static bool with_graph(const BsaSet &bsa, const std::string &
         if (!root) { report = f + ": no root"; continue; }
         std::vector<std::string> events;
         u32 at = 0, n = 0;
-        if (p.array(names[0] + 8, at, n)) for (u32 i = 0; i < n; i++) events.push_back(p.str(at + i * 4));
+        if (p.array(names[0] + look.L.body, at, n)) for (u32 i = 0; i < n; i++) events.push_back(p.str(at + i * look.L.ptr));
         return then(p, events, root);
     }
     return false;
@@ -205,17 +247,17 @@ bool havok_graph(const BsaSet &bsa, const std::string &project, HavokGraph &out,
         g.collect(root, 0, true, {});
         g.link(root, {}, 0);
         for (size_t i = 0; i < st.size(); i++) {
-            const u32 o = g.gen[i], mode = p.u8_at(o + CLIP_MODE);
+            const u32 o = g.gen[i], mode = p.u8_at(o + g.L.CLIP_MODE);
             HavokState h;
-            h.clip = dir + lower(st[i].clip), h.start = st[i].start, h.to = st[i].to, h.sound = st[i].sound;
-            h.from = p.f32_at(o + CLIP_FROM), h.speed = p.f32_at(o + CLIP_SPEED), h.held = mode == 2, h.loops = mode == 1, h.at = p.f32_at(o + CLIP_AT);
+            h.clip = dir + lower(st[i].clip), h.start = st[i].start, h.to = st[i].to, h.sound = st[i].sound, h.blend = st[i].blend, h.hello = st[i].hello, h.bye = st[i].bye;
+            h.from = p.f32_at(o + g.L.CLIP_FROM), h.speed = p.f32_at(o + g.L.CLIP_SPEED), h.held = mode == 2, h.loops = mode == 1, h.at = p.f32_at(o + g.L.CLIP_AT);
             u32 d = 0, n = 0;
-            if (const u32 t = p.ptr(o + CLIP_TRIGGERS); t && p.array(t + 8, d, n))
+            if (const u32 t = p.ptr(o + g.L.CLIP_TRIGGERS); t && p.array(t + g.L.body, d, n))
                 for (u32 k = 0; k < n; k++) {
-                    const u32 q = p.ptr(d + k * TRIGGER_SIZE + 8);
-                    std::string e = g.event(p.s32_at(d + k * TRIGGER_SIZE + 4));
-                    if (q && g.is(q, "hkbStringEventPayload")) e += "." + p.str(q + 8);
-                    h.says.push_back({p.f32_at(d + k * TRIGGER_SIZE), p.u8_at(d + k * TRIGGER_SIZE + 12) != 0, e});
+                    const u32 q = p.ptr(d + k * g.L.TRIGGER_SIZE + 2 * g.L.ptr);
+                    std::string e = g.event(p.s32_at(d + k * g.L.TRIGGER_SIZE + g.L.ptr));
+                    if (q && g.is(q, "hkbStringEventPayload")) e += "." + p.str(q + g.L.body);
+                    h.says.push_back({p.f32_at(d + k * g.L.TRIGGER_SIZE), p.u8_at(d + k * g.L.TRIGGER_SIZE + 3 * g.L.ptr) != 0, e});
                 }
             out.state.push_back(h);
         }

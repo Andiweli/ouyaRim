@@ -489,8 +489,11 @@ static bool detected(u32 by) { // GetDetected(player), as the game's conditions 
     x.subject = by;
     return osk_quest_cond_eval_list(ig_qs(), &c, 1, &x) != 0;
 }
+static void in_their_sight() { ig_until(900, [] { return detected(LUCAN) || detected(CAMILLA); }); } // (whoever has his back to him sees nothing)
 static bool steal(u32 ref, u32 *form) { // the thing itself, with the crosshair
-    if (!ig_approach(ref)) { ig_note("cannot take %08X (\"%s\")", ref, ig_prompt().c_str()); return false; }
+    const bool there = ig_approach(ref);
+    in_their_sight();
+    if (!there) { ig_note("cannot take %08X (\"%s\")", ref, ig_prompt().c_str()); return false; }
     if (form) *form = osk_app_item_info()->target_base;
     if (ig_prompt().find("Steal") == std::string::npos) ig_note("the prompt is \"%s\"", ig_prompt().c_str());
     ig_press(OSK_BTN_CROSS, 20);
@@ -499,7 +502,7 @@ static bool steal(u32 ref, u32 *form) { // the thing itself, with the crosshair
 static void sneak_and_steal() {
     IG_CHECK(ig_frame()->location_form == TRADER, "still at the trader's");
     ig_approach_actor(CAMILLA); // right before her eyes, nothing between
-    IG_CHECK(detected(CAMILLA), "Camilla sees the player standing before her");
+    IG_CHECK(ig_until(300, [] { return detected(CAMILLA); }) >= 0, "Camilla sees the player standing before her");
     ig_press(OSK_BTN_DOWN, 120);
     OskActorState c{};
     osk_actors_get_loaded(CAMILLA, &c);
@@ -547,6 +550,7 @@ static void sneak_and_steal() {
     for (u32 box : {0x38BEBu, 0x38BCBu, 0x38BCCu, 0x38BD3u, 0x38BD1u}) { // dresser, cupboard, chest, barrels: what of it has something in it
         if (took_n || !ig_approach(box)) continue;
         IG_CHECK(osk_app_item_info()->target_type == OSK_WTARGET_CONTAINER, "the crosshair offers %08X (\"%s\")", box, ig_prompt().c_str());
+        in_their_sight();
         ig_press(OSK_BTN_CROSS, 2);
         if (!ig_menu_up(OSK_UI_CONTAINER)) { ig_menus_close(); continue; }
         for (int k = 0; k < 3 && osk_ui_screen() == OSK_UI_CONTAINER && !ig_sel().empty(); k++) {

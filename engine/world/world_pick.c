@@ -186,7 +186,7 @@ int osk_world_pick_ref(const f32 origin[3], const f32 dir[3], f32 max_dist, u32 
             f32 pos[3], rot[3];
             if ((v.bits[0] && v.bits[0][ri >> 5] >> (ri & 31u) & 1u) || (v.bits[1] && v.bits[1][ri >> 5] >> (ri & 31u) & 1u)) continue;
             const OskCellRef *ref = &v.cell->refs[ri];
-            if ((ref->flags & OSK_REFF_PERSISTENT) && w_script_moved(ref->form_id, pos, rot)) continue;
+            if (w_script_moved(ref->form_id, pos, rot)) continue;
             try_at(&p, v.cell, ri, ref_mesh_key(v.cell, ri), w_ref_mesh(v.cell->id, ri), ref->world, ref->sphere);
         }
     }

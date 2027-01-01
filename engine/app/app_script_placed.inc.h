@@ -2,7 +2,8 @@
  * trophies, notes, critters, summoning lights, campfires. The quest system knows where each is; here the near ones are
  * drawn, with their particles, items lie on what is below, and the crosshair finds them. Actors, explosions and hazards have
  * their own ways in. Part of app.c (its statics). */
-#define SPL_MAX 48
+#define SPL_MAX 400            /* Hearthfire's library takes 362 books */
+#define SPL_SPECK 0.006f       /* so small a part of its distance: a book across the hall, three pixels */
 #define SPL_LOOK 128           /* looked at in a frame: many are markers */
 #define SPL_ARTS 12            /* of them with a model that has particles or lights: fx_art has 48 for everything */
 #define SPL_RANGE 4096.f
@@ -15,6 +16,8 @@ typedef struct ScriptPlaced {
     f32 m[12];
     u8 type, kind;             /* OSK_WTARGET_*, OskItemKind / OSK_WUSE_* */
     u8 fall;                   /* frames left to find what it rests on */
+    u8 hangs;                  /* its rack knows of it */
+    u8 picked;                 /* a plant without its crop */
 } ScriptPlaced;
 static struct { ScriptPlaced e[SPL_MAX]; u32 arts, world, cell, at; int all; } s_spl;
 
@@ -46,6 +49,20 @@ static u64 spl_key(u32 base) { /* its model, 0 = nothing to be seen (a marker): 
     if (r) key = (u64)r->model_key_hi << 32 | r->model_key_lo;
     return key && osk_art_has(key) ? key : 0;
 }
+/* A plant that was picked (Hearthfire's gardens grow theirs so) stands there without its crop, and nobody finds anything on it. */
+static void spl_picked(ScriptPlaced *p) {
+    const u64 bare = p->key ^ OSK_PICKED_KEY;
+    osk_witems_stands(p->t.ref);
+    p->picked = 1;
+    OskResMesh res = p->res && osk_art_has(bare) ? osk_res_mesh_acquire(bare, 1e5f) : 0;
+    if (!res) return;
+    osk_res_release(p->res);
+    p->res = res;
+}
+/* Taken, and nothing of it is left: an item, a purse. */
+static int spl_gone(u32 ref, u8 type, u8 kind) {
+    return (type == OSK_WTARGET_ITEM || (type == OSK_WTARGET_USE && kind == OSK_WUSE_PICKUP)) && osk_witems_is_taken(ref);
+}
 static void spl_new(ScriptPlaced *p, const OskQuestThing *t) {
     memset(p, 0, sizeof *p);
     p->t = *t;
@@ -57,7 +74,7 @@ static void spl_new(ScriptPlaced *p, const OskQuestThing *t) {
     if (osk_particles_fx_has(p->key)) {
         if (s_spl.arts < SPL_ARTS && (p->art = osk_art_start(p->key, p->m, 0.f, NULL)) != 0) s_spl.arts++;
     } else p->res = osk_res_mesh_acquire(p->key, 1e5f);
-    p->fall = p->type == OSK_WTARGET_ITEM && p->res ? 60 : 0;
+    p->fall = p->type == OSK_WTARGET_ITEM && p->res && !t->hung ? 60 : 0;
     prop_pad_placed(t->ref, t->base, p->key, p->m, 1);
     if (p->type != OSK_WTARGET_ITEM) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){osk_quest_app_sys()}, osk_quest_vm(osk_quest_app_sys()), t->ref, 0); /* its scripts begin with it */
     OSK_LOGI("app: script-placed %08x of %08x at %.0f %.0f %.0f: %s", (unsigned)t->ref, (unsigned)t->base, (double)t->pos[0], (double)t->pos[1], (double)t->pos[2],
@@ -116,18 +133,25 @@ static void spl_frame(OskAppFrame *F, u32 world, u32 cell) {
             if (!osk_quest_dynamic_thing(qs, p->t.ref, world, cell, &t)) { spl_free(p); continue; }
         } else t = p->t;
         const f32 far[3] = {t.pos[0] - A.player.pos[0], t.pos[1] - A.player.pos[1], t.pos[2] - A.player.pos[2]};
-        if ((p->type == OSK_WTARGET_ITEM && osk_witems_is_taken(t.ref)) || far[0] * far[0] + far[1] * far[1] + far[2] * far[2] > SPL_RANGE * SPL_RANGE * 1.2f) { spl_free(p); continue; }
+        if (spl_gone(t.ref, p->type, p->kind) || far[0] * far[0] + far[1] * far[1] + far[2] * far[2] > SPL_RANGE * SPL_RANGE * 1.2f) { spl_free(p); continue; }
         const int moved = memcmp(t.pos, p->t.pos, sizeof t.pos + sizeof t.rot + sizeof t.scale) != 0;
-        if (moved) p->t = t, p->fall = 0, spl_matrix(&t, p->m); /* a script has it: it stays where that puts it */
+        if (moved) p->t = t, p->fall = p->hangs = 0, spl_matrix(&t, p->m); /* a script has it: it stays where that puts it */
         if (p->fall) spl_rest(p);
+        if (t.hung && !p->hangs) p->hangs = (u8)prop_pad_hung(t.hung, t.ref);
         if (p->art && moved) osk_art_move(p->art, p->m);
+        if (p->type == OSK_WTARGET_USE && p->kind == OSK_WUSE_PLANT && !p->picked && osk_witems_is_taken(t.ref)) spl_picked(p);
         if (!p->res) continue;
         const OskResSubmeshInfo *subs = NULL;
         u32 n = 0;
         const OskGpuMesh g = osk_res_mesh_draw_info(p->res, &subs, &n, NULL);
         osk_res_touch(p->res, 1e5f);
         f32 b[4];
-        if (!g || (spl_sphere(p, b) && (b[0] - F->view.cam_pos[0]) * F->view.view[8] + (b[1] - F->view.cam_pos[1]) * F->view.view[9] + (b[2] - F->view.cam_pos[2]) * F->view.view[10] > b[3] + 64.f)) continue; /* behind the camera */
+        if (!g) continue;
+        if (spl_sphere(p, b)) {
+            const f32 c[3] = {b[0] - F->view.cam_pos[0], b[1] - F->view.cam_pos[1], b[2] - F->view.cam_pos[2]};
+            if (c[0] * F->view.view[8] + c[1] * F->view.view[9] + c[2] * F->view.view[10] > b[3] + 64.f) continue; /* behind the camera */
+            if (b[3] * b[3] < SPL_SPECK * SPL_SPECK * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2])) continue;
+        }
         f32 *w = F->draws.items ? (f32 *)osk_frame_alloc(12 * sizeof(f32), 16) : NULL;
         if (!w) continue;
         memcpy(w, p->m, sizeof p->m);
@@ -143,7 +167,7 @@ static void spl_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 wall, Os
     for (u32 i = 0; i < SPL_MAX; i++) {
         const ScriptPlaced *p = &s_spl.e[i];
         f32 s[4];
-        if (!p->t.ref || !p->type || !spl_sphere(p, s)) continue;
+        if (!p->t.ref || !p->type || p->picked || !spl_sphere(p, s)) continue;
         const f32 r = fmaxf(14.f, fminf(64.f, s[3])), v[3] = {s[0] - eye[0], s[1] - eye[1], s[2] - eye[2]};
         const f32 t = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2], off2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - t * t;
         if (t < -r || off2 > r * r || t - r * 0.5f > reach || wall < t - fmaxf(40.f, r * 1.5f)) continue;

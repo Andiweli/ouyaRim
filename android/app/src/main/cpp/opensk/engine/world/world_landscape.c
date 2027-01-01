@@ -93,7 +93,7 @@ typedef struct TreeBlock {
     s16 cell_x[TL_MAX_CELLS], cell_y[TL_MAX_CELLS];
     u32 cell_inst[TL_MAX_CELLS];
     OskGpuTexture bound;    /* atlas handle the mesh samples: the handle changes on a mip upgrade / downgrade */
-    u32 *refs;              /* copy of the payload's ref_form_id table (L.heap, nrefs entries), NULL = none */
+    OskLeU32 *refs;         /* copy of the payload's ref_form_id table (L.heap, nrefs entries), NULL = none */
     u32 nrefs;
     u32 hid_sig;            /* signature of the instances built hidden (disabled refs) */
     u32 last_egen;          /* last enable_gen verified for this block */
@@ -354,10 +354,10 @@ void osk_world_tree_ref_clear_hidden(void) {
 /* The parallel ref_form_id[instance_count] table of an OSKB payload (landscape.h), NULL when absent or out of range, or
  * when neither a ref state source nor per-tree hide entries exist. Read only while a block's mesh is built (once per
  * load or ref-state change), never per frame. */
-static const u32 *tree_refs(const OskTreeLodHeader *h, u32 n) {
+static const OskLeU32 *tree_refs(const OskTreeLodHeader *h, u32 n) {
     if (!h->ref_offset || (h->ref_offset & 3) || (u64)h->ref_offset + (u64)h->instance_count * 4u > n) return NULL;
     if (!we_ref_state_known() && !s_tree_hide_count) return NULL;
-    return (const u32 *)((const u8 *)h + h->ref_offset);
+    return (const OskLeU32 *)((const u8 *)h + h->ref_offset);
 }
 static int tree_ref_off(u32 form) {
     if (!form) return 0;
@@ -365,11 +365,11 @@ static int tree_ref_off(u32 form) {
     return we_ref_state(form) == 1;
 }
 /* Signature of the hidden instances of a ref table (order-dependent FNV over hidden indices + count). */
-static u32 tree_hid_sig(const u32 *refs, u32 n) {
+static u32 tree_hid_sig(const OskLeU32 *refs, u32 n) {
     u32 h = 2166136261u, cnt = 0;
     if (!refs) return 0;
     for (u32 k = 0; k < n; k++)
-        if (tree_ref_off(refs[k])) {
+        if (tree_ref_off(refs[k].v)) {
             h = (h ^ k) * 16777619u;
             cnt++;
         }
@@ -398,7 +398,7 @@ static int block_build(TreeBlock *b) {
     const OskTreeLodInstance *inst = (const OskTreeLodInstance *)(b->payload + h->instance_offset);
     const OskTreeLodCell *cells = (const OskTreeLodCell *)(b->payload + h->cell_offset);
     u32 ni = h->instance_count < TL_MAX_INST ? h->instance_count : TL_MAX_INST;
-    const u32 *refs = tree_refs(h, n);
+    const OskLeU32 *refs = tree_refs(h, n);
     u32 nc = 0;
     for (u32 c = 0; c < h->cell_count && nc < TL_MAX_CELLS; c++)
         if (cells[c].first < ni && cells[c].count) nc++;
@@ -490,7 +490,7 @@ static int block_build(TreeBlock *b) {
         static const s8 side[4] = {-127, 127, 127, -127};
         /* A disabled tree ref (initially disabled / disabled by a script, e.g. a burnt or cleared variant) keeps its slot
          * as a zero-area quad: the per-cell submesh ranges stay contiguous, so it costs no draw and no per-frame work. */
-        const int off = refs && tree_ref_off(refs[k]);
+        const int off = refs && tree_ref_off(refs[k].v);
         if (off) {
             hid_h = (hid_h ^ k) * 16777619u;
             hidden++;
@@ -537,7 +537,7 @@ static int block_build(TreeBlock *b) {
     /* Keep the ref table (4 B per tree, only for payloads that have one) so a later Enable()/Disable() of a tree ref
      * is noticed by the round-robin check in tree_update and the block rebuilt. */
     if (refs && !b->refs) {
-        b->refs = (u32 *)oskshim_heap_alloc(L.heap, ni * sizeof(u32));
+        b->refs = (OskLeU32 *)oskshim_heap_alloc(L.heap, ni * sizeof(u32));
         if (b->refs) {
             memcpy(b->refs, refs, ni * sizeof(u32));
             b->nrefs = ni;
@@ -639,11 +639,11 @@ static void super_consume_child(TreeSuper *sb, u32 ci) {
     const u32 thresh = (u32)(dens * 1024.0f + 0.5f);
     const u32 seed = ((u32)(s32)h->grid_x * 73856093u) ^ ((u32)(s32)h->grid_y * 19349663u);
     u32 added = 0;
-    const u32 *refs = tree_refs(h, n);
+    const OskLeU32 *refs = tree_refs(h, n);
     for (u32 k = 0; k < h->instance_count && L.sb_tree_count < TL_SUPER_INST_CAP; k++) {
         const OskTreeLodInstance *t = &inst[k];
         if (t->type >= h->type_count) continue;
-        if (refs && tree_ref_off(refs[k])) { L.trees_hidden++; continue; } /* disabled tree ref (see block_build) */
+        if (refs && tree_ref_off(refs[k].v)) { L.trees_hidden++; continue; } /* disabled tree ref (see block_build) */
         u32 hh = (k * 2654435761u) ^ seed;
         hh ^= hh >> 16;
         if ((hh & 1023u) >= thresh && !(k == 0 && h->instance_count <= 4)) continue;

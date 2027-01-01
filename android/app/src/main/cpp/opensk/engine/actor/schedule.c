@@ -56,13 +56,13 @@ static int s_hooks_on;
 void osk_sched_set_hooks(const OskSchedHooks *h) {
     if (h) s_hooks = *h;
     else memset(&s_hooks, 0, sizeof s_hooks);
-    s_hooks_on = s_hooks.cond || s_hooks.target;
+    s_hooks_on = s_hooks.cond || s_hooks.target || s_hooks.moved;
 }
 const OskSchedHooks *osk_sched_hooks(void) { return s_hooks_on ? &s_hooks : 0; }
 void osk_sched_set_cond_fn(int (*fn)(void *user, u32 pack_form, u32 actor_ref), void *user) {
     s_hooks.cond = fn;
     if (fn || !s_hooks.target) s_hooks.user = user;
-    s_hooks_on = s_hooks.cond || s_hooks.target;
+    s_hooks_on = s_hooks.cond || s_hooks.target || s_hooks.moved;
 }
 
 static int stay_proc(u8 pr) {
@@ -159,7 +159,8 @@ int osk_sched_pick_ref(const OskSchedTables *t, const OskRecActorSched *row, f32
         if (need_dest) {
             /* alias locations and travel / carry / patrol whose destination lives in the procedure: runnable when the
              * target hook resolves them; an alias package that is a "do it here" activity runs where the actor is */
-            const int here = (e[i].flags & OSK_SCHED_F_STAY) && stay_proc(p->proc);
+            const int here = (e[i].flags & OSK_SCHED_F_STAY) && (stay_proc(p->proc) || (p->proc == OSK_PROC_TRAVEL && !(p->flags & OSK_PACKF_ALIAS) &&
+                                                                 (p->loc_type == OSK_PLOC_NEAR_SELF || p->loc_type == OSK_PLOC_NEAR_CURRENT))); /* ("stay at the current location") */
             if (!here && !hook_target(e[i].package, ref, 0, 0)) continue;
         }
         return (int)i;
@@ -175,12 +176,27 @@ int osk_sched_entry_dest(const OskSchedTables *t, const OskRecActorSched *row, u
     const OskRecSchedEntry *e = osk_sched_entry(t, row, i);
     if (!e) return 0;
     const OskRecPackage *p = osk_sched_package(t, e->package);
-    if (p && ((p->flags & OSK_PACKF_ALIAS) || ((e->flags & OSK_SCHED_F_STAY) && !stay_proc(p->proc)) || (e->flags & OSK_SCHED_F_TREE)) &&
+    /* (with a target it is no wandering about: "near self" is only where he looks for a weapon, UseWeapon has a place of its own) */
+    /* (nor is work at a thing: whoever loads the mill or pulls a lever goes there; the millers all stayed where the night had left them) */
+    const int uses = p && (e->flags & OSK_SCHED_F_STAY) && ((p->proc == OSK_PROC_WANDER && p->target_type >= 0) || p->proc == OSK_PROC_OTHER);
+    if (p && ((p->flags & OSK_PACKF_ALIAS) || ((e->flags & OSK_SCHED_F_STAY) && !stay_proc(p->proc)) || uses || (e->flags & OSK_SCHED_F_TREE)) &&
         hook_target(e->package, ref, loc, pos))
         return 1;
     if (e->flags & OSK_SCHED_F_STAY) return 0;
+    /* "Near Katria" is where she is, not where she was put down: the forge's spiders left the forge for the ruin's gate, where
+     * the files have her, and the fight waited for them for good. */
+    if (p && p->loc_type == OSK_PLOC_NEAR_REF && p->loc_form && s_hooks.moved) {
+        OskSchedLoc l = {0, 0};
+        f32 at[3];
+        if (s_hooks.moved(s_hooks.user, p->loc_form, &l, at) && (l.world || l.cell)) {
+            if (l.world) l.cell = 0;
+            *loc = l;
+            memcpy(pos, at, 12);
+            return 1;
+        }
+    }
     *loc = osk_sched_entry_loc(e);
-    memcpy(pos, e->pos, 12);
+    osk_le32_copy(pos, e->pos, 12);
     return 1;
 }
 
@@ -238,14 +254,25 @@ static void pre_levels(const void *ador, OskSchedLoc to, OskSchedLoc from, PreSe
     }
 }
 
+/* The way between two points of one place, stairs counted: a floor up is a flight of stairs away, however near it lies. */
+static f32 way_len(const f32 a[3], const f32 b[3]) {
+    const f32 dx = b[0] - a[0], dy = b[1] - a[1], dz = fabsf(b[2] - a[2]);
+    return sqrtf(dx * dx + dy * dy) + (dz > 64.f ? 2.f * dz : 0.f);
+}
+
 u32 osk_sched_route(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3], OskSchedLoc to, f32 approach[3],
                     OskSchedLoc *next, f32 exit_pos[3], f32 *exit_heading) {
+    return osk_sched_route_to(t, from, pos, to, 0, approach, next, exit_pos, exit_heading);
+}
+
+u32 osk_sched_route_to(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3], OskSchedLoc to, const f32 to_pos[3],
+                       f32 approach[3], OskSchedLoc *next, f32 exit_pos[3], f32 *exit_heading) {
     if (!t->ador || osk_sched_loc_eq(from, to)) return 0;
     u32 n;
     const OskDoorLink *rows = door_rows(t->ador, &n);
     const OskDoorLink *best = 0, *best_partner = 0;
     int best_rank = 0;
-    f32 best_d2 = 0.f;
+    f32 best_way = 0.f;
     PreSet lv[3];
     lv[1].n = lv[2].n = 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -267,19 +294,23 @@ u32 osk_sched_route(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3],
             if (pass == 0) rank = osk_sched_loc_eq(dst, to) ? 4 : (from.cell && dst.world) ? 1 : 0;
             else rank = pre_has(&lv[1], dst) ? 3 : pre_has(&lv[2], dst) ? 2 : 0;
             if (!rank) continue;
-            f32 dx = partner->dest_pos[0] - (pos ? pos[0] : 0.f), dy = partner->dest_pos[1] - (pos ? pos[1] : 0.f);
-            f32 d2 = dx * dx + dy * dy;
-            if (!best || rank > best_rank || (rank == best_rank && d2 < best_d2)) {
+            /* (Camilla left for the bridge by the shop's locked back door upstairs, being the nearest in a straight line, and
+             * the player lost sight of her) */
+            f32 way = pos ? way_len(pos, OSK_F3(partner->dest_pos)) : 0.f;
+            if (to_pos && rank == 4) way += way_len(OSK_F3(l->dest_pos), to_pos);
+            if ((l->flags | partner->flags) & OSK_DOORLINK_LOCKED) way += 1024.f;
+            if ((l->flags | partner->flags) & OSK_DOORLINK_MINIMAL_USE) way += 8192.f;
+            if (!best || rank > best_rank || (rank == best_rank && way < best_way)) {
                 best = l;
                 best_partner = partner;
                 best_rank = rank;
-                best_d2 = d2;
+                best_way = way;
             }
         }
     }
     if (!best) return 0;
-    memcpy(approach, best_partner->dest_pos, 12);
-    memcpy(exit_pos, best->dest_pos, 12);
+    osk_le32_copy(approach, best_partner->dest_pos, 12);
+    osk_le32_copy(exit_pos, best->dest_pos, 12);
     if (exit_heading) *exit_heading = best->dest_rot[2];
     *next = door_dest(best);
     return best->ref_form_id;
@@ -292,7 +323,7 @@ static f32 road_length(const OskSchedTables *t, OskSchedLoc loc, const f32 pos[3
     for (int hop = 0; hop < 4 && !osk_sched_loc_eq(loc, to); hop++) {
         f32 ap[3], ex[3], eh = 0.f;
         OskSchedLoc nx;
-        if (!osk_sched_route(t, loc, at, to, ap, &nx, ex, &eh)) break;
+        if (!osk_sched_route_to(t, loc, at, to, to_pos, ap, &nx, ex, &eh)) break;
         len += sqrtf((ap[0] - at[0]) * (ap[0] - at[0]) + (ap[1] - at[1]) * (ap[1] - at[1]));
         (*doors)++;
         loc = nx;
@@ -315,7 +346,7 @@ static int sim_arrive(const OskSchedTables *t, OskSimActor *s, OskSchedLoc loc, 
         f32 fpos[3] = {s->pos[0], s->pos[1], s->pos[2]};
         int ok = 0;
         for (int hop = 0; hop < 3; hop++) {
-            if (!osk_sched_route(t, from, fpos, current, ap, &nx, ex, &eh)) break;
+            if (!osk_sched_route_to(t, from, fpos, current, dpos, ap, &nx, ex, &eh)) break;
             if (osk_sched_loc_eq(nx, current)) { ok = 1; break; }
             from = nx;
             memcpy(fpos, ex, sizeof fpos);
@@ -330,9 +361,49 @@ static int sim_arrive(const OskSchedTables *t, OskSimActor *s, OskSchedLoc loc, 
     s->loc = loc;
     memcpy(s->pos, pos, sizeof pos);
     s->heading = heading;
-    s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+    s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL | OSK_SIM_F_DOOR);
     s->travel_left = 0.f;
     return 1;
+}
+
+/* The next stretch of his trip begins where he stands. */
+static void leg_begin(const OskSchedTables *t, OskSimActor *s) {
+    f32 ex[3], eh;
+    OskSchedLoc nx;
+    memcpy(s->from, s->pos, sizeof s->from);
+    memcpy(s->leg, s->pos, sizeof s->leg); /* (no door leads there: he stays until the time is up) */
+    s->gone = 0.f;
+    if (osk_sched_loc_eq(s->loc, s->to_loc)) memcpy(s->leg, s->to_pos, sizeof s->leg);
+    else (void)osk_sched_route_to(t, s->loc, s->pos, s->to_loc, s->to_pos, s->leg, &nx, ex, &eh);
+}
+/* He walks on for so many units, through the doors he comes to. 1 = he is where he was going, 0 = on the way. (He used to be on this
+ * side of the last door until the whole trip's time was up, and then at its end at once: nobody was behind the door who had just
+ * been seen going through it, #263.) */
+static int leg_walk(const OskSchedTables *t, OskSimActor *s, f32 units) {
+    for (int hop = 0; hop < 5; hop++) {
+        const f32 dx = s->leg[0] - s->from[0], dy = s->leg[1] - s->from[1], len = sqrtf(dx * dx + dy * dy), left = len - s->gone;
+        if (units < left) {
+            s->gone += units;
+            const f32 k = s->gone > 0.f ? s->gone / len : 0.f;
+            for (int c = 0; c < 3; c++) s->pos[c] = s->from[c] + (s->leg[c] - s->from[c]) * k;
+            if (k > 0.f) s->heading = atan2f(dx, dy);
+            return 0;
+        }
+        if (osk_sched_loc_eq(s->loc, s->to_loc)) return 1;
+        f32 ap[3], ex[3], eh = s->heading;
+        OskSchedLoc nx;
+        memcpy(s->pos, s->leg, sizeof s->pos);
+        if (!osk_sched_route_to(t, s->loc, s->from, s->to_loc, s->to_pos, ap, &nx, ex, &eh)) return 0;
+        units -= left;
+        s->loc = nx;
+        memcpy(s->pos, ex, sizeof s->pos);
+        s->heading = eh;
+        s->flags |= OSK_SIM_F_DOOR;
+        s->road_hop++;
+        leg_begin(t, s);
+        s->gone = -OSK_SCHED_DOOR_SECONDS * OSK_SCHED_WALK_SPEED;
+    }
+    return 0;
 }
 
 int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int dow, u32 allow, OskSchedLoc current,
@@ -356,7 +427,7 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
     const OskRecPackage *pkg = e ? osk_sched_package(t, e->package) : 0;
     const u8 next_act = (u8)osk_sched_activity_for_proc(pkg ? pkg->proc : OSK_PROC_NONE);
     if (!osk_sched_entry_dest(t, s->row, (u32)i, s->ref, &dst, dpos)) {
-        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL | OSK_SIM_F_DOOR);
         s->travel_left = 0.f;
         s->road_hop = 0;
         if (s->activity != next_act) { s->activity = next_act; s->activity_hours = 0.f; }
@@ -365,12 +436,20 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
     }
     f32 dx = dpos[0] - s->pos[0], dy = dpos[1] - s->pos[1];
     f32 r = e && e->radius < 256.f ? e->radius : 256.f;
-    if (osk_sched_loc_eq(dst, s->loc) && dx * dx + dy * dy <= r * r) {
-        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+    const int to_there = (s->flags & OSK_SIM_F_TRAVEL) && osk_sched_loc_eq(s->to_loc, dst) && s->to_pos[0] == dpos[0] && s->to_pos[1] == dpos[1];
+    if (osk_sched_loc_eq(dst, s->loc) && dx * dx + dy * dy <= r * r && !(to_there && timed && !jump)) {
+        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL | OSK_SIM_F_DOOR);
         s->travel_left = 0.f;
         s->road_hop = 0;
         if (s->activity != next_act) { s->activity = next_act; s->activity_hours = 0.f; }
         else if (elapsed > 0.f) s->activity_hours += elapsed;
+        return 0;
+    }
+    const OskSchedHooks *h = osk_sched_hooks();
+    if (h && h->busy && h->busy(h->user, s->ref)) {
+        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+        s->travel_left = 0.f;
+        s->road_hop = 0;
         return 0;
     }
     if (!timed || jump) {
@@ -380,7 +459,7 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
         return sim_arrive(t, s, dst, dpos, current, visible, user);
     }
     /* issue #10: walking time instead of appearing at the package location at once */
-    if (!(s->flags & OSK_SIM_F_TRAVEL) || !osk_sched_loc_eq(s->to_loc, dst) || s->to_pos[0] != dpos[0] || s->to_pos[1] != dpos[1]) {
+    if (!to_there) {
         u32 doors = 0;
         f32 len = road_length(t, s->loc, s->pos, dst, dpos, &doors);
         s->flags |= OSK_SIM_F_TRAVEL;
@@ -390,7 +469,7 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
           if (watch && s->ref == watch) {
               f32 ap[3], ex[3], eh = 0.f;
               OskSchedLoc nx = {0};
-              const u32 dr = osk_sched_route(t, s->loc, s->pos, dst, ap, &nx, ex, &eh);
+              const u32 dr = osk_sched_route_to(t, s->loc, s->pos, dst, dpos, ap, &nx, ex, &eh);
               OSK_LOGI("sched: watch %08x trip %08x/%08x (%.0f %.0f) -> %08x/%08x (%.0f %.0f): %.0f units %u doors %.2f h, first door %08x to %08x/%08x",
                        (unsigned)s->ref, (unsigned)s->loc.world, (unsigned)s->loc.cell, (double)s->pos[0], (double)s->pos[1],
                        (unsigned)dst.world, (unsigned)dst.cell, (double)dpos[0], (double)dpos[1], (double)len, (unsigned)doors,
@@ -399,35 +478,13 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
         s->road_hop = 0;
         s->activity = OSK_SIM_ACT_TRAVEL;
         s->activity_hours = 0.f;
-        memcpy(s->from, s->pos, sizeof s->from);
         s->to_loc = dst;
         memcpy(s->to_pos, dpos, sizeof s->to_pos);
+        leg_begin(t, s);
     }
     s->travel_left -= elapsed;
     if (elapsed > 0.f) s->activity_hours += elapsed;
-    if (s->travel_left > 0.f) {
-        if (s->travel_len > 0.f) {
-            const f32 k = 1.f - s->travel_left / s->travel_len;
-            if (osk_sched_loc_eq(dst, s->loc)) {
-                /* Cross-cell road travel waypoint progression in the same worldspace */
-                for (int c = 0; c < 3; c++) s->pos[c] = s->from[c] + (dpos[c] - s->from[c]) * k;
-                if (dx != 0.f || dy != 0.f) s->heading = atan2f(dx, dy);
-                s->road_hop = (u16)(k * 16.f);
-            } else if (k >= 0.35f && s->road_hop == 0u) {
-                /* Cross-location travel: advance one intermediate ADOR door hop mid-journey */
-                f32 ap[3], ex[3], eh = s->heading;
-                OskSchedLoc nx;
-                if (osk_sched_route(t, s->loc, s->pos, dst, ap, &nx, ex, &eh) && !osk_sched_loc_eq(nx, dst)) {
-                    s->loc = nx;
-                    memcpy(s->pos, ex, sizeof s->pos);
-                    memcpy(s->from, ex, sizeof s->from);
-                    s->heading = eh;
-                    s->road_hop = 1u;
-                }
-            }
-        }
-        return 0;
-    }
+    if (!leg_walk(t, s, elapsed * (3600.f / OSK_SCHED_TIMESCALE) * OSK_SCHED_WALK_SPEED) && s->travel_left > 0.f) return 0;
     s->road_hop = 0;
     s->activity = next_act;
     s->activity_hours = 0.f;

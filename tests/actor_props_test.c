@@ -313,6 +313,74 @@ static void separates(void) {
     memset(G.actor_refs, 0, sizeof G.actor_refs);
 }
 
+/* Where somebody was last seen counts in that room or world only (Faralda went to bed, and stood at her place on the bridge, by
+ * its numbers, in the middle of the hall's rock); and a save keeps which it was. */
+/* About a place: what he has just done has the least weight, all begin alike, and the same turn gives the same lot. */
+static void draws_lots(void) {
+    static Actor a;
+    memset(&a, 0, sizeof a);
+    a.ref_id = 0x1A69Au;
+    CHECK(sb_weight(&a, SB_MARKER) == 128u && sb_weight(&a, SB_WANDER) == 128u);
+    sandbox_did(&a, SB_MARKER, 0x5BDB0u);
+    CHECK(sb_weight(&a, SB_MARKER) == 1u && sb_weight(&a, SB_SEAT) == 129u && a.sb_last == 0x5BDB0u);
+    for (int k = 0; k < 300; k++) sandbox_did(&a, SB_SEAT, 1u);
+    CHECK(sb_weight(&a, SB_MARKER) == 255u && sb_weight(&a, SB_WORK) == 255u && sb_weight(&a, SB_SEAT) == 1u);
+    CHECK(sb_lot(&a, 7u, 0u, 128.f) == sb_lot(&a, 7u, 0u, 128.f));
+    /* ten markers and a stroll of the same weight: a stroll about one time in eleven */
+    u32 strolls = 0;
+    for (u32 t = 0; t < 4096u; t++) {
+        a.sb_turn = (u8)t, a.ref_id = 0x1A000u + t / 256u;
+        f32 best = sb_lot(&a, 0u, 0u, 128.f);
+        int stroll = 1;
+        for (u32 m = 1; m <= 10u; m++) {
+            const f32 lot = sb_lot(&a, 0x1000u + m, 0u, 128.f);
+            if (lot < best) best = lot, stroll = 0;
+        }
+        strolls += (u32)stroll;
+    }
+    CHECK(strolls > 4096u / 11u - 80u && strolls < 4096u / 11u + 80u);
+    /* children play in the dirt, and do not drink */
+    a.race = 0x2C65Cu;
+    CHECK(use_for_him(&a, FU_DIRT) && !use_for_him(&a, FU_DRINK));
+    a.race = 0x13746u;
+    CHECK(!use_for_him(&a, FU_DIRT) && use_for_him(&a, FU_DRINK));
+}
+static void remembers_the_room(void) {
+    static u8 blob[64 << 10];
+    const f32 out[3] = {110000.f, 90000.f, -9000.f}, bed[3] = {300.f, -200.f, 64.f};
+    G.ok = 1, G.cfg.max_actors = 8;
+    memset(G.actor_refs, 0, sizeof G.actor_refs);
+    memset(G.remember, 0, sizeof G.remember);
+    G.remember_next = 0;
+    remember(0x5001u, 0x3Cu, 0, out, 0.5f);
+    remember(0x5002u, 0, 0x1234u, bed, 0.5f);
+    for (int saved = 0; saved < 2; saved++) {
+        const Remember *o = NULL, *i = NULL;
+        for (u32 k = 0; k < REMEMBER; k++) {
+            if (G.remember[k].ref == 0x5001u) o = &G.remember[k];
+            if (G.remember[k].ref == 0x5002u) i = &G.remember[k];
+        }
+        CHECK(o && i);
+        if (!o || !i) return;
+        G.loc.world = 0, G.loc.cell = 0x1234u;
+        CHECK(!remembered_here(o, bed) && remembered_here(i, bed));
+        G.loc.cell = 0x1235u;
+        CHECK(!remembered_here(i, bed));
+        G.loc.world = 0x3Cu, G.loc.cell = 0;
+        CHECK(remembered_here(o, out) && !remembered_here(i, out));
+        const Remember old = {.ref = 1, .pos = {out[0], out[1], out[2]}}; /* (of a save that did not know: by the distance) */
+        CHECK(remembered_here(&old, out));
+        G.loc.cell = 0x1234u;
+        CHECK(!remembered_here(&old, bed));
+        G.loc.cell = 0;
+        const u32 n = osk_actors_save(blob, sizeof blob);
+        memset(G.remember, 0, sizeof G.remember);
+        CHECK(n && osk_actors_load(blob, n) == OSK_OK);
+    }
+    G.ok = 0;
+    memset(G.remember, 0, sizeof G.remember);
+}
+
 /* where despawned actors were, through a save: more than the 64 loaded ones' worth, the oldest go first when it is too much */
 static int where(u32 ref, f32 *x) {
     for (u32 k = 0; k < REMEMBER; k++)
@@ -327,8 +395,8 @@ static void remembers(void) {
     G.loc.world = 0x3Cu;
     memset(G.remember, 0, sizeof G.remember);
     G.remember_next = 0;
-    for (u32 k = 0; k < REMEMBER; k++) remember(0x5000u + k, (const f32[3]){(f32)k, 1.f, 2.f}, 0.5f);
-    remember(0x5000u + 7u, (const f32[3]){777.f, 1.f, 2.f}, 0.5f); /* seen again: one place, the new one */
+    for (u32 k = 0; k < REMEMBER; k++) remember(0x5000u + k, 0x3Cu, 0, (const f32[3]){(f32)k, 1.f, 2.f}, 0.5f);
+    remember(0x5000u + 7u, 0x3Cu, 0, (const f32[3]){777.f, 1.f, 2.f}, 0.5f); /* seen again: one place, the new one */
     CHECK(where(0x5007u, &x) && x == 777.f);
     for (u32 i = 0; i < loaded; i++) stand(i, 1, 9000.f + (f32)i, 0.f);
     const u32 n = osk_actors_save(blob, sizeof blob);
@@ -370,6 +438,8 @@ static void tied(void) {
 int main(void) {
     tied();
     separates();
+    remembers_the_room();
+    draws_lots();
     remembers();
     table();
     shown();

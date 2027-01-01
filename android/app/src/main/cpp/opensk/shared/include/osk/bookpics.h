@@ -7,6 +7,7 @@
 #define OSK_SHARED_BOOKPICS_H
 
 #include "types.h"
+#include "le_begin.h"
 
 #define OSK_BOOKPICS_MAGIC OSK_FOURCC('O', 'S', 'K', 'B')
 #define OSK_BOOKPICS_VERSION 1
@@ -25,5 +26,6 @@ typedef struct OskBookPic {
     u32 off; /* from the start of the file; w * h bytes */
     u16 w, h;
 } OskBookPic;
+#include "le_end.h"
 
 #endif

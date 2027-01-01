@@ -1,0 +1,28 @@
+# Every quest of Dawnguard.esm, HearthFires.esm and Dragonborn.esm with a journal entry or an objective (scripts/side_quests.py --dlc)
+# *: no stage of it completes it: it just ends
+Dawnguard:
+  DLC1VQ00 DLC1VQ01MiscObjective DLC1VQ01 DLC1VQ02 DLC1HunterBaseIntro DLC1VQ03Hunter DLC1VQElder DLC1VQElderHandler DLC1VQ04 DLC1VQ05
+  DLC1VQ05SoulGemHandler DLC1VQ06 DLC1VQ07 DLC1VQ08
+Dawnguard, the vampires' side:
+  DLC1VampireBaseIntro DLC1VampireTutorial DLC1VQ03Vampire
+Dawnguard, the hunters' work:
+  DLC1HunterBaseStage2 DLC1RH01 DLC1RH02 DLC1RH03 DLC1RH04 DLC1RH05 DLC1RH06 DLC1RH07 DLC1RH08
+Dawnguard, the vampires' work:
+  DLC1Radiant DLC1RV01 DLC1RV02 DLC1RV03 DLC1RV04 DLC1RV05 DLC1RV06 DLC1RV07 DLC1RV08 DLC1RV09 DLC1RV10
+Dawnguard, beside the story:
+  DLC01SoulCairnHorseQuest2 DLC1LD_Misc DLC1LD DLC1Surgery DLC1VQDragon DLC1VQDragonMisc DLC1VQFVBooks DLC1VQSaint
+Hearthfire:
+  BYOHHouseFalkreath BYOHHousePale BYOHHouseHjaalmarch BYOHHouseBuilding BYOHHouseBanditAttack2 BYOHRelationshipAdoptable
+Dragonborn:
+  DLC2MQ01 DLC2MQ02 DLC2MQ03 DLC2MQ03B DLC2MQ04 DLC2MQ05 DLC2MQ06
+Raven Rock:
+  DLC2RR01 DLC2RR02 DLC2RR03Intro DLC2RR03 DLC2RR03Priest DLC2RRFavor01 DLC2RRFavor02 DLC2RRFavor03 DLC2RRFavor04 DLC2RRFavor05 DLC2RRFavor06
+  DLC2RRFavor07 DLC2TGQuest
+Tel Mithryn:
+  DLC2TT1 DLC2TT1b DLC2TT2 DLC2TTF1 DLC2TTF2 DLC2TTR1 DLC2TTR2 DLC2TTR3a DLC2TTR3b DLC2TTR4a DLC2TTR4b DLC2TTR5 DLC2TTR7 DLC2TTR8
+Thirsk and the Skaal:
+  DLC2MHMisc DLC2MH01 DLC2MH02 DLC2ThirskFFElmus DLC2ThirskFFElmusBack DLC2ThirskFFHalbarn DLC2ThirskFFHilund DLC2SV01 DLC2SV02 DLC2SV02Misc
+  DLC2SV02AncarionMerchant DLC2SkaalVillageFreeform1 DLC2SkaalVillageFreeform2 DLC2WB01
+Solstheim's dungeons and books:
+  DLC2BlackBook03Quest DLC2BlackBook04Quest DLC2BlackBook05Quest DLC2BlackBook06Quest DLC2BlackBook07Quest DLC2KagrumezQST DLC2dunHaknirTreasureQSTMisc
+  DLC2dunHaknirTreasureQST DLC2dunFrostmoonQSTMisc DLC2dunKolbjornMiscQST DLC2dunKolbjornQST DLC2EbonyWarriorQuest DLC2WE06 DLC2WE09

@@ -28,7 +28,7 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->fall_peak_z = pos[2];
     p->air_steps = p->stuck_steps = 0;
     p->grounded = 0;
-    p->in_jump = 0;
+    p->in_jump = p->falling = p->flung = 0;
     p->last_land_vz = 0.f;
     p->jump_cd = 0.f;
     p->swimming = 0;
@@ -104,9 +104,10 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     p->sprinting = 0;
     /* Keep body facing synchronized with view yaw even when standing still (1st person / turning in place),
      * so blocking facing checks, melee swings, and arrow spawns match where the player looks. */
-    if (!p->lock_heading) p->heading = p->view_yaw;
+    if (!p->lock_heading && !p->free_look) p->heading = p->view_yaw;
     if (!in) return;
     if (p->driven && !p->swimming) {
+        if (!p->lock_heading) p->heading = p->view_yaw;
         const f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
         out[0] = sy * p->drive[1] + cy * p->drive[0], out[1] = cy * p->drive[1] - sy * p->drive[0];
         return;
@@ -242,7 +243,7 @@ static void set_grounded(OskPlayer *p) {
             p->jump_cd = p->settings->jump_delay;
     }
     p->grounded = 1;
-    p->in_jump = 0;
+    p->in_jump = p->falling = p->flung = 0;
     p->wedged = 0;
     p->vel[2] = 0;
     p->air_steps = p->stuck_steps = 0;
@@ -490,18 +491,16 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
     if (p->blocker_count) blockers_clip(p, &cap, horiz);
     osk_collision_move_slide(w, &cap, p->pos, horiz, s->skin, walk_cos, 1, NULL);
 
-    /* exact integration of gravity: ascending uses s->gravity so apex matches fJumpHeightMin;
-     * descending applies fInAirFallingCharGravityMult (1.35) for Skyrim LE jump arc.
-     * When stepping off steep slopes/ledges without jumping (!in_jump), run Havok's unsupported cast
-     * (fUnsupportCastLength = 70 u) and apply fUnsupportedGravMult (4.0) if no walkable support lies below. */
+    /* Rising with gravity itself, so that a jump gets fJumpHeightMin high, and down with 1.35 of it (TESV.exe 0xdb7c00), from the
+     * first moment on. Whoever walks off something still has the ground's state while there is ground within 70 units (steps,
+     * steep slopes) and is held down to it with 4 times gravity (0xdb8530); with nothing there he falls as after a jump. That was
+     * the wrong way round, and one plummeted from Valtheim's bridge (issue #223). */
     f32 grav = s->gravity;
-    if (p->vel[2] < 0.f && s->fall_gravity_mult > 0.f) grav *= s->fall_gravity_mult;
-    if (!p->in_jump && p->vel[2] <= 0.f && s->unsupported_grav_mult > 1.0f) {
-        f32 cast_len = s->unsupport_cast_length > 0.f ? s->unsupport_cast_length : 70.0f;
+    if (p->vel[2] <= 0.f && s->fall_gravity_mult > 0.f) grav *= s->fall_gravity_mult;
+    if (!p->in_jump && !p->falling && s->unsupported_grav_mult > 1.0f) {
         OskSweepHit uh;
-        int uhit = osk_collision_ground_probe(w, &cap, p->pos, cast_len, s->skin, &uh);
-        if (!uhit || !ground_hit(w, &uh, walk_cos))
-            grav = s->gravity * s->unsupported_grav_mult;
+        if (osk_collision_ground_probe(w, &cap, p->pos, s->unsupport_cast_length > 0.f ? s->unsupport_cast_length : 70.0f, s->skin, &uh)) grav = s->gravity * s->unsupported_grav_mult;
+        else p->falling = 1;
     }
     f32 dz = p->vel[2] * dt - 0.5f * grav * dt * dt;
     p->vel[2] = gm_maxf(p->vel[2] - grav * dt, -s->max_fall_speed);
@@ -629,6 +628,26 @@ static void platform_carry(OskPlayer *p, const OskCollisionWorld *w, f32 walk_co
     p->blk_valid = 0;
 }
 
+/* Out of the water: who swims against an edge that ends a step above the surface at most, with room to stand on it, climbs onto
+ * it (in the original a swimmer gets onto the ice floes so). Where his feet will stand, or 0. */
+#define CLIMB_SPEED 280.f
+static int swim_ledge(const OskPlayer *p, const OskCollisionWorld *w, const OskCapsule *cap, f32 water, f32 walk_cos, f32 *z) {
+    const OskGameSettings *s = p->settings;
+    const f32 v = sqrtf(p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1]), top = water + s->step_height - p->pos[2];
+    if (v < 1.f || top <= 0.f) return 0;
+    const f32 up[3] = { 0, 0, top + 2.f }, on[3] = { p->vel[0] / v * 16.f, p->vel[1] / v * 16.f, 0 };
+    f32 q[3];
+    OskSweepHit h;
+    gm_copy(q, p->pos);
+    if (osk_collision_sweep_capsule(w, cap, q, up, s->skin, &h)) return 0;
+    q[2] += up[2];
+    osk_collision_move_slide(w, cap, q, on, s->skin, walk_cos, 1, NULL);
+    if (horizontal_dist2(q, p->pos) < 8.f * 8.f || !osk_collision_ground_probe(w, cap, q, up[2], s->skin, &h) ||
+        !(ground_hit(w, &h, walk_cos) || lip_hit(w, &h, walk_cos, p->pos[2], water + s->step_height + s->skin, s->radius))) return 0;
+    *z = h.point[2] + 1.f;
+    return h.point[2] > p->pos[2] + s->step_height * 0.5f;
+}
+
 static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w) {
     const OskGameSettings *s = p->settings;
     const f32 dt = OSK_PLAYER_STEP_DT;
@@ -662,14 +681,22 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     p->water_depth = (has_water && depth > 0.f) ? depth : 0.f;
     p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;
     f32 swim_depth = s->swim_depth * p->height_scale;
-    if (!p->swimming && depth > swim_depth) {
+    if (p->water_walk && has_water && depth > -8.f && p->swimming) { /* it lifts him out */
+        p->pos[2] += gm_minf(gm_maxf(depth, 0.f), 300.f * dt);
+        p->fall_peak_z = p->pos[2];
+        if (water - p->pos[2] < 1.f) {
+            p->swimming = 0;
+            p->vel[2] = 0;
+            set_grounded(p);
+        }
+    } else if (!p->swimming && depth > swim_depth) {
         p->swimming = 1;
         p->grounded = 0;
-        p->in_jump = 0;
+        p->in_jump = p->falling = p->flung = 0;
         /* Only un-sneak on water entry if there is headroom above the capsule. */
         if (p->sneaking && has_headroom(p, w)) p->sneaking = 0;
         cap = osk_player_capsule(p);
-    } else if (p->swimming && depth < swim_depth - 8.0f) {
+    } else if (p->swimming && depth < swim_depth - 8.0f && p->climb_t <= 0.f) {
         p->swimming = 0;
         p->vel[2] = 0;
         p->air_steps = 0;
@@ -680,10 +707,12 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     desired_velocity(p, in, target);
     f32 speed2 = target[0] * target[0] + target[1] * target[1];
     f32 rate = p->swimming ? s->ground_accel
-             : !p->grounded ? s->air_accel
              : speed2 > p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1] ? s->ground_accel : s->ground_decel;
-    /* in the air with no input, momentum is kept */
-    if (p->grounded || p->swimming || speed2 > 0) approach_velocity(p->vel, target, rate, dt);
+    if (p->grounded || p->swimming) approach_velocity(p->vel, target, rate, dt);
+    else if (!p->flung) { /* he steers in the air as fast as he runs, and hangs still once the stick is let go (0xdb7c00: fJumpMoveMult of the way each step) */
+        const f32 k = 1.f - expf(-s->air_steer * dt);
+        p->vel[0] += (target[0] - p->vel[0]) * k, p->vel[1] += (target[1] - p->vel[1]) * k;
+    }
     if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity: dash_v for its whole steps, then a stand */
         const int on = p->dash_t > 0.5f * dt;
         p->vel[0] = on ? p->dash_v[0] : 0.f;
@@ -710,7 +739,10 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
             manual_z = 1;
         }
         f32 surf_z = water - swim_depth;
-        if (!manual_z) {
+        if (p->climb_t > 0.f) { /* on his way up: nothing pulls him down, and he is over as soon as he stands */
+            p->climb_t = mag > 0.f ? p->climb_t - dt : 0.f;
+            dz = gm_clampf(p->climb_z - p->pos[2], 0.f, CLIMB_SPEED * dt);
+        } else if (!manual_z) {
             if (p->pos[2] > surf_z - 16.f) {
                 f32 want = surf_z - p->pos[2];
                 dz = gm_clampf(want, -s->swim_rise_speed * dt, s->swim_rise_speed * dt);
@@ -721,9 +753,29 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         f32 move[3] = { p->vel[0] * dt, p->vel[1] * dt, dz };
         if (p->blocker_count) blockers_clip(p, &cap, move);
         p->vel[2] = dt > 0.f ? dz / dt : 0.f;
+        const f32 level[3] = { move[0], move[1], 0.f }, want2 = move[0] * move[0] + move[1] * move[1];
+        f32 start[3], slid[3];
+        gm_copy(start, p->pos);
         osk_collision_move_slide(w, &cap, p->pos, move, s->skin, walk_cos, 0, NULL);
+        gm_copy(slid, p->pos);
+        /* what he steps over on foot he gets over in the water too: a pool's stairs and rims start below his feet */
+        if (p->climb_t <= 0.f && want2 > 0.f && dz >= 0.f && horizontal_dist2(slid, start) < want2 * 0.999f &&
+            (step_up(p, w, &cap, start, slid, level, walk_cos, s->step_height, 0) || large_step_up(p, w, &cap, start, slid, level, walk_cos))) {
+            p->grounded = 0; /* how deep it is there tells the next frame whether he stands */
+            if (p->pos[2] <= start[2]) gm_copy(p->pos, slid);
+        }
         p->fall_peak_z = p->pos[2];
         p->air_steps = 0;
+        if (p->climb_t > 0.f) {
+            OskSweepHit h;
+            if (p->pos[2] >= p->climb_z - 1.f && horizontal_dist2(p->pos, start) > 0.f && osk_collision_ground_probe(w, &cap, p->pos, 4.f, s->skin, &h) && ground_hit(w, &h, walk_cos)) {
+                p->climb_t = 0.f;
+                p->swimming = 0;
+                set_grounded(p);
+            }
+        } else if (mag > 0.3f && want2 > 1e-4f && horizontal_dist2(p->pos, start) < 0.16f * want2 && p->pos[2] > surf_z - 24.f && swim_ledge(p, w, &cap, water, walk_cos, &p->climb_z)) {
+            p->climb_t = 1.f;
+        }
     } else {
         if (p->grounded && p->jump_cd > 0.f) p->jump_cd = gm_maxf(0.f, p->jump_cd - dt);
         if (p->grounded && p->jump_cd <= 0.f && (pressed & s->btn_jump)) {
@@ -742,6 +794,13 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
             ground_move(p, w, move, walk_cos);
         } else {
             air_move(p, w, dt, walk_cos);
+        }
+        if (p->water_walk && !(p->jumped && p->vel[2] > 0.f)) { /* the water is ground to him, whatever lies below it */
+            f32 top;
+            if (osk_collision_water_height_in(w, p->pos, has_water ? water : -1e30f, &top) && p->pos[2] < top && (p->prev_pos[2] > top - 48.f || p->grounded)) {
+                p->pos[2] = gm_minf(top, p->pos[2] + (p->prev_pos[2] >= top - 1.f ? 1e30f : 300.f * dt));
+                if (!p->grounded) set_grounded(p);
+            }
         }
     }
 

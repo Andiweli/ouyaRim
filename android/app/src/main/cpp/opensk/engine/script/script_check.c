@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <osk/le.h>
 
 /* `count` rows of `row` bytes at `off` lie inside the payload, on a 4-byte boundary. */
 static int table_in(u32 size, u32 off, u32 count, u32 row) {
@@ -22,10 +23,11 @@ const char *osk_scr_check_index(const void *payload, u32 size) {
     if (!table_in(size, h->name_off_off, h->name_count, 4) || !table_in(size, h->name_hash_off, h->name_count, sizeof(OskScrNameHash)) ||
         !table_in(size, h->class_off, h->class_count, sizeof(OskScrClassDir)) || !table_in(size, h->native_off, h->native_count, sizeof(OskScrNative)))
         return "tables";
-    const u32 *off = (const u32 *)(b + h->name_off_off), end = strings_end(b, size);
+    const OskLeU32 *off = (const OskLeU32 *)(b + h->name_off_off);
+    const u32 end = strings_end(b, size);
     const OskScrNameHash *t = (const OskScrNameHash *)(b + h->name_hash_off);
     for (u32 i = 0; i < h->name_count; i++)
-        if (off[i] >= end || t[i].id >= h->name_count) return "names";
+        if (off[i].v >= end || t[i].id >= h->name_count) return "names";
     return NULL;
 }
 
@@ -92,9 +94,10 @@ const char *osk_scr_check_class(const void *payload, u32 size) {
     const OskScrValue *c = (const OskScrValue *)(b + h->const_off);
     for (u32 i = 0; i < h->const_count; i++)
         if (c[i].type > OSK_SCR_T_BOOL) return "constants";
-    const u32 *str = (const u32 *)(b + h->str_off), end = h->str_count ? strings_end(b, size) : 0;
+    const OskLeU32 *str = (const OskLeU32 *)(b + h->str_off);
+    const u32 end = h->str_count ? strings_end(b, size) : 0;
     for (u32 i = 0; i < h->str_count; i++)
-        if (str[i] >= end) return "strings";
+        if (str[i].v >= end) return "strings";
     const OskScrState *s = (const OskScrState *)(b + h->state_off);
     for (u32 i = 0; i < h->state_count; i++) {
         if (!table_in(size, s[i].method_off, s[i].method_count, sizeof(OskScrMethod))) return "states";
@@ -107,9 +110,9 @@ const char *osk_scr_check_class(const void *payload, u32 size) {
         if (f[i].code_start > h->code_words || f[i].code_words > h->code_words - f[i].code_start || f[i].param_count > f[i].reg_count ||
             !table_in(size, f[i].reg_type_off, f[i].reg_count, 4))
             return "functions";
-        const u32 *rt = (const u32 *)(b + f[i].reg_type_off);
+        const OskLeU32 *rt = (const OskLeU32 *)(b + f[i].reg_type_off);
         for (u32 k = 0; k < f[i].reg_count; k++)
-            if (rt[k] >= h->type_count) return "functions";
+            if (rt[k].v >= h->type_count) return "functions";
         if (!func_ok(h, b, &f[i])) return "code";
     }
     return NULL;

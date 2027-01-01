@@ -18,6 +18,7 @@
 #define OSK_RECORDS_MAGIC_H
 
 #include <osk/records.h>
+#include <osk/le_begin.h>
 
 /* MGEF DATA flags */
 enum {
@@ -54,6 +55,12 @@ enum {
     OSK_MGEF_ARCH_RALLY = 38, OSK_MGEF_ARCH_ENHANCE_WEAPON = 39, OSK_MGEF_ARCH_SPAWN_HAZARD = 40,
     OSK_MGEF_ARCH_ETHEREALIZE = 41, OSK_MGEF_ARCH_BANISH = 42, OSK_MGEF_ARCH_DISGUISE = 44, OSK_MGEF_ARCH_GRAB_ACTOR = 45
 };
+
+/* What an effect on an actor value is worth: "no magnitude" counts as 1 (the original: Waterwalking and Waterbreathing 1, Dragonhide 1
+ * of armour), though their items and spells say 0. */
+static inline float osk_mgef_worth(unsigned flags, unsigned archetype, float magnitude) {
+    return flags & OSK_MGEF_F_NO_MAGNITUDE && (archetype == OSK_MGEF_ARCH_VALUE_MOD || archetype == OSK_MGEF_ARCH_PEAK_VALUE_MOD) ? 1.f : magnitude;
+}
 
 /* cast types / deliveries (MGEF DATA @80/@84, SPIT @16/@20, ENIT @8/@16) */
 enum { OSK_CAST_CONSTANT = 0, OSK_CAST_FIRE_AND_FORGET = 1, OSK_CAST_CONCENTRATION = 2 };
@@ -308,5 +315,7 @@ static_assert(sizeof(OskRecArto) == 16, "OskRecArto");
 static_assert(sizeof(OskRecExpl) == 72, "OskRecExpl");
 static_assert(sizeof(OskRecIpds) == 48, "OskRecIpds");
 #endif
+
+#include <osk/le_end.h>
 
 #endif

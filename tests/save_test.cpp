@@ -660,9 +660,16 @@ static void old_chunk_tests() {
     osk_crime_set_thieves_guild(&c, 1, 0, 3u);
     osk_crime_save_fill(&c, &cs);
     const u32 bounty = c.holds[OSK_HOLD_REACH].bounty;
-    cs.version = 1;
+    static OskCrimeSaveV2 old; // nine holds: 1.0 to 1.4
+    old.version = 1;
+    memcpy(old.holds, cs.holds, sizeof old.holds);
     osk_crime_init(&c);
-    CHECK(osk_crime_save_apply(&c, &cs, OSK_CRIME_SAVE_V1) && c.holds[OSK_HOLD_REACH].bounty == bounty && !c.tg_member);
+    CHECK(osk_crime_save_apply(&c, &old, OSK_CRIME_SAVE_V1) && c.holds[OSK_HOLD_REACH].bounty == bounty && !c.tg_member);
+    old.version = 2, old.tg_member = 1, old.jail_hold = OSK_HOLD_WINTERHOLD, old.belongings_count[8] = 1, old.belongings_chest[8][0].form_id = 0xFu, old.belongings_chest[8][0].count = 3;
+    old.incidents[0].active = 1, old.incidents[0].hold = 8, old.incidents[0].bounty_added = 77;
+    CHECK(!osk_crime_save_apply(&c, &old, sizeof old - 4) && osk_crime_save_apply(&c, &old, sizeof old));
+    CHECK(c.tg_member && c.jail_hold == OSK_HOLD_WINTERHOLD && c.belongings_count[8] == 1 && c.belongings_chest[8][0].count == 3 && c.incidents[0].bounty_added == 77);
+    CHECK(!c.holds[OSK_HOLD_RAVEN_ROCK].bounty && !c.belongings_count[OSK_HOLD_RAVEN_ROCK] && c.holds[OSK_HOLD_REACH].bounty == bounty);
     cs.version = OSK_CRIME_SAVE_VERSION;
     CHECK(!osk_crime_save_apply(&c, &cs, OSK_CRIME_SAVE_V1) && !osk_crime_save_apply(&c, &cs, sizeof cs - 4));
     cs.evidence_count[2] = OSK_CRIME_CHEST_CAP + 1;

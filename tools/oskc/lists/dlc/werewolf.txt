@@ -1,0 +1,82 @@
+# The player as a vampire lord (Dawnguard; werewolf.osk): the clips of its behaviour graph that the player's input reaches.
+# engine/game/vlord_clips.inc.h names the same ones.
+[Dawnguard.esm]
+skeleton meshes/actors/vampirelord/character assets/skeleton.hkx
+project meshes/actors/vampirelord/character assets/skeleton.hkx VampireLord.txt meshes/actors/vampirelord
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_idle.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_combatidle.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkforward.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkforwardright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkbackwardright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkbackward.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkbackwardleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_walkforwardleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runforward.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runforwardright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runbackwardright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runbackward.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runbackwardleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runforwardleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runforwardattackleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runrightattackleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runbackattackleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runleftattackleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runforwardattackright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runrightattackright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runbackattackright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_runleftattackright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_attackleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_attackright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_powerattackleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_powerattackright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_turnleft60.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_turnright60.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_combatturnleft60.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_combatturnright60.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_idletoattackcombatstate.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_jump.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_jumpfall.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_jumpland.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_staggerbacksmall.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_staggerbacklarge.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_sprint.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_batsprint.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_batsprintright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_batsprintback.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_batsprintleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_batsprint.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_batsprintright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_batsprintback.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_batsprintleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_idle.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_combatidle.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_runforward.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_runright.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_runbackward.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_runleft.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_jump.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_jumpfall.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_jumpland.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_staggerbacksmall.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_staggerbacklarge.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_start.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/levitate_end.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/mt_transform.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/magic_fireforgetleft_charge.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/magic_fireforgetleft_release.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/magic_fireforgetleft_release_fire.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/magic_fireforgetright_charge.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/magic_fireforgetright_release.hkx
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/magic_fireforgetright_release_fire.hkx
+# ... and the one who becomes it
+skeleton meshes/actors/character/character assets/skeleton.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/dlc01/mt_vampirelord_transform.hkx
+# the bite: a power attack that would kill a person (IDLE VampireLordLeft/RightPowerAttackFeed), his half and theirs
+paired |meshes/actors/vampirelord/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&vampirelord/paired_vampirelord_feedfront.hkx|meshes/actors/vampirelord/animations/feedfront.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&vampirelord/paired_vampirelord_feedfront.hkx|meshes/actors/character/animations/killmoves/2_vampirelord_feedfront.hkx
+paired |meshes/actors/vampirelord/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&vampirelord/paired_vampirelord_feedback.hkx|meshes/actors/vampirelord/animations/feedback.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&vampirelord/paired_vampirelord_feedback.hkx|meshes/actors/character/animations/killmoves/2_vampirelord_feedback.hkx

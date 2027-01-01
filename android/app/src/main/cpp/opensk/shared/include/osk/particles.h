@@ -75,6 +75,7 @@
 #define OSK_PARTICLES_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_PSYS_KEY_PATH "fx/particles.bin"
 #define OSK_PSYS_MENU_KEY_PATH "fx/menu_particles.bin" /* the models the menus show (osk-particles --menu): no bases */
@@ -242,5 +243,7 @@ typedef struct OskPsysDrive { /* ascending emitter; every (emitter, name) has a 
     u8 reserved[2];
 } OskPsysDrive;           /* 16 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysDrive) == 16, "OskPsysDrive size");
+
+#include <osk/le_end.h>
 
 #endif

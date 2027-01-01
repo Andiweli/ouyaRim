@@ -39,7 +39,11 @@ static void open_world(u32 world) {
     const u32 n = osk_world_lod_blocks(world, &e);
     P.world = world;
     P.identity[0] = P.identity[5] = P.identity[10] = 1.f;
-    if (osk_assets_find(osk_path_key(OSK_MAP_CLOUDS), NULL)) P.clouds = osk_res_mesh_acquire(osk_path_key(OSK_MAP_CLOUDS), SOON);
+    char name[64];
+    const int other = world != 0x3Cu;
+    if (other) snprintf(name, sizeof name, OSK_MAP_OTHER_CLOUDS, (unsigned)world);
+    else snprintf(name, sizeof name, "%s", OSK_MAP_CLOUDS);
+    if (osk_assets_find(osk_path_key(name), NULL)) P.clouds = osk_res_mesh_acquire(osk_path_key(name), SOON);
     for (u32 i = 0; i < n && P.n < MAX_BLOCKS; i++) {
         if (!(e[i].kind == 0 && e[i].level == OSK_MAP_TERRAIN_LEVEL) && !(e[i].kind == 1 && e[i].level == OSK_MAP_OBJECT_LEVEL)) continue;
         Block *b = &P.b[P.n++];
@@ -50,8 +54,8 @@ static void open_world(u32 world) {
         if (b->kind == 0) { /* terrain is relative to its corner */
             b->world[3] = (f32)b->gx * OSK_CELL_SIZE;
             b->world[7] = (f32)b->gy * OSK_CELL_SIZE;
-            char name[48];
-            snprintf(name, sizeof name, OSK_MAP_LAND, (int)b->gx, (int)b->gy);
+            if (other) snprintf(name, sizeof name, OSK_MAP_OTHER_LAND, (unsigned)world, (int)b->gx, (int)b->gy);
+            else snprintf(name, sizeof name, OSK_MAP_LAND, (int)b->gx, (int)b->gy);
             const u64 key = osk_path_key(name);
             if (osk_assets_find(key, NULL)) b->plain_key = b->key, b->key = key, P.own_land = 1;
         }

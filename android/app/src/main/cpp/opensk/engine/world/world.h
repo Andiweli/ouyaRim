@@ -377,7 +377,7 @@ typedef struct OskWorldCell {
     const OskCellHeader *hdr;
     const OskCellRef *refs;
     u32 ref_count;
-    const u64 *mesh_keys;            /* OSK_ASSET_MESH keys, indexed by OskCellRef.mesh_index */
+    const OskLeU64 *mesh_keys;            /* OSK_ASSET_MESH keys, indexed by OskCellRef.mesh_index */
     u32 mesh_count;
     const OskCellLight *lights;
     u32 light_count;
@@ -387,7 +387,7 @@ typedef struct OskWorldCell {
     const OskCellLightExt *light_ext; /* parallel to lights (NULL if absent or count mismatch) */
     const OskCellPrim *prims;
     u32 prim_count;
-    const u32 *links;
+    const OskLeU32 *links;
     u32 link_count;
 } OskWorldCell;
 
@@ -476,6 +476,12 @@ typedef void (*OskWorldStandInBoundsFn)(void *user, u32 cell_id, u32 ref_index, 
 /* A cell's payload is in, nothing of it is made yet: whoever keeps things about its references may put them right first. */
 typedef void (*OskWorldCellComesFn)(void *user, const OskCellHeader *cell, const OskCellRef *refs);
 void osk_world_set_stand_in_fns(OskWorldCellComesFn comes, OskWorldStandInFn what, OskWorldStandInBoundsFn bounds, void *user);
+/* Plants that were picked, and look it (osk/mesh.h OSK_PICKED_KEY). picked: this reference was; gen: changes whenever one
+ * was or has grown again, asked every frame. */
+typedef int (*OskWorldPickedFn)(void *user, u32 ref);
+typedef u32 (*OskWorldPickedGenFn)(void *user);
+void osk_world_set_picked_fns(OskWorldPickedFn picked, OskWorldPickedGenFn gen, void *user);
+int osk_world_ref_looks_picked(u32 ref); /* it is drawn so */
 /* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
  * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
  * either callback is installed). Returns 0 or OSK_WORLD_CAND_*. */
@@ -489,10 +495,15 @@ void osk_world_ref_state_changed(void);
  * (default OFF). When gated ON and a callback is installed, we_update skips the 30-frame periodic rescan while
  * the generation is unchanged and rescans immediately whenever it changes. */
 typedef u32 (*OskWorldRefGenFn)(void *user);
+/* References a script lets fade away: drawn as what leaves its fade range is (forms: kept by the caller, 0 = none). */
+void osk_world_set_vanishing(const u32 *forms, u32 n);
 void osk_world_set_ref_gen_fn(OskWorldRefGenFn fn, void *user);
 void osk_world_enable_set_gen_gate(int on);
 int osk_world_enable_gen_gate(void);
 u32 osk_world_enable_eval_count(void);
+/* The masks as of now, if the generation has moved on since they were made: for who asks osk_world_ref_enabled before the next
+ * osk_world_update (the collision). */
+void osk_world_enable_catch_up(void);
 /* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
 void osk_world_late_trace_dump(void); /* OSK_LATE_TRACE (world.c): writes what it has and starts anew */
@@ -561,7 +572,7 @@ const u8 *osk_world_emit_curve_color(u32 curve);
  * invalid. _update, once a frame: the weather, the one before, how far it has come (0..1) and its sky statics colour. */
 int osk_world_clouds_set(const void *payload, u32 size);
 void osk_world_clouds_update(u32 weather, u32 previous, f32 share, const f32 rgb[3]);
-extern int g_osk_world_clouds; /* 0: the cloud banks around the mountains are not drawn, a known cut (HANDOFF.md) */
+extern int g_osk_world_clouds; /* 0: the cloud banks around the mountains are not drawn, a known cut (HANDOFF.md); the settings' "Mountain Clouds" */
 u32 osk_world_cloud_count(void);
 /* Which placed models are not drawn from now on: sheets of fog, snow blown by the wind (0 = all are). */
 enum { OSK_WORLD_FOG = 1, OSK_WORLD_BLOWN = 2 };

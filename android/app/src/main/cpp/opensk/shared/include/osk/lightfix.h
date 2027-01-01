@@ -10,6 +10,7 @@
 #define OSK_LIGHTFIX_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_LIGHTFIX_MAGIC OSK_FOURCC('O', 'S', 'L', 'F')
 #define OSK_LIGHTFIX_VERSION 2
@@ -31,5 +32,7 @@ typedef struct OskLightFixEntry {
     f32 rate;    /* [v2] LIGH DATA @28: speed of the flicker, 1 = waves of 0.87 s and 0.21 s */
 } OskLightFixEntry;
 OSK_STATIC_ASSERT(sizeof(OskLightFixEntry) == 20, "OskLightFixEntry size");
+
+#include <osk/le_end.h>
 
 #endif

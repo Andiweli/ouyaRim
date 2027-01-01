@@ -94,12 +94,16 @@ void ig_finish(const std::string &data) { // 30
     { // a dragon, down on its feet: up onto its head, and its soul is his as ever
         ig_stand(kAt, 0.f), ig_idle(5);
         const f32 p[3] = {kAt.x, kAt.y + 900.f, kAt.z + 40.f};
-        const s32 souls = (s32)osk_app_dragon_souls();
+        s32 souls = (s32)osk_app_dragon_souls();
         ig_console("player.restoreav health 10000"), ig_console("tgm");
-        r = osk_quest_spawn(ig_qs(), 0x0001CA03u, p, 3.14159f, 0);
-        ig_until(300, [&] { OskActorState s; return osk_combatant_get(r) && osk_actors_get_loaded(r, &s); });
+        const auto comes = [&] {
+            r = osk_quest_spawn(ig_qs(), 0x0001CA03u, p, 3.14159f, 0);
+            ig_until(300, [&] { OskActorState s; return osk_combatant_get(r) && osk_actors_get_loaded(r, &s); });
+        };
+        comes();
         for (int n = 0; n < 40 && !osk_app_finishing(); n++) {
             OskActorState s;
+            if (ig_health(r) <= 0.f) ig_console("killall"), ig_idle(60), souls = (s32)osk_app_dragon_souls(), comes(); // (no room for the move on that side: the blow alone killed it)
             osk_actors_dragon_rend(r, 60.f);
             if (!ig_until(600, [&] { return osk_actors_can_pair(r) == 1; }) || !osk_actors_get_loaded(r, &s) || s.dead) continue;
             const f32 side = s.heading + (f32)(n % 5 - 2) * 0.4f; // (on a level with it: the move is for no more than 35 up or down)

@@ -32,6 +32,7 @@
 #include <osk/types.h>
 #include <osk/hash.h>
 #include <osk/pak.h>
+#include <osk/le_begin.h>
 
 #define OSK_NAV_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
 #define OSK_NAV_VERSION 1
@@ -117,6 +118,7 @@ enum {
     OSK_FURN_ALCHEMY = 12,
     OSK_FURN_ENCHANT = 13,
     OSK_FURN_WORKBENCH = 14,/* smithing workbench / smelter: stand-work */
+    OSK_FURN_MARKER = 15,   /* no furniture: an idle marker (IDLM), where people sweep, warm their hands, look about ... */
     OSK_FURN_KIND_COUNT
 };
 
@@ -129,12 +131,12 @@ enum {
     OSK_FURNF_DISABLED = 1u << 0,   /* initially disabled ref */
     OSK_FURNF_OWNED = 1u << 1,      /* XOWN / cell owner set (beds: NPC sleep there by ownership in the game) */
     OSK_FURNF_NIF_MARKERS = 1u << 2, /* markers read from the NIF (else synthesised from the ref position) */
-    OSK_FURNF_NO_SANDBOX = 1u << 3  /* FURN FNAM "ignored by sandbox", or the reference's XIS2: only who is sent there uses it */
+    OSK_FURNF_NO_SANDBOX = 1u << 3  /* FURN FNAM / IDLM IDLF "ignored by sandbox", or the reference's XIS2: only who is sent there uses it */
 };
 
 typedef struct OskNavFurn {
     u32 ref;                /* REFR form id */
-    u32 base;               /* FURN form id */
+    u32 base;               /* FURN (OSK_FURN_MARKER: IDLM) form id */
     f32 pos[3];
     f32 heading;            /* REFR rot z (actor convention) */
     u16 marker_first;       /* index into the marker array */
@@ -187,5 +189,7 @@ OSK_STATIC_ASSERT(sizeof(OskNavDoor) == 8, "OskNavDoor");
 OSK_STATIC_ASSERT(sizeof(OskNavFurn) == 36, "OskNavFurn");
 OSK_STATIC_ASSERT(sizeof(OskNavMarker) == 24, "OskNavMarker");
 #endif
+
+#include <osk/le_end.h>
 
 #endif

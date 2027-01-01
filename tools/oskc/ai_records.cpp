@@ -238,13 +238,14 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
 
     // ---- pass 1: records ----
     std::unordered_map<u32, Pack> packs;
-    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; u32 race = 0; };
+    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0, ecor = 0; u32 race = 0; };
     std::unordered_set<u32> alias_refs;  // T-QUEST8: ALFR of every quest alias
     std::unordered_map<u32, f32> sm_hours;  // T-QUEST8: story manager, QUST -> hours until reset (the longest of its nodes)
     std::unordered_map<u32, std::vector<u32>> race_kw;  // T-QUEST8 (the last plugin's RACE wins)
     std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
+    std::map<u32, std::vector<u32>> alias_ec; // quest -> alias, FLST of what it does in a fight
     std::unordered_set<u32> vmad_forms, furn_forms, door_bases, auto_doors, minimal_doors, acti_forms;
     std::unordered_map<u32, f32> door_low; /* DOOR -> its lower end above its origin */
     std::unordered_map<u32, f32> idlm_time;
@@ -455,6 +456,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             if (const Subrecord *s = d.find(tag("TPLT")); s && s->size >= 4) n.tplt = ref(r, rd32(s->data));
             if (const Subrecord *s = d.find(tag("ACBS")); s && s->size >= 20) n.tflags = (u16)(s->data[18] | (s->data[19] << 8));
             if (const Subrecord *s = d.find(tag("DPLT")); s && s->size >= 4) n.dplt = ref(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("ECOR")); s && s->size >= 4) n.ecor = ref(r, rd32(s->data));
             for (const auto &s : d.subs())
                 if (s.type == tag("PKID") && s.size >= 4) n.pkid.push_back(ref(r, rd32(s.data)));
             npcs[r.form_id] = std::move(n);
@@ -464,7 +466,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 if (s.type == tag("LNAM") && s.size >= 4) v.push_back(ref(r, rd32(s.data)));
             flst[r.form_id] = std::move(v);
         } else if (t == tag("QUST")) {
-            std::vector<u32> flat, fc, fi;
+            std::vector<u32> flat, fc, fi, fe;
             s32 alias = -1;
             for (const auto &s : d.subs()) {
                 if ((s.type == tag("ALST") || s.type == tag("ALLS")) && s.size >= 4) alias = (s32)rd32(s.data);
@@ -476,11 +478,15 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 } else if (s.type == tag("ALFC") && s.size >= 4 && alias >= 0) {
                     fc.push_back((u32)alias);
                     fc.push_back(ref(r, rd32(s.data)));
+                } else if (s.type == tag("ECOR") && s.size >= 4 && alias >= 0) {
+                    fe.push_back((u32)alias);
+                    fe.push_back(ref(r, rd32(s.data)));
                 } else if (s.type == tag("ALFI") && s.size >= 4 && alias >= 0) {
                     fi.push_back((u32)alias);
                     fi.push_back(rd32(s.data));
                 }
             }
+            if (!fe.empty()) alias_ec[r.form_id] = std::move(fe);
             if (!fi.empty()) {
                 OskRecList l = qafi.list(fi, 2);
                 qafi.add(r.form_id, l);
@@ -686,6 +692,19 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         if (out.empty()) continue;
         npkg.add(npc, npkg.list(out, 1));
     }
+    // ---- NPEC, QAEC: what somebody does while in a fight ("Combat Override Package List", ECOR: of the person, of an alias) ----
+    TableBuilder npec(OSK_FOURCC('N', 'P', 'E', 'C'), sizeof(OskRecList)), qaec(OSK_FOURCC('Q', 'A', 'E', 'C'), sizeof(OskRecList));
+    for (auto &kv : npcs) {
+        const Npc *dn = &kv.second;
+        for (int i = 0; i < 8 && (dn->tflags & 0x400) && dn->tplt && npcs.count(dn->tplt); i++) dn = &npcs[dn->tplt];
+        if (dn->ecor && !flst[dn->ecor].empty()) npec.add(kv.first, npec.list(flst[dn->ecor], 1));
+    }
+    for (const auto &kv : alias_ec) {
+        std::vector<u32> flat; // alias, package; in list order
+        for (size_t i = 0; i + 1 < kv.second.size(); i += 2)
+            for (u32 pk : flst[kv.second[i + 1]]) flat.push_back(kv.second[i]), flat.push_back(pk);
+        if (!flat.empty()) qaec.add(kv.first, qaec.list(flat, 2));
+    }
 
     // ---- HRSE: horse actor bases (mounts for "Ride Horse if Possible?" packages) ----
     TableBuilder hrse(OSK_FOURCC('H', 'R', 'S', 'E'), 4);
@@ -847,7 +866,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         if (it != doors.end()) { o.dest_world = it->second.world; o.dest_cell = it->second.cell; }
         std::memcpy(o.dest_pos, a.dpos, sizeof o.dest_pos);
         o.dest_rot_z = a.drot[2];
-        o.flags = (a.xflags & 0xFF) | (a.locked ? 0x100u : 0u);
+        o.flags = (a.xflags & 0xFF) | (a.locked ? 0x100u : 0u) | (a.minimal ? 0x200u : 0u);
         door.add(kv.first, o);
     }
     // issue #21: the regions on either side of the doors
@@ -946,6 +965,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(qapk.payload("quest_ai:QAPK"));
     R.payloads.push_back(scap.payload("quest_ai:SCAP"));
     R.payloads.push_back(npkg.payload("quest_ai:NPKG"));
+    R.payloads.push_back(npec.payload("quest_ai:NPEC"));
+    R.payloads.push_back(qaec.payload("quest_ai:QAEC"));
+    R.counts["NPEC"] = (int)npec.rows.size();
+    R.counts["QAEC"] = (int)qaec.rows.size();
     R.payloads.push_back(trig.payload("quest_ai:TRIG"));
     R.payloads.push_back(door.payload("quest_ai:DOOR"));
     R.payloads.push_back(dnav.payload("quest_ai:DNAV"));

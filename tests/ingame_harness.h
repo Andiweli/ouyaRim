@@ -121,6 +121,7 @@ bool ig_pick(const char *text, int lines = 60); // D-pad down (then up) until a 
 bool ig_pick_all(const char *text, int categories = 14, const std::function<bool()> &also = nullptr); // through the categories too
 bool ig_menu_up(OskUiScreen s, int frames = 300); // its movie is up and listens
 double ig_movie(const std::string &path);    // a number out of the running movie
+std::string ig_movie_text(const std::string &path); // ... and what is written there
 bool ig_hud_says(const char *part);
 bool ig_talk_to(u32 ref);                    // walks up, CROSS; the first line is being said or the choices are there
 bool ig_talk_choices(int frames = 900);      // skips what is said until there is something to choose

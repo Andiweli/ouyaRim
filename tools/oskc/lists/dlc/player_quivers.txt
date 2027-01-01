@@ -1,0 +1,12 @@
+# Quivers and bolt cases whose arrows run out
+[Dawnguard.esm]
+meshes/dlc01/weapons/auriel/aurielsarrow.nif
+meshes/dlc01/weapons/auriel/aurielsarrowblood.nif
+meshes/dlc01/weapons/crossbow/steelbolt.nif
+meshes/dlc01/weapons/dragonbone/arrow.nif
+meshes/dlc01/weapons/dwarven crossbow/dwarvenbolt.nif
+[Dragonborn.esm]
+meshes/dlc02/weapons/dwarvenbolts/boltsquiver.nif
+meshes/dlc02/weapons/nordic/nordicarrow.nif
+meshes/dlc02/weapons/rieklingspears/spearsquiver.nif
+meshes/dlc02/weapons/stahlrim/stahlrimarrow.nif

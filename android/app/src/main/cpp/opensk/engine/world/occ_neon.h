@@ -35,6 +35,10 @@ void osk_occ_neon_begin(const f32 view_proj[16], const f32 cam[3], f32 near_w);
 /* Rasterises front-facing (CCW in NDC) opaque triangles from object space under world (3x4 row-major, NULL = identity).
  * vert_count <= 256 (larger meshes are rejected). Returns triangles rasterised. */
 u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, const u16 *tris, u32 tri_count);
+/* The same for a part of a shape: its triangles name points first_vert .. first_vert + vert_count of the shape's. */
+u32 osk_occ_neon_add_part(const f32 *world, const f32 *verts, u32 first_vert, u32 vert_count, const u16 *tris, u32 tri_count);
+/* view_proj * world, rows 0, 1 and 3 (2 is not set). */
+void osk_occ_neon_compose(f32 m[16], const f32 *world);
 
 /* Rasterises a 5x5 coarse conservative terrain heightfield (32 tris) covering [x0, x0+4096] x [y0, y0+4096]. */
 u32 osk_occ_neon_add_terrain(f32 x0, f32 y0, const f32 h5x5[25]);

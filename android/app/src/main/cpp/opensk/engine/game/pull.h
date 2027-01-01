@@ -12,7 +12,9 @@
 #define OSK_PULL_DAMPING 0.5f         /* fZKeySpringDamping */
 #define OSK_PULL_OBJECT_DAMPING 0.75f /* fZKeyObjectDamping */
 #define OSK_PULL_FORCE (100.f * 69.99125f) /* fZKeyMaxForce (Skyrim.esm), units/s^2 */
-#define OSK_PULL_RUN_WEIGHT 50.f      /* fGrabMaxWeightRunning: heavier things are carried at a walk */
+#define OSK_PULL_HEAVY 75.f           /* fZKeyHeavyWeight: more than that (all of a body together) is carried at a walk */
+#define OSK_PULL_MOST 100.f           /* fGrabMaxWeightWalking: a thing, a body's trunk, that weighs more is not lifted at all */
+#define OSK_PULL_BREAK 96.f           /* (0x10d1eac) farther than this from where it is wanted, it slips out of the hand */
 
 /* Of the force, for a body of this weight: fZKeyMaxForceScaleLow (0.2) at 0 to ScaleHigh (1) at fZKeyMaxForceWeightHigh (150). */
 static inline f32 osk_pull_scale(f32 weight) {

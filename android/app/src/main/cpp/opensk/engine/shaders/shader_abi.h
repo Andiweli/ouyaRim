@@ -185,6 +185,7 @@
  *              UV = (layer 0 tile scale, layer 1 tile scale, 1 / (8192 - noise falloff), depth fog amount),
  *              EXTRA0 = normal scroll velocity in uv/s (layer0 xy, layer1 zw; water_v multiplies by WIND.w),
  *              EXTRA1 = x sun specular power, y normal amplitude, z glint brightness, w sparkle sharpness.
+ *              water_flow_v: the tile scales are per 1000 of the mesh's own coordinates.
  *              Filled from the OSKQ water type (W2, gfx_resource.c water_block) when the table is set.
  * Eye block (litnm_eye_f, T-CHARS2): EXTRA0.x = eye cubemap scale, EXTRA0.y = 1 mask from uEnvMask (else normal alpha).
  * Multi-layer parallax block (litnm_spec*_mlp*_f, C6, mesh.h [v1.11]): EXTRA0 = (inner thickness / 1024, refraction
@@ -197,7 +198,7 @@
     X(lit_v) X(lit_pl4_v) X(foliage_v) X(foliage_pl4_v) X(lod_v) X(lit_f) X(lit_at_f)                \
     X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
     X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f) X(mapcloud_v) X(mapcloud_f) X(localmap_f) X(post_v) X(post_f) X(post_mix_f) X(blood_v) X(blood_f) X(glow_v) X(glow_f)                                          \
-    X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(skylayer_v) X(skylayer_f) X(water_v) X(water_f)    \
+    X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(skylayer_v) X(skylayer_f) X(water_v) X(water_flow_v) X(water_f)    \
     X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(effect2_v) X(effect2_fit_v) X(effect2_f) X(effect2_pa_f) X(effect2_fit_f) X(effect2_fit_pa_f) X(effect2_pal_v) X(particle2_pal_v) X(effect2_pal_ca_f) X(effect2_pal_c_f) X(effect2_pal_ca_add_f) X(effect2_pal_c_add_f) X(effect2_pal_c_sum_f) X(effect2_pal_ca_sum_f) X(blob_f) X(ui_v) X(ui_f)                 \
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
     X(lit_legacy_v) X(lod_legacy_v) X(foliage_legacy_v) X(litnm_legacy_v) X(litnm_spec_legacy_v)             \
@@ -208,7 +209,7 @@
     X(litnm_facegen_f) X(litnm_facegen_pl2_f) X(litnm_tint_f) X(litnm_tint_pl2_f)                          \
     X(litnm_skin_msn_ss_v) X(litnm_skin_msn_ss_pl2_v) X(litnm_skin_msn_tint_ss_v) X(litnm_skin_msn_tint_ss_pl2_v)  \
     X(litnm_skin_tint_ss_v) X(litnm_skin_tint_ss_pl2_v) X(litnm_facegen_ss_f) X(litnm_facegen_ss_pl2_f)      \
-    X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_eye_f)                          \
+    X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_skin_eye_plv_v) X(litnm_eye_f)  \
     X(litnm_skin_hair_v) X(litnm_skin_hair_pl2_v)                                                     \
     X(litnm_tint_at_f) X(litnm_tint_at_pl2_f) X(litnm_tint_ss_at_f) X(litnm_tint_ss_at_pl2_f)              \
     X(litnm_facegen_at_f) X(litnm_facegen_at_pl2_f) X(litnm_facegen_ss_at_f) X(litnm_facegen_ss_at_pl2_f)  \
@@ -233,7 +234,7 @@
  *   foliage_v | foliage_pl4_v             -> lit_at_f (or lit_f for opaque bark)
  *   litnm_v -> litnm_f, litnm_spec_v -> litnm_spec_f, litnm_pl2_v -> litnm_pl2_f
  *   terrain_v -> terrain_f, lodmsn_v -> lodmsn_f
- *   sky_v -> sky_f, skycloud_v -> skycloud_f, skylayer_v -> skylayer_f (T-SKY cloud layers), water_v -> water_f
+ *   sky_v -> sky_f, skycloud_v -> skycloud_f, skylayer_v -> skylayer_f (T-SKY cloud layers), water_v | water_flow_v -> water_f
  *   effect_v -> effect_f | effect_add_f | effect_at_f | effect_pal_f | effect_pal_add_f | blob_f, ui_v -> ui_f
  *   lit_skin_v | lit_skin_pl4_v -> lit_f | lit_at_f, litnm_skin_v -> litnm_f,
  *   litnm_skin_pl2_v -> litnm_pl2_f   (OSK_VF_SKINNED)
@@ -245,7 +246,7 @@
  *   T-CHARS2 (mesh v1.8: OSK_MAT_SUBSURFACE skin, class EYE; inc_litnm_vert/frag OSK_SS, OSK_EYE):
  *   litnm_skin_msn_ss_v -> litnm_facegen_ss_f, litnm_skin_msn_ss_pl2_v -> litnm_facegen_ss_pl2_f
  *   litnm_skin_msn_tint_ss_v | litnm_skin_tint_ss_v -> litnm_tint_ss_f, *_tint_ss_pl2_v -> litnm_tint_ss_pl2_f
- *   litnm_skin_eye_v -> litnm_eye_f
+ *   litnm_skin_eye_v | litnm_skin_eye_plv_v -> litnm_eye_f
  *   Issue 4 alpha-tested SKIN / FACEGEN (gfx_actorshade.h osk_actorshade_alpha_twin): the same vertex programs ->
  *   litnm_tint(_ss)_at_f / litnm_facegen(_ss)_at_f, the _pl2_v ones -> *_at_pl2_f (OSK_ALPHA_TEST, uMat PARAMS.x)
  *   T-SNOW twins (TEXCOORD7 vUp for litnm): lit_snow_v | lit_snow_pl1_v | lit_snow_pl4_v -> lit_f | lit_at_f | lit_glow_f,

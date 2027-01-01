@@ -49,6 +49,7 @@ static void saves() {
     ig_idle(60);
     IG_CHECK(ig_written().empty(), "nothing is saved for no reason");
 
+    ig_until(1200, [] { return !osk_dialogue_active(); }); // (somebody may have come up to him: no saving then)
     size_t n = ig_written().size();
     ig_notices_clear();
     OskInput in{};
@@ -106,6 +107,7 @@ static void saves() {
 
     // the map's fast travel: the file is from where one left
     n = ig_written().size();
+    ig_until(900, [] { return !osk_app_no_travel(); }); // (a wolf may be about)
     const char *no = osk_app_no_travel();
     IG_CHECK(!no, "outside, nobody near: it is possible (%s)", no ? no : "");
     const f32 to[3] = {21000.f, -9000.f, 0.f};
@@ -210,6 +212,8 @@ static void talk_and_menus() {
         IG_CHECK(up, "he is spoken to again %d frames later: his choices are up (state %.0f, %s)", gap, ig_movie("DialogueMenu_mc.eMenuState"), where().c_str());
         IG_CHECK(takes_choice(), "and can be taken (%s)", where().c_str());
         IG_CHECK(free_again(), "and left (%s)", where().c_str());
+        // (what he was asked for he says to its end, and it is done: his goods are shown)
+        ig_until(150, [] { return osk_ui_screen() != OSK_UI_NONE; }), ig_menus_close(), ig_idle(20);
     }
 }
 

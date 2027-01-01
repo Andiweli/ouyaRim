@@ -1,3 +1,33 @@
+// May something at depth test_z be seen in the pixels r = (x0, y0, x1, y1) of a face?
+bool rect_visible(ivec4 r, float test_z, uint f, uint s_local, uint res) {
+    int x0 = r.x, y0 = r.y, x1 = r.z, y1 = r.w;
+    int ox = int(f * res);
+    int oy = int(s_local * res);
+    int w = x1 - x0 + 1;
+    int h = y1 - y0 + 1;
+
+    if (w > 12 || h > 12) {
+        int hx0 = (ox + x0) >> 4, hx1 = (ox + x1) >> 4;
+        int hy0 = (oy + y0) >> 4, hy1 = (oy + y1) >> 4;
+        for (int hy = hy0; hy <= hy1; hy++)
+            for (int hx = hx0; hx <= hx1; hx++)
+                if (test_z >= imageLoad(hiz16, ivec2(hx, hy)).x) return true;
+        return false;
+    } else if (w > 3 || h > 3) {
+        int hx0 = (ox + x0) >> 2, hx1 = (ox + x1) >> 2;
+        int hy0 = (oy + y0) >> 2, hy1 = (oy + y1) >> 2;
+        for (int hy = hy0; hy <= hy1; hy++)
+            for (int hx = hx0; hx <= hx1; hx++)
+                if (test_z >= imageLoad(hiz4, ivec2(hx, hy)).x) return true;
+        return false;
+    } else {
+        for (int py = y0; py <= y1; py++)
+            for (int px = x0; px <= x1; px++)
+                if (test_z >= texelFetch(depthTex, ivec2(ox + px, oy + py), 0).x) return true;
+        return false;
+    }
+}
+
 bool aabb_visible_face(vec3 bmin, vec3 bmax, vec3 eye, uint f, uint s_local, uint res, float z_scale) {
     float min_z = 1e30, max_z = -1e30;
     float min_nx = 1e30, max_nx = -1e30;
@@ -32,31 +62,7 @@ bool aabb_visible_face(vec3 bmin, vec3 bmax, vec3 eye, uint f, uint s_local, uin
     int y1 = min(int(res) - 1, int(ceil((max_ny + 1.0) * hn)) + 1);
     if (x0 > x1 || y0 > y1) return false;
 
-    int ox = int(f * res);
-    int oy = int(s_local * res);
-    int w = x1 - x0 + 1;
-    int h = y1 - y0 + 1;
-
-    if (w > 12 || h > 12) {
-        int hx0 = (ox + x0) >> 4, hx1 = (ox + x1) >> 4;
-        int hy0 = (oy + y0) >> 4, hy1 = (oy + y1) >> 4;
-        for (int hy = hy0; hy <= hy1; hy++)
-            for (int hx = hx0; hx <= hx1; hx++)
-                if (test_z >= imageLoad(hiz16, ivec2(hx, hy)).x) return true;
-        return false;
-    } else if (w > 3 || h > 3) {
-        int hx0 = (ox + x0) >> 2, hx1 = (ox + x1) >> 2;
-        int hy0 = (oy + y0) >> 2, hy1 = (oy + y1) >> 2;
-        for (int hy = hy0; hy <= hy1; hy++)
-            for (int hx = hx0; hx <= hx1; hx++)
-                if (test_z >= imageLoad(hiz4, ivec2(hx, hy)).x) return true;
-        return false;
-    } else {
-        for (int py = y0; py <= y1; py++)
-            for (int px = x0; px <= x1; px++)
-                if (test_z >= texelFetch(depthTex, ivec2(ox + px, oy + py), 0).x) return true;
-        return false;
-    }
+    return rect_visible(ivec4(x0, y0, x1, y1), test_z, f, s_local, res);
 }
 
 bool sphere_visible_exact(vec3 c, float r, vec3 eye, uint s_local, uint res) {

@@ -10,6 +10,7 @@
 #define OSK_PLACED_MARKS_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_MARKS_KEY_PATH "env/marks.bin"
 #define OSK_MARKS_MAGIC OSK_FOURCC('O', 'S', 'K', 'M')
@@ -72,4 +73,5 @@ typedef struct OskMarksHeader {
 } OskMarksHeader;              /* 48 B */
 OSK_STATIC_ASSERT(sizeof(OskMarksHeader) == 48, "OskMarksHeader size");
 
+#include <osk/le_end.h>
 #endif

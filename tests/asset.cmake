@@ -1,5 +1,6 @@
 # Host tests for engine/asset (owner D).
 osk_add_test(test_asset_pak_stream asset_pak_stream_test.cpp LIBS osk_asset)
+osk_add_test(test_asset_pak_ahead asset_pak_ahead_test.cpp LIBS osk_asset)
 osk_add_test(test_asset_resource asset_resource_test.cpp LIBS osk_asset)
 osk_add_test(test_asset_lowk asset_lowk_test.cpp LIBS osk_asset)
 osk_add_test(test_asset_mesh_runs mesh_runs_test.cpp LIBS osk_asset)

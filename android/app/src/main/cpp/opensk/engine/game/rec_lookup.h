@@ -5,7 +5,8 @@
  *   - the whole payload in RAM when it is <= OSK_REC_RESIDENT_FULL_KB (512 KB: every item/combat table but NPC_/STRP),
  *   - the row block only for keyed tables whose rows are <= OSK_REC_RESIDENT_ROWS_KB (1280 KB: NPC_ rows, 1.1 MB),
  * shared between lookups of the same pak entry (refcounted; open/close on the game thread only). Lists and strings
- * outside the resident range (NPC_ lists, STRP names) are still read from the pak. Total for the slice: ~2.4 MB,
+ * outside the resident range (NPC_ lists, STRP names) come from the quest system's copy (osk_rec_lookup_set_kept), before it is up
+ * from the pak. Total for the slice: ~2.4 MB,
  * read once at init (one sequential read per table). */
 #ifndef OSK_GAME_REC_LOOKUP_H
 #define OSK_GAME_REC_LOOKUP_H
@@ -32,6 +33,9 @@ typedef struct OskRecLookup {
     u64 again;          /* osk_rec_lookup_need: not asked for before this time (us) */
 } OskRecLookup;
 
+/* The quest system keeps some tables whole (NPC_, STRP): fn(entry) = its copy of that pak entry's payload, or NULL. */
+void osk_rec_lookup_set_kept(const u8 *(*fn)(const void *entry));
+
 #define OSK_REC_RESIDENT_FULL_KB 1536u
 #define OSK_REC_RESIDENT_ROWS_KB 1536u
 /* Bytes held by resident tables (all lookups, shared copies counted once). */
@@ -50,6 +54,8 @@ int osk_rec_lookup_row(const OskRecLookup *t, u32 key, void *out, u32 cap);
 int osk_rec_lookup_row_at(const OskRecLookup *t, u32 index, void *out, u32 cap);
 /* Copies list entries (entry_u32s words each) of `l` into out (at most cap_entries). Returns entries copied. */
 u32 osk_rec_lookup_list(const OskRecLookup *t, OskRecList l, u32 entry_u32s, u32 *out, u32 cap_entries);
+/* The same for a list whose entries are a struct of the file format (which the compiler reads field by field). */
+u32 osk_rec_lookup_list_rows(const OskRecLookup *t, OskRecList l, void *out, u32 row_size, u32 cap_entries);
 /* T-P4: payload byte range [*off, *off + *bytes) of list l (at most cap_entries). Returns 1 when it is resident
  * (osk_rec_lookup_list copies it without a pak read), 0 when osk_rec_lookup_list would read the pak (game-thread
  * callers stream the range instead: t->pak / t->entry, osk_stream_request_entry), -1 for an empty / bad list. */
@@ -92,11 +98,11 @@ int osk_rec_plcm_ready(void);                                       /* 0 = the d
 const OskRecAnio *osk_rec_anio(u32 form);
 const OskRecCams *osk_rec_cams(u32 form);
 const OskRecCpth *osk_rec_cpth(u32 form);
-const u32 *osk_rec_cpth_shots(u32 form, u32 *out_count);           /* CAMS forms */
+const OskLeU32 *osk_rec_cpth_shots(u32 form, u32 *out_count);           /* CAMS forms */
 const OskRecCond *osk_rec_cpth_conds(u32 form, u32 *out_count);
 const OskRecFstp *osk_rec_fstp(u32 form);
-const u32 *osk_rec_fsts(u32 form, int gait, u32 *out_count);       /* FSTP forms, gait = OSK_FSTS_* */
-const u32 *osk_rec_flst(u32 form, u32 *out_count);                 /* entries of a form list */
+const OskLeU32 *osk_rec_fsts(u32 form, int gait, u32 *out_count);       /* FSTP forms, gait = OSK_FSTS_* */
+const OskLeU32 *osk_rec_flst(u32 form, u32 *out_count);                 /* entries of a form list */
 const OskRecEyes *osk_rec_eyes(u32 form);
 const OskRecFacx *osk_rec_facx(u32 form);
 const OskRecFacxRank *osk_rec_facx_ranks(u32 form, u32 *out_count);

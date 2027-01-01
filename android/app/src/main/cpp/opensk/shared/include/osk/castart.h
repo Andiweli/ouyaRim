@@ -19,6 +19,7 @@
 #define OSK_CASTART_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_CASTART_KEY_PATH "fx/castart.bin"
 #define OSK_CASTART_MAGIC OSK_FOURCC('O', 'S', 'C', 'A')
@@ -148,4 +149,5 @@ static inline const char *osk_castart_check(const void *p, u32 size) {
     return 0;
 }
 
+#include <osk/le_end.h>
 #endif

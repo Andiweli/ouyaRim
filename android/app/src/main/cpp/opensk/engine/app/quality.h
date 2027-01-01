@@ -8,7 +8,7 @@
  *   visuals  30 fps (vblank interval 2) with everything seen much farther
  *   battery  m3 at 30 fps: the same picture, the console rests half the time
  *
- * The settings menu chooses between the last three (Settings > Display > Mode; osk_quality_mode).
+ * The settings menu chooses between the last three (Settings > Performance > Graphics Mode; osk_quality_mode).
  *
  * Selection: Vita ux0:data/opensk/quality.txt, host (osk-sim) env OSK_QUALITY. Text = a profile name optionally
  * followed by key=value overrides (separated by whitespace, newlines or ';'), e.g. "m3", "m3 res=720x408 pl=4".
@@ -95,6 +95,9 @@ typedef struct OskQuality {
 void osk_quality_preset(OskQuality *q, OskQualityId id);
 /* What the settings menu's Mode stands for: 0 Performance, 1 Visuals, 2 Battery. */
 OskQualityId osk_quality_mode(int mode);
+/* The settings' "Distant Mountains". Off by default. `fine`: in Performance and Battery the finer models of far land go farther out (2.5, 6 and 16
+ * cells for 1.65, 3.6 and 10), are off by 12 pixels at most and have their cliffs all the way. Not `fine`: Visuals has no more than that. */
+void osk_quality_mountains(OskQuality *q, int fine);
 /* Parses "<profile> [key=value ...]" into q (starts from the named preset; NULL / empty = m1). Returns 1 when the text
  * named a known profile, 0 when it fell back to m1. Keys: res=WxH vblank=N pacing=40|vblank budget=MS dt=S detail=N
  * terrain=N lod=A,B,C[,R] treelod=CELLS minpx=PX grass=RADIUS grass_density=K grass_far=K grass_tris=N pl=N meshlod=PX nmlod=PX

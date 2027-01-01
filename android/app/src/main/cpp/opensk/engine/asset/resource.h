@@ -226,7 +226,8 @@ OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
 typedef struct OskResMeshOcc {
     const f32 *verts;
     const u16 *tris;
-    u16 vert_count, tri_count;
+    const struct OskMeshOccluderPart *parts; /* asset/mesh_occluder.h */
+    u16 vert_count, tri_count, part_count;
     f32 area_score;
 } OskResMeshOcc;
 /* Makes, from now on, of every static mesh that arrives a simple shape for the test of what is hidden, on a thread of the
@@ -238,6 +239,8 @@ void osk_res_move_occluders(void); /* to the ordinary cores: theirs is closed */
 u32 osk_res_occluders_waiting(void);
 /* The simple shape of a mesh, a little inside it (0 = none, or not made yet). */
 int osk_res_mesh_occ(OskResMesh h, OskResMeshOcc *out);
+/* 1: the shapes handed out stay where they are, also when their meshes go, until 0 (a thread is reading them). */
+void osk_res_keep_shapes(int keep);
 /* Conservative 5x5 coarse occlusion heightfield built from the terrain payload when resident (NULL if unavailable). */
 const f32 *osk_res_terrain_occ(OskResTerrain h, f32 *z_min, f32 *z_max);
 /* Draw info for a resident mesh: returns the gpu handle (0 if not resident) and its submeshes.
@@ -297,6 +300,9 @@ void osk_res_set_defer_gpu(int on);
  * the budget leaves the GPU pools fragmented (EMULATOR: 12.8 MB CDRAM free, largest block 472 KB, 99 failed
  * allocations at WindhelmWorld after three Tamriel teleports). GPU memory is freed after the frame fence as usual. */
 u32 osk_res_drop_cached(void);
+/* The same for the n of them that have been out of use for longest, whatever the budgets say; returns how many went. For a machine
+ * whose memory is short in spite of the budgets. */
+u32 osk_res_free_oldest(u32 n);
 const OskResStats *osk_res_stats(void);
 /* The name of the first file whose contents could not be used after several tries, NULL = none: it has to be copied again. */
 const char *osk_res_damaged(void);

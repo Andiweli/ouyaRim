@@ -1,0 +1,12 @@
+# What flies (PROJ of the AMMO)
+[Dawnguard.esm]
+meshes/dlc01/weapons/auriel/aurielsarrowbloodflight.nif
+meshes/dlc01/weapons/auriel/aurielsarrowflight.nif
+meshes/dlc01/weapons/crossbow/boltprojectile.nif
+meshes/dlc01/weapons/dragonbone/arrowflight.nif
+meshes/dlc01/weapons/dwarven crossbow/dwarvenboltprojectile.nif
+[Dragonborn.esm]
+meshes/dlc02/weapons/dwarvenbolts/bolts.nif
+meshes/dlc02/weapons/nordic/nordicarrowflight.nif
+meshes/dlc02/weapons/rieklingspears/spear.nif
+meshes/dlc02/weapons/stahlrim/stahlrimarrow.nif

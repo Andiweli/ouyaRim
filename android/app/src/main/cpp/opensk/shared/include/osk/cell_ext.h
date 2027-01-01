@@ -25,6 +25,7 @@
 #define OSK_CELL_EXT_FORMAT_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_CELLX_MAGIC OSK_FOURCC('O', 'S', 'K', 'X')
 #define OSK_CELLX_KIND OSK_FOURCC('C', 'E', 'X', 'T')
@@ -86,7 +87,8 @@ enum {
     OSK_DOORLINK_DEST_INTERIOR = 1u << 1,   /* destination cell is an interior */
     OSK_DOORLINK_DEST_UNRESOLVED = 1u << 2, /* destination door ref/cell not found in the load order */
     OSK_DOORLINK_LOCKED = 1u << 3,          /* this door ref has XLOC (lock data) */
-    OSK_DOORLINK_DEST_PERSISTENT_CELL = 1u << 4 /* dest door is in a world's persistent cell: grid from dest_pos */
+    OSK_DOORLINK_DEST_PERSISTENT_CELL = 1u << 4, /* dest door is in a world's persistent cell: grid from dest_pos */
+    OSK_DOORLINK_MINIMAL_USE = 1u << 5      /* DOOR FNAM 0x08: people take it only when there is no other way ('ADOR' rows) */
 };
 
 typedef struct OskDoorLink {
@@ -176,5 +178,7 @@ typedef struct OskCellExtHeader {
     u32 reserved[4];
 } OskCellExtHeader;           /* 224 B */
 OSK_STATIC_ASSERT(sizeof(OskCellExtHeader) == 224, "OskCellExtHeader size");
+
+#include <osk/le_end.h>
 
 #endif

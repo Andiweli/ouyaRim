@@ -14,13 +14,16 @@ const f32 osk_beast_clip_len[OSK_BEAST_CLIPS] = {
 };
 #undef OSK_BEAST_CLIP
 
-enum { K_SOUND = 1, K_FOOT, K_SWING, K_HIT, K_BITE, K_NEXT_L, K_NEXT_R, K_STOP, K_MOVE };
-typedef struct ClipEvent { u8 clip, kind; f32 t; const char *name; } ClipEvent;
+#include "game/beast_events.inc.h"
 #define OSK_BEAST_EVENT(id, at, k, text) {OSK_BEAST_##id, K_##k, at, text},
 static const ClipEvent kEvents[] = {
 #include "game/beast_clips.inc.h"
 };
 #undef OSK_BEAST_EVENT
+
+#define CLIP_LEN(c) osk_beast_clip_len[c]
+#define CLIP_LOOPS(c) osk_beast_loops(c)
+#include "game/beast_parts.inc.h"
 
 /* The blend trees' marks */
 #define V_WALK 70.075f
@@ -67,44 +70,6 @@ static u32 rnd(OskBeast *b, u32 n) {
     b->rnd = b->rnd * 1664525u + 1013904223u;
     return (b->rnd >> 16) % n;
 }
-static void put(OskBeastPose *p, u32 clip, int upper, f32 t, f32 w) {
-    if (w <= 0.004f || p->n >= OSK_BEAST_LAYERS) return;
-    OskBeastLayer *l = &p->l[p->n++];
-    l->clip = (u8)clip, l->upper = (u8)upper, l->t = t, l->w = w;
-}
-static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
-/* When a clip says `kind` for the first time; -1: never. */
-static f32 when(u32 clip, u32 kind) {
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(kEvents); i++)
-        if (kEvents[i].clip == clip && kEvents[i].kind == kind) return kEvents[i].t;
-    return -1.f;
-}
-/* What a clip says from t0 (not itself, but for 0) to t1, seconds of the clip; it goes round every `len`, or once (len 0). */
-static void say(u32 clip, f32 t0, f32 t1, f32 len, OskBeastEventFn fn, void *user) {
-    for (u32 i = 0; fn && i < OSK_ARRAY_COUNT(kEvents); i++) {
-        const ClipEvent *e = &kEvents[i];
-        if (e->clip != clip || e->kind > K_BITE) continue;
-        for (f32 t = e->t; t <= t1; t += len) {
-            if (t > t0) fn(user, e->kind, e->name);
-            if (len <= 0.f) break;
-        }
-    }
-}
-
-/* ---- directions: 0 ahead, clockwise in eighths */
-static f32 direction(const f32 v[2]) {
-    f32 d = atan2f(v[0], v[1]) / 6.2831853f;
-    return d < 0.f ? d + 1.f : d;
-}
-static u32 quarter(const f32 v[2]) { return (u32)(direction(v) * 4.f + 0.5f) & 3u; }
-/* first: the clip that goes ahead; the seven others follow clockwise. Returns the heavier one. */
-static u32 eighths(OskBeastPose *p, u32 first, const f32 v[2], f32 t, f32 w) {
-    const f32 d = direction(v) * 8.f, k = d - floorf(d);
-    const u32 a = (u32)d & 7u, z = (a + 1u) & 7u;
-    put(p, first + a, 0, t, w * (1.f - k));
-    put(p, first + z, 0, t, w * k);
-    return first + (k > 0.5f ? z : a);
-}
 /* Walking and running. Both cycles are as long as the blend of the two; beyond the run's own speed the steps come quicker. */
 static u32 locomotion(OskBeast *b, OskBeastPose *p, f32 w, f32 dt, f32 *cycle) {
     const f32 v = b->speed > MIN_SPEED ? b->speed : MIN_SPEED, walk = osk_beast_clip_len[OSK_BEAST_WALK_FORWARD], run = osk_beast_clip_len[OSK_BEAST_RUN_FORWARD];
@@ -117,12 +82,6 @@ static u32 locomotion(OskBeast *b, OskBeastPose *p, f32 w, f32 dt, f32 *cycle) {
     const u32 r = k > 0.f ? eighths(p, OSK_BEAST_RUN_FORWARD, b->vel, ph * run, w * k) : 0;
     return k > 0.5f ? r : a;
 }
-static void steps(OskBeast *b, u32 clip, f32 ph0, OskBeastEventFn fn, void *user) {
-    const f32 len = osk_beast_clip_len[clip];
-    say(clip, ph0 * len, b->phase * len, len, fn, user);
-    b->phase -= floorf(b->phase);
-}
-
 /* ---- what it does next */
 static int busy(const OskBeast *b) { return b->state == OSK_BEAST_ST_ATTACK || b->state == OSK_BEAST_ST_STAGGER || b->state == OSK_BEAST_ST_HOWL || b->state == OSK_BEAST_ST_FEED; }
 static f32 ends_at(u32 clip) {
@@ -134,7 +93,7 @@ static f32 ends_at(u32 clip) {
 int osk_beast_can(const OskBeast *b, u32 wish) {
     if (!wish) return 0;
     if (b->state == OSK_BEAST_ST_JUMP || b->state == OSK_BEAST_ST_FALL || b->state == OSK_BEAST_ST_SWIM || b->state == OSK_BEAST_ST_STAGGER ||
-        b->state == OSK_BEAST_ST_HOWL || b->state == OSK_BEAST_ST_FEED) return 0;
+        b->state == OSK_BEAST_ST_HOWL || b->state == OSK_BEAST_ST_FEED || b->state == OSK_BEAST_ST_PAIR) return 0;
     if (b->state != OSK_BEAST_ST_ATTACK) return 1;
     if (b->attack >= OSK_BEAST_ATK_LEFT_RUN_POWER) return 0;
     const f32 l = when(b->clip, K_NEXT_L), r = when(b->clip, K_NEXT_R);
@@ -142,27 +101,6 @@ int osk_beast_can(const OskBeast *b, u32 wish) {
     if (wish == OSK_BEAST_W_RIGHT || wish == OSK_BEAST_W_RIGHT_POWER) return r > 0.f && b->t >= r;
     return l > 0.f && r > 0.f && b->t >= fmaxf(l, r);
 }
-static void leave(OskBeast *b, u32 to, f32 seconds) { /* as it is posed now, into the next state */
-    const u8 was = b->state;
-    b->from.n = 0;
-    for (u32 i = 0; i < b->pose.n; i++) if (!b->pose.l[i].upper) b->from.l[b->from.n++] = b->pose.l[i];
-    while (b->from.n > 4) { /* the light ones first to go */
-        u32 m = 0;
-        for (u32 i = 1; i < b->from.n; i++) if (b->from.l[i].w < b->from.l[m].w) m = i;
-        b->from.l[m] = b->from.l[--b->from.n];
-    }
-    f32 sum = 0.f, up = 0.f;
-    for (u32 i = 0; i < b->from.n; i++) sum += b->from.l[i].w;
-    for (u32 i = 0; i < b->from.n && sum > 0.f; i++) b->from.l[i].w /= sum;
-    for (u32 i = 0; i < b->pose.n && !up; i++) if (b->pose.l[i].upper) up = b->pose.l[i].w, b->from.l[b->from.n++] = b->pose.l[i];
-    b->fade = seconds > 0.f && b->from.n ? 0.f : 1.f;
-    b->fade_s = seconds;
-    if (to == OSK_BEAST_ST_MOVE && was != OSK_BEAST_ST_SPRINT) b->phase = 0.f;
-    b->state = (u8)to;
-    b->t = 0.f, b->rate = 1.f;
-    if (to != OSK_BEAST_ST_ATTACK) b->attack = OSK_BEAST_ATK_NONE;
-}
-static void plays(OskBeast *b, u32 clip) { b->clip = (u8)clip, b->stops = 0; }
 static void strike(OskBeast *b, u32 wish) {
     const int sprints = b->state == OSK_BEAST_ST_SPRINT, moves = b->speed >= 1.f;
     const int left = wish == OSK_BEAST_W_LEFT || wish == OSK_BEAST_W_LEFT_POWER;
@@ -199,8 +137,17 @@ static u32 at_rest(const OskBeast *b, const OskBeastIn *in) {
     /* turning: begun at 12 degrees a second, over under 6 */
     return fabsf(b->turn) * DEG > (b->state == OSK_BEAST_ST_TURN ? TURN_MIN : 2.f * TURN_MIN) ? OSK_BEAST_ST_TURN : OSK_BEAST_ST_STAND;
 }
+void osk_beast_pairs(OskBeast *b, u32 clip, f32 until) {
+    leave(b, OSK_BEAST_ST_PAIR, 0.2f);
+    plays(b, clip);
+    b->until = until;
+}
 static void decide(OskBeast *b, const OskBeastIn *in) {
     const u8 was = b->state;
+    if (was == OSK_BEAST_ST_PAIR) {
+        if (b->t >= b->until) leave(b, at_rest(b, in), 0.2f);
+        return;
+    }
     if (in->swim) { /* water ends everything but its own */
         if (was != OSK_BEAST_ST_SWIM) leave(b, OSK_BEAST_ST_SWIM, 0.5f);
         return;
@@ -275,15 +222,7 @@ void osk_beast_step(OskBeast *b, const OskBeastIn *in, f32 dt, OskBeastEventFn f
     const int fresh = b->state != was || b->clip != stood || b->t < t_was;
     f32 t0 = fresh ? -1.f : b->t; /* (what a clip says at 0 is said) */
     b->t += dt * b->rate;
-    if (b->fade < 1.f) {
-        b->fade = fminf(b->fade + dt / b->fade_s, 1.f);
-        for (u32 i = 0; i < b->from.n; i++) { /* what is left behind goes on meanwhile */
-            OskBeastLayer *l = &b->from.l[i];
-            const f32 len = osk_beast_clip_len[l->clip];
-            l->t += dt;
-            if (l->t > len) l->t = osk_beast_loops(l->clip) ? fmodf(l->t, len) : len;
-        }
-    }
+    fades(b, dt);
     OskBeastPose p;
     p.n = 0;
     f32 cycle = 1.f;
@@ -387,20 +326,12 @@ void osk_beast_step(OskBeast *b, const OskBeastIn *in, f32 dt, OskBeastEventFn f
         put(&p, b->clip, 0, clip_t, 1.f);
         break;
     }
-    if (b->fade < 1.f) {
-        const f32 s = b->fade * b->fade * (3.f - 2.f * b->fade);
-        for (u32 i = 0; i < p.n; i++) p.l[i].w *= s;
-        for (u32 i = 0; i < b->from.n; i++) put(&p, b->from.l[i].clip, b->from.l[i].upper, b->from.l[i].t, b->from.l[i].w * (1.f - s));
-    }
-    f32 sum = 0.f;
-    for (u32 i = 0; i < p.n; i++) sum += p.l[i].upper ? 0.f : p.l[i].w;
-    for (u32 i = 0; i < p.n && sum > 0.f; i++) if (!p.l[i].upper) p.l[i].w /= sum;
-    if (sum > 0.f) b->pose = p;
+    mixes(b, &p);
 }
 
 int osk_beast_rooted(const OskBeast *b, f32 *ahead) {
     *ahead = 0.f;
-    if (b->state == OSK_BEAST_ST_FEED || b->state == OSK_BEAST_ST_STAGGER) return 1;
+    if (b->state == OSK_BEAST_ST_FEED || b->state == OSK_BEAST_ST_STAGGER || b->state == OSK_BEAST_ST_PAIR) return 1;
     if (b->state != OSK_BEAST_ST_ATTACK || (b->attack != OSK_BEAST_ATK_LEFT_POWER && b->attack != OSK_BEAST_ATK_RIGHT_POWER)) return 0;
     if (b->clip == OSK_BEAST_ATTACK_RIGHT_POWER_COMBO_BACKHAND_DRIVEN) *ahead = 58.26f / 1.333f;
     return 1;

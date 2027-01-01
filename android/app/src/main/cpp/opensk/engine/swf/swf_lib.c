@@ -443,6 +443,7 @@ NATIVE(n_clearinterval) {
     return V_undef();
 }
 
+NATIVE(m_topmost) { UNUSED; return swfi_topmost(p); }
 /* ---- listeners: Key, Mouse, Selection, Stage ---------------------------------------------------------------------- */
 static Obj **listeners_of(P *p, Val self) {
     Obj *o = self.t == SWF_OBJ ? self.o : NULL;
@@ -567,7 +568,8 @@ NATIVE(mc_attach) {
     Clip *c = as_clip(self);
     u32 ch = swfi_export(p, swfi_tostr(p, ARG(0))->c);
     if (!c || c->gone || !ch) return V_undef();
-    return V_clip(swfi_place(p, c, ch, swfi_int(p, ARG(2)), swfi_tostr(p, ARG(1)), NULL, ARG(3), 1));
+    Clip *k = swfi_place(p, c, ch, swfi_int(p, ARG(2)), swfi_tostr(p, ARG(1)), NULL, ARG(3), 1);
+    return V_clip(k);
 }
 NATIVE(mc_empty) {
     UNUSED;
@@ -860,7 +862,7 @@ void swfi_lib(P *p) {
     for (size_t i = 0; i < sizeof kc / sizeof *kc; i++) swfi_put(p, lo[0], S(kc[i].n), V_num(kc[i].v), 0);
     def(p, lo[1], "show", n_nop);
     def(p, lo[1], "hide", n_nop);
-    def(p, lo[1], "getTopMostEntity", n_nop);
+    def(p, lo[1], "getTopMostEntity", m_topmost);
     def(p, lo[1], "getButtonsState", n_zero);
     def(p, lo[1], "setCursorType", n_nop);
     def(p, lo[2], "getFocus", sel_getfocus);
@@ -877,8 +879,8 @@ void swfi_lib(P *p) {
     def(p, lo[2], "captureFocus", n_nop);
     swfi_put(p, lo[2], S("numFocusGroups"), V_num(1), 0);
     float w, h;
-    memcpy(&w, &p->h[2], 4);
-    memcpy(&h, &p->h[3], 4);
+    osk_le32_copy(&w, &p->h[2], 4);
+    osk_le32_copy(&h, &p->h[3], 4);
     swfi_put(p, lo[3], S("width"), V_num(w), 0);
     swfi_put(p, lo[3], S("height"), V_num(h), 0);
     swfi_put(p, lo[3], S("scaleMode"), V_str(S("showAll")), 0);

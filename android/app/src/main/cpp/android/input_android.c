@@ -24,6 +24,8 @@ void osk_android_axes(float lx, float ly, float rx, float ry) {
 
 void osk_input_set_deadzone(f32 deadzone) { s_dead = deadzone < 0.f ? 0.f : deadzone > 0.9f ? 0.9f : deadzone; }
 
+void osk_input_touch(u32 wanted) { (void)wanted; } /* no touchscreen on the OUYA */
+
 /* Test runs without a controller: stick.txt, one line per movement, "start seconds lx ly rx ry" (seconds since the start). */
 static struct { f32 t, len, a[4]; } s_script[32];
 static int s_script_n = -1;

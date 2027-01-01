@@ -34,6 +34,10 @@ static inline s32 ramp_inc(s32 g0, s32 g1, u32 n) { return n ? (s32)((s64)(g1 - 
 void osk_mix_add_scalar(s32 *acc, const s16 *src, u32 n, s32 g0, s32 g1)
 {
     u32 g = (u32)g0 << 16, inc = (u32)ramp_inc(g0, g1, n);
+    if (!inc) { /* most of the time */
+        for (u32 i = 0; g0 && i < n; i++) acc[i] += asr15((s32)src[i] * g0);
+        return;
+    }
     for (u32 i = 0; i < n; i++) {
         acc[i] += asr15((s32)src[i] * asr16(g));
         g += inc;

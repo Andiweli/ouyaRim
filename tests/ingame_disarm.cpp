@@ -106,7 +106,7 @@ void ig_disarm(const std::string &data) { // 22
         f32 jump = 0.f;
         IgV3 h = bone(HEAD), p = bone(PELVIS);
         for (; n < 1800 && (!n || osk_actors_is_getting_up(g_foe)); n++) {
-            ig_step(OskInput{});
+            ig_step_at(bone(PELVIS), OskInput{}); // (out of sight his pose is not worked out every frame)
             const IgV3 h1 = bone(HEAD), p1 = bone(PELVIS);
             const f32 t = (f32)n * IG_DT, j = fmaxf(ig_dist(h, h1), ig_dist(p, p1));
             if (t > 2.f && t < secs - 0.2f && h1.z - feet(g_foe).z < 0.4f * stood) lay++;

@@ -94,6 +94,19 @@ if(WIN32 AND NOT VITA)
     message(FATAL_ERROR "windres failed on compat/win32/utf8_manifest.rc")
   endif()
   string(APPEND CMAKE_EXE_LINKER_FLAGS " \"${OSK_BINMODE_O}\" \"${OSK_MANIFEST_O}\"")
+  # The programs we ship say which one they are (Explorer's Details, antivirus reports).
+  function(osk_program_version target what)
+    set(OSK_RC_NAME ${target})
+    set(OSK_RC_WHAT "${what}")
+    set(base ${CMAKE_BINARY_DIR}/generated/${target}_version)
+    configure_file(${OSK_WIN32_COMPAT}/version.rc.in ${base}.rc @ONLY)
+    execute_process(COMMAND ${CMAKE_RC_COMPILER} -I ${CMAKE_BINARY_DIR}/generated ${base}.rc -O coff -o ${base}.o
+      RESULT_VARIABLE rc_result)
+    if(NOT rc_result EQUAL 0)
+      message(FATAL_ERROR "windres failed on ${base}.rc")
+    endif()
+    target_link_libraries(${target} PRIVATE ${base}.o)
+  endfunction()
   # Link the MinGW runtime and zlib statically, so a natively built .exe runs without the
   # toolchain's DLLs (the cross toolchain file already does this).
   if(MINGW)
@@ -104,8 +117,9 @@ endif()
 # Build id recorded in benchmark summaries and the GPU matrix (P0). Generated on every build (cmake/build_id.cmake):
 # a configure-time id went stale between re-configures and mislabelled HARDWARE run 3.
 set(OSK_BUILD_ID_H ${CMAKE_BINARY_DIR}/generated/osk_build_id.h)
+set(OSK_RELEASE_VERSION "" CACHE STRING "a release's version, shown in the game (empty: the last one and the commits since)")
 add_custom_target(osk_build_id ALL
-  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${OSK_BUILD_ID_H} -P ${CMAKE_SOURCE_DIR}/cmake/build_id.cmake
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${OSK_BUILD_ID_H} "-DVERSION=${OSK_RELEASE_VERSION}" -P ${CMAKE_SOURCE_DIR}/cmake/build_id.cmake
   BYPRODUCTS ${OSK_BUILD_ID_H} VERBATIM)
 include_directories(${CMAKE_BINARY_DIR}/generated)
 

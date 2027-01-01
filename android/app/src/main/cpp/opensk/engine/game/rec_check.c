@@ -44,7 +44,7 @@ int osk_rec_table_check(void *payload, u32 size) {
     if (!payload || !osk_rec_table_sound(h, size)) return 0;
     if (osk_rec_is_pool(h) && h->count && ((const char *)payload)[h->rows_offset + h->count - 1u]) return 0;
     char tag[5] = {0};
-    memcpy(tag, &h->rec_type, 4);
+    memcpy(tag, (const u8 *)h + offsetof(OskRecTableHeader, rec_type), 4);
     u32 emptied = 0;
     for (u32 k = 0; k < OSK_ARRAY_COUNT(kLists); k++) {
         if (memcmp(kLists[k].tag, tag, 4) || (u32)kLists[k].at + sizeof(OskRecList) > h->row_size) continue;

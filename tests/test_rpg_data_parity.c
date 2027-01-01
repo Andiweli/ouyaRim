@@ -2009,7 +2009,8 @@ static void test_extra_data(void) {
         CHECK_EQ(osk_inv_save(blob, sizeof blob), n);
         osk_inv_clear(inv);
         CHECK_EQ(osk_inv_extra_used(), 0);
-        for (u32 k = 0; k < n; k++) CHECK_EQ(osk_inv_load(blob, k), OSK_ERR_FORMAT);
+        const u32 tail = 4u + 16u * (4u + 4u * OSK_ITEM_EFFECTS); /* what worn enchantments came to: 1.4 wrote no such thing */
+        for (u32 k = 0; k < n; k++) CHECK_EQ(osk_inv_load(blob, k), k >= n - tail && k < n - tail + 4u ? OSK_OK : OSK_ERR_FORMAT);
         CHECK_EQ(osk_inv_load(blob, n), OSK_OK);
     }
     OskItemInfo it, plain;

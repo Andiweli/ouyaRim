@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
     std::string out, report;
     std::vector<std::string> bsas, lists, prefixes;
     bool all = false, default_set = false;
-    unsigned threads = std::thread::hardware_concurrency();
+    unsigned threads = oska::default_threads();
     ColOptions opt;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -67,12 +67,20 @@ int main(int argc, char **argv) {
         else if (a == "--no-phantoms") opt.phantoms = false;
         else if (a == "--keep-dynamic") opt.keep_dynamic = true;
         else if (a == "--dump") {  // print per-object details of one mesh and exit
-            std::string p = norm_mesh_path(next());
-            BsaSet ds;
-            std::string e;
-            if (!ds.open_data_dir(data, {"Meshes"}, &e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 1; }
+            const std::string given = next();
+            std::string p = norm_mesh_path(given), e;
             std::vector<u8> d;
-            if (!ds.extract(p, d, &e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 1; }
+            if (FILE *f = std::fopen(given.c_str(), "rb")) {  // a NIF taken out of an archive
+                std::fseek(f, 0, SEEK_END);
+                d.resize((size_t)std::ftell(f));
+                std::rewind(f);
+                if (std::fread(d.data(), 1, d.size(), f) != d.size()) d.clear();
+                std::fclose(f);
+            } else {
+                BsaSet ds;
+                if (!ds.open_data_dir(data, {"Meshes"}, &e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 1; }
+                if (!ds.extract(p, d, &e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 1; }
+            }
             std::vector<u8> pl;
             ColStats st;
             NifFile nif;
@@ -82,6 +90,21 @@ int main(int argc, char **argv) {
             for (auto &o : st.object_desc) std::printf("  %s\n", o.c_str());
             for (auto &kv : st.unsupported) std::printf("  unsupported %s x%u\n", kv.first.c_str(), kv.second);
             for (auto &m : st.size_mismatch_types) std::printf("  size mismatch %s\n", m.c_str());
+            {
+                NifFile n2;  // the trigger volumes' extents, by layer (world_prop_pad.h's rows)
+                NifParseOptions po;
+                po.collision = true;
+                ColSoup soup;
+                ColStats s2;
+                if (nif_parse(d.data(), d.size(), po, n2, e) && extract_collision(n2, d.data(), d.size(), opt, soup, s2, e))
+                    for (int layer = 0; layer < 64; layer++) {
+                        f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+                        for (size_t v = 0; v + 2 < soup.phantom_verts.size(); v += 3)
+                            if (soup.phantom_layer[v / 9] == layer)
+                                for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], soup.phantom_verts[v + k]); mx[k] = std::max(mx[k], soup.phantom_verts[v + k]); }
+                        if (mn[0] <= mx[0]) std::printf("  volume layer %d {%.1ff, %.1ff, %.1ff}, {%.1ff, %.1ff, %.1ff}\n", layer, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
+                    }
+            }
             for (auto &g : nif.geoms) {
                 f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
                 for (size_t v = 0; v < g.pos.size(); v += 3)

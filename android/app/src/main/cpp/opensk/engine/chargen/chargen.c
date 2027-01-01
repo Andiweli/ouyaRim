@@ -24,8 +24,8 @@ static struct {
     const OskCgPreset *presets;
     const OskCgColor *colors;
     const OskCgTint *tints;
-    const u32 *list;
-    const u32 *labels;
+    const OskLeU32 *list;
+    const OskLeU32 *labels;
     const char *strings;
     u32 build_serial;
     /* morph names of the current face part (type preset counts) */
@@ -165,8 +165,8 @@ int osk_cg_init(void) {
     G.presets = (const OskCgPreset *)(m + ix->presets_off);
     G.colors = (const OskCgColor *)(m + ix->colors_off);
     G.tints = (const OskCgTint *)(m + ix->tints_off);
-    G.list = (const u32 *)(m + ix->list_off);
-    G.labels = (const u32 *)(m + ix->labels_off);
+    G.list = (const OskLeU32 *)(m + ix->list_off);
+    G.labels = (const OskLeU32 *)(m + ix->labels_off);
     G.strings = (const char *)(m + ix->strings_off);
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)n);
     OSK_LOGI("chargen: %u races, %u head parts, %u presets, %u colours, %u tints (%u KB index)", ix->race_count,
@@ -193,7 +193,7 @@ const char *osk_cg_str(u32 off) {
     return G.strings + off;
 }
 
-const char *osk_cg_label(u32 id) { return G.ix && id < G.ix->label_count ? osk_cg_str(G.labels[id]) : ""; }
+const char *osk_cg_label(u32 id) { return G.ix && id < G.ix->label_count ? osk_cg_str(G.labels[id].v) : ""; }
 u32 osk_cg_race_count(void) { return G.ix ? G.ix->race_count : 0; }
 const OskCgRace *osk_cg_race(u32 i) { return G.ix && i < G.ix->race_count ? &G.races[i] : NULL; }
 
@@ -203,7 +203,7 @@ int osk_cg_race_find(u32 form) {
     return -1;
 }
 
-static u32 lst(u32 i) { return G.ix && i < G.ix->list_count ? G.list[i] : 0; }
+static u32 lst(u32 i) { return G.ix && i < G.ix->list_count ? G.list[i].v : 0; }
 
 const OskCgPart *osk_cg_part_find(u32 form) {
     u32 lo = 0, hi = G.ix ? G.ix->part_count : 0;
@@ -827,7 +827,7 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
     if (mp && mn >= sizeof *mh && mh->magic == OSK_CG_MORPH_MAGIC && mh->out_vertex_count == nv &&
         (u64)mh->remap_off + 2ull * nv <= mn && (u64)mh->morphs_off + mh->morph_count * sizeof(OskCgMorph) <= mn &&
         (u64)mh->deltas_off + (u64)mh->delta_count * sizeof(OskCgDelta) <= mn) {
-        const u16 *remap = (const u16 *)(mp + mh->remap_off);
+        const OskLeU16 *remap = (const OskLeU16 *)(mp + mh->remap_off);
         const OskCgMorph *mo = (const OskCgMorph *)(mp + mh->morphs_off);
         const OskCgDelta *dl = (const OskCgDelta *)(mp + mh->deltas_off);
         /* source-space offsets accumulated per .tri vertex, then gathered per OSKM vertex */
@@ -848,7 +848,7 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
             if (applied) (*applied)++;
         }
         for (u32 i = 0; acc && i < nv; i++) {
-            u16 s = remap[i];
+            u16 s = remap[i].v;
             if (s == 0xFFFFu || s >= mh->src_vertex_count) continue;
             pos[i * 3] += acc[s * 3], pos[i * 3 + 1] += acc[s * 3 + 1], pos[i * 3 + 2] += acc[s * 3 + 2];
         }
@@ -873,11 +873,12 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
         int tinted = 0;
         for (u32 i = 0; i < h->material_count; i++) {
             if (hm[i].shader_class != OSK_SHADER_HAIR || !(hm[i].effect_lighting | hm[i].sky_object | hm[i].sky_layer)) continue;
-            u8 *t[3] = {&hm[i].effect_lighting, &hm[i].sky_object, &hm[i].sky_layer};
+            u8 t[3];
             for (int k = 0; k < 3; k++) {
                 f32 v = hc[k] * 256.f + 0.5f;
-                *t[k] = (u8)(v > 255.f ? 255.f : v < 1.f ? 1.f : v);
+                t[k] = (u8)(v > 255.f ? 255.f : v < 1.f ? 1.f : v);
             }
+            hm[i].effect_lighting = t[0], hm[i].sky_object = t[1], hm[i].sky_layer = t[2];
             tinted = 1;
         }
         if (!tinted) write_colors(vtx, nv, NULL, hc);

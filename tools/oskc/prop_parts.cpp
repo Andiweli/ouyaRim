@@ -162,22 +162,25 @@ void thin(const std::vector<OskPropKey> &k, size_t a, size_t b, std::vector<bool
     thin(k, a, at, keep), thin(k, at, b, keep);
 }
 
-std::vector<u8> ospa_of(const std::vector<OskPropSeq> &seqs, const std::vector<OskPropTrack> &tracks, const std::vector<OskPropKey> &keys, std::string pool) {
+std::vector<u8> ospa_of(const std::vector<OskPropSeq> &seqs, const std::vector<OskPropTrack> &tracks, const std::vector<OskPropKey> &keys, std::string pool,
+                         const std::vector<OskPropTextKey> &texts = {}, u16 flags = 0) {
     std::vector<u8> o;
     while (pool.size() % 4) pool += '\0';
     OskPropAnimHeader h{};
-    h.magic = OSK_PROP_ANIM_MAGIC, h.version = OSK_PROP_ANIM_VERSION;
-    h.seq_count = (u32)seqs.size(), h.track_count = (u32)tracks.size(), h.key_count = (u32)keys.size(), h.names_size = (u32)pool.size();
+    h.magic = OSK_PROP_ANIM_MAGIC, h.version = OSK_PROP_ANIM_VERSION, h.flags = flags;
+    h.seq_count = (u32)seqs.size(), h.track_count = (u32)tracks.size(), h.key_count = (u32)keys.size(), h.text_count = (u32)texts.size(), h.names_size = (u32)pool.size();
     h.seq_offset = (u32)sizeof h;
     h.track_offset = h.seq_offset + h.seq_count * (u32)sizeof(OskPropSeq);
     h.key_offset = h.track_offset + h.track_count * (u32)sizeof(OskPropTrack);
-    h.text_offset = h.names_offset = h.key_offset + h.key_count * (u32)sizeof(OskPropKey);
+    h.text_offset = h.key_offset + h.key_count * (u32)sizeof(OskPropKey);
+    h.names_offset = h.text_offset + h.text_count * (u32)sizeof(OskPropTextKey);
     h.total_size = h.names_offset + h.names_size;
     o.resize(h.total_size);
     std::memcpy(o.data(), &h, sizeof h);
     std::memcpy(o.data() + h.seq_offset, seqs.data(), seqs.size() * sizeof(OskPropSeq));
     std::memcpy(o.data() + h.track_offset, tracks.data(), tracks.size() * sizeof(OskPropTrack));
     std::memcpy(o.data() + h.key_offset, keys.data(), keys.size() * sizeof(OskPropKey));
+    if (!texts.empty()) std::memcpy(o.data() + h.text_offset, texts.data(), texts.size() * sizeof(OskPropTextKey));
     std::memcpy(o.data() + h.names_offset, pool.data(), pool.size());
     return o;
 }
@@ -287,9 +290,9 @@ struct Beams {
         if (e >= 0) enter(e, over, out);
     }
     // What is seen while the graph of the bones plays what `event` leads to ("@rest": before anything was played).
-    std::vector<Seg> along(const HavokGraph &g, const std::string &event) {
+    std::vector<Seg> along(const HavokGraph &g, std::string event, int state = -1) { // state: that one, whatever leads to it
         std::vector<Seg> out;
-        const int to = event == OSK_PROP_REST ? g.start() : g.hears(event);
+        const int to = state >= 0 ? state : event == OSK_PROP_REST ? g.start() : g.hears(event);
         if (side.empty() || to < 0) return out;
         // the events on the shortest way there, which the machines beside it have heard too
         std::vector<int> from(g.state.size(), -1);
@@ -298,6 +301,7 @@ struct Beams {
         from[(size_t)g.start()] = g.start();
         for (size_t i = 0; i < todo.size(); i++)
             for (const auto &t : g.state[(size_t)todo[i]].to) if (from[t.second] < 0) from[t.second] = todo[i], by[t.second] = t.first, todo.push_back((int)t.second);
+        if (state >= 0) event = state == g.start() ? OSK_PROP_REST : by[(size_t)state];
         std::vector<std::string> heard;
         for (int s = to; s >= 0 && s != g.start(); s = from[(size_t)s]) heard.push_back(by[(size_t)s]);
         std::reverse(heard.begin(), heard.end());
@@ -557,10 +561,14 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
     out = PropParts();
     std::vector<const Word *> words;
     for (const Word &x : kWords) if (project.find(x.folder) != std::string::npos) words.push_back(&x);
-    if (words.empty()) return false;
     std::string err;
     HavokGraph graph; // (read or not: some of these have words of the engine's own, too)
-    havok_graph(bsa, project, graph, err);
+    const bool read = havok_graph(bsa, project, graph, err);
+    const bool own = words.empty(); // a DLC's: every state of its graph is a sequence (the game's own models move by the engine's hand, world_prop_havok.h)
+    if (own) {
+        if (project.compare(0, 10, "meshes/dlc") || !read || graph.start() < 0) return false;
+        for (const char *x : {"/effects/", "/critters/", "/magic/", "/weapons/", "/actors/", "/sky/"}) if (project.find(x) != std::string::npos) return false;
+    }
     const std::string dir = project.substr(0, project.rfind('/') + 1);
     const std::vector<std::string> files = bsa.list(dir + "animations/"), skels = bsa.list(dir + "characterassets/");
     const std::string rig = !graph.rig.empty() ? graph.rig : skels.empty() ? std::string() : skels[0];
@@ -573,7 +581,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
     po.collision = po.node_worlds = true; // (what a node hangs on: a claw turns with the lock it is in)
     if (!bsa.extract(model, nd, &err) || !nif_parse(nd.data(), nd.size(), po, nif, err)) { out.report = err; return false; }
     // each event: what it plays of which clip, and how it stands when that is over (the graph has gone on by itself)
-    struct Play { std::string name, clip; int how, step; f32 at; std::string then; f32 then_at; f32 rate = 1.f, from = 0.f; }; // rate: how fast the graph plays it, from: seconds into the clip where it begins
+    struct Play { std::string name, clip; int how, step; f32 at; std::string then; f32 then_at; f32 rate = 1.f, from = 0.f; int state = -1; }; // rate: how fast the graph plays it, from: seconds into the clip where it begins
     std::vector<Play> plays;
     auto stands = [&](int s, Play &p) {
         if (s < 0) return;
@@ -596,7 +604,22 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
         if (p.clip.empty()) { out.report = std::string("no clip ") + x->clip; return false; }
         plays.push_back(p);
     }
-    if (const int s = graph.start(); s >= 0) { // before anything was played
+    for (size_t i = 0; own && i < graph.state.size(); i++) {
+        const HavokState &h = graph.state[i];
+        std::string name = base_name(h.clip);
+        if (name.size() > 4) name.resize(name.size() - 4);
+        name += "." + std::to_string(i);
+        out.graph.push_back({name, h.sound, {}, h.start, h.to, h.blend, {}, {}});
+        const int next = graph.settles((int)i); // (a save knows only the clip: where it has come to)
+        if (next != (int)i && !h.loops) out.graph.back().to.emplace_back("end", (u32)next);
+        if (!bsa.find(h.clip)) { other += ", no " + name; continue; }
+        Play p{name, h.clip, h.held ? (h.at > 0.5f ? LAST : FIRST) : h.speed < 0 ? BACK : FORTH, 0, h.at, "", 0.f};
+        if (h.speed != 0.f) p.rate = std::fabs(h.speed);
+        if (p.how == FORTH) p.from = h.from;
+        p.state = (int)i;
+        plays.push_back(p);
+    }
+    if (const int s = graph.start(); s >= 0 && bsa.find(graph.state[(size_t)s].clip)) { // before anything was played
         const HavokState &h = graph.state[(size_t)s];
         plays.push_back({OSK_PROP_REST, h.clip, h.held && h.at > 0.5f ? LAST : FIRST, 0, h.held ? h.at : 0.f, "", 0.f});
     }
@@ -691,7 +714,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
     Beams beams;
     if (!beams.read(bsa, project, nd, err)) { out.report = err; return false; }
     std::vector<std::vector<Beams::Seg>> lights;
-    for (const Play &p : plays) beams.says_end = (clips[p.clip].stop - p.from) / p.rate, lights.push_back(beams.along(graph, p.name));
+    for (const Play &p : plays) beams.says_end = (clips[p.clip].stop - p.from) / p.rate, lights.push_back(beams.along(graph, p.name, p.state));
     if (!beams.shapes.empty())
         nif.geoms.erase(std::remove_if(nif.geoms.begin(), nif.geoms.end(), [&](const NifGeom &g) { return beams.shapes.count(g.block_index) != 0; }), nif.geoms.end());
     for (const std::string &n : nodes) {
@@ -714,10 +737,13 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
             if (got) node.push_back(n), track.push_back(t), beam.push_back((int)b);
         }
     }
-    if (track.size() < 2 || track.size() > OSK_PROP_TRACKS) {
-        out.report = track.size() > OSK_PROP_TRACKS ? std::to_string(track.size()) + " parts are too many" : "moves as a whole";
+    if (own && track.size() == 1 && !node[0].empty()) track[0].mesh[0] = track[0].mesh[1] = 0; // it moves as a whole
+    else if (track.size() < 2 || track.size() > OSK_PROP_TRACKS) {
+        out.report = track.size() > OSK_PROP_TRACKS ? std::to_string(track.size()) + " parts are too many" : own ? "nothing of it stands" : "moves as a whole";
         return false;
     }
+    std::vector<OskPropTextKey> texts;
+    std::string words_pool; // (their names, after the sequences')
     // the sequences
     std::vector<OskPropSeq> seqs;
     std::vector<OskPropTrack> tracks;
@@ -778,7 +804,7 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
             }
             tracks.push_back(t);
         }
-        if (waits && !differs && model.find("levers/ruinslever") == std::string::npos) { // nothing is hidden: it lies as in its file (a lever hangs down)
+        if (waits && !(own && !off.empty()) && !differs && model.find("levers/ruinslever") == std::string::npos) { // nothing is hidden: it lies as in its file (a lever hangs down)
             if (!off.empty()) other += ", waits otherwise than it lies:" + off;
             keys.resize(had), tracks.resize(had_tracks);
             continue;
@@ -788,9 +814,29 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
         s.name = (u32)pool.size(), pool += x.name, pool += '\0';
         s.duration = len;
         s.track_first = (u32)had_tracks, s.track_count = (u16)track.size();
+        if (x.state >= 0) { // what it says, on the way it is played
+            const HavokState &h = graph.state[(size_t)x.state];
+            if (h.loops) s.flags = OSK_PROP_SEQ_LOOP;
+            else s.duration = std::max({len, h.blend, 1.f / 30.f});
+            s.flags = (u16)(s.flags | std::min(255, (int)std::lround(h.blend * 16.f)) << OSK_PROP_SEQ_BLEND_SHIFT);
+            std::vector<std::pair<f32, std::string>> says;
+            for (const std::string &e : h.hello) says.emplace_back(0.f, e);
+            for (const HavokState::Says &e : h.says) {
+                const f32 at = std::clamp(e.from_end ? q.stop + e.at : e.at, 0.f, q.stop); // in the clip
+                says.emplace_back(x.how == BACK ? (q.stop - at) / x.rate : x.how == FORTH ? std::max(0.f, at - x.from) / x.rate : 0.f, e.event);
+            }
+            std::set<std::string> gone;
+            for (const HavokState &g : graph.state)
+                for (const auto &t : g.to) if (t.second == (u32)x.state) gone.insert(g.bye.begin(), g.bye.end());
+            for (const std::string &e : gone) says.emplace_back(h.loops ? std::min(h.blend, s.duration) : h.blend, e);
+            std::stable_sort(says.begin(), says.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+            s.text_first = (u32)texts.size(), s.text_count = (u32)says.size();
+            for (const auto &e : says) texts.push_back({std::min(e.first, s.duration), (u32)words_pool.size()}), words_pool += e.second, words_pool += '\0';
+        }
         seqs.push_back(s);
     }
-    out.ospa = ospa_of(seqs, tracks, keys, pool);
+    for (OskPropTextKey &t : texts) t.name += (u32)pool.size();
+    out.ospa = ospa_of(seqs, tracks, keys, pool + words_pool, texts, own ? OSK_PROP_ANIM_OWN : 0);
     out.report = std::to_string(track.size() - 1) + " parts, " + std::to_string(seqs.size()) + " sequences, " + std::to_string(keys.size()) + " keys" + beams.report() + hides + other;
     return true;
 }

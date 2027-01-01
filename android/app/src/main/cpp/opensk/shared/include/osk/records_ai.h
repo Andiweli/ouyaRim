@@ -36,6 +36,7 @@
 #define OSK_RECORDS_AI_H
 
 #include <osk/records_dialogue.h>
+#include <osk/le_begin.h>
 
 #define OSK_QUEST_AI_VERSION 1u /* 'PKAI' table header .version is OSK_RECORDS_VERSION; this is the contract */
 
@@ -181,7 +182,7 @@ typedef struct OskRecDoor {
     u32 dest_world, dest_cell; /* the destination door's space */
     f32 dest_pos[3];   /* XTEL teleport marker (where travellers appear) */
     f32 dest_rot_z;
-    u32 flags;         /* XTEL flags | 0x100 locked (XLOC present) */
+    u32 flags;         /* XTEL flags | 0x100 locked (XLOC present) | 0x200 minimal use (DOOR FNAM 0x08) */
 } OskRecDoor;          /* 52 B */
 
 /* ---------------- DNAV, RGNR, RGNP (issue #21: quest marker routes) ----------------
@@ -240,5 +241,7 @@ OSK_STATIC_ASSERT(sizeof(OskRecDoor) == 52, "OskRecDoor");
 OSK_STATIC_ASSERT(sizeof(OskRecDoorNav) == 8 && sizeof(OskRecRegionPoint) == 8 && sizeof(OskRecRegionMap) == 12, "regions");
 OSK_STATIC_ASSERT(sizeof(OskRecAiRef) == 44, "OskRecAiRef");
 #endif
+
+#include <osk/le_end.h>
 
 #endif

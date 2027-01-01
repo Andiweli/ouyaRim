@@ -72,10 +72,10 @@ static void met_prune(OskQuestSys *qs, u32 hour) {
     const u32 max = qs->kv_cap / 4u < MET_MAX ? qs->kv_cap / 4u : MET_MAX;
     u32 n = 0;
 #define MET(i) (qs->kv[i].kind == KV_XSTATE && qs->kv[i].b == OSK_QX_MET)
-    for (u32 i = 0; i < qs->kv_cap; i++) n += MET(i);
+    for (u32 i = osk_q_kv_next(qs, 0, KV_XSTATE); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_XSTATE)) n += MET(i);
     if (n < max) return;
     for (u32 age = 240u, dead = 0; n > max * 3u / 4u && dead < 2u; age ? (age /= 2u) : dead++)
-        for (u32 i = 0; i < qs->kv_cap; i++) /* (what is removed leaves its slot to another: the same one again) */
+        for (u32 i = osk_q_kv_next(qs, 0, KV_XSTATE); i < qs->kv_cap; i = osk_q_kv_next(qs, i + 1, KV_XSTATE)) /* (what is removed leaves its slot to another: the same one again) */
             while (MET(i) && n > max * 3u / 4u && hour - (qs->kv[i].val >> 8) >= age && (dead || !osk_q_ref_dead(qs, qs->kv[i].a)))
                 osk_q_kv_remove(qs, KV_XSTATE, qs->kv[i].a, OSK_QX_MET), n--;
 #undef MET
@@ -101,20 +101,20 @@ static u32 list_gives(const OskQuestSys *qs, u32 list, s32 level, u32 seed) {
     for (u32 d = 0; list && d < 10; d++) {
         if (npc_row(qs, list)) return list;
         const OskRecLvl *l = qs->t.lvln ? (const OskRecLvl *)osk_rec_find(qs->t.lvln, list) : NULL;
-        const u32 *e = l && l->entries.count ? (const u32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
+        const OskLeU32 *e = l && l->entries.count ? (const OskLeU32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
         if (!e) return 0;
         u32 top = 0, low = ~0u, n = 0;
         for (u32 i = 0; i < l->entries.count; i++) {
-            if (e[3 * i] <= (u32)level && e[3 * i] > top) top = e[3 * i];
-            if (e[3 * i] < low) low = e[3 * i];
+            if (e[3 * i].v <= (u32)level && e[3 * i].v > top) top = e[3 * i].v;
+            if (e[3 * i].v < low) low = e[3 * i].v;
         }
         const int none = low > (u32)level, any = (l->flags & 1u) != 0;
-#define GIVES(i) (none ? e[3 * (i)] == low : e[3 * (i)] <= (u32)level && (any || e[3 * (i)] == top))
+#define GIVES(i) (none ? e[3 * (i)].v == low : e[3 * (i)].v <= (u32)level && (any || e[3 * (i)].v == top))
         for (u32 i = 0; i < l->entries.count; i++) n += GIVES(i);
         u32 pick = mix(seed + d * 977u) % n;
         list = 0;
         for (u32 i = 0; i < l->entries.count && !list; i++)
-            if (GIVES(i) && !pick--) list = e[3 * i + 1];
+            if (GIVES(i) && !pick--) list = e[3 * i + 1].v;
 #undef GIVES
     }
     return 0;
@@ -209,16 +209,16 @@ static u32 stats_walk(const OskQuestSys *qs, u32 form, u32 *list) {
 /* Everybody a list can give at the level (its lowest entries when they all come later) who is built like the one seen. */
 static void leaves(const OskQuestSys *qs, u32 list, s32 level, int depth, Leaves *out) {
     const OskRecLvl *l = qs->t.lvln && depth < 10 ? (const OskRecLvl *)osk_rec_find(qs->t.lvln, list) : NULL;
-    const u32 *e = l && l->entries.count ? (const u32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
+    const OskLeU32 *e = l && l->entries.count ? (const OskLeU32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
     if (!e) return;
     u32 top = 0, low = ~0u;
     for (u32 i = 0; i < l->entries.count; i++) {
-        if (e[3 * i] <= (u32)level && e[3 * i] > top) top = e[3 * i];
-        if (e[3 * i] < low) low = e[3 * i];
+        if (e[3 * i].v <= (u32)level && e[3 * i].v > top) top = e[3 * i].v;
+        if (e[3 * i].v < low) low = e[3 * i].v;
     }
     const int none = low > (u32)level;
     for (u32 i = 0; i < l->entries.count && out->n < LEAVES; i++) {
-        const u32 lv = e[3 * i], f = e[3 * i + 1];
+        const u32 lv = e[3 * i].v, f = e[3 * i + 1].v;
         if (none ? lv != low : lv > (u32)level || (!(l->flags & 1u) && lv != top)) continue;
         if (!npc_row(qs, f)) { leaves(qs, f, level, depth + 1, out); continue; }
         u32 next;

@@ -12,10 +12,13 @@
 
 static u32 s_form[OSK_FAVORITES_MAX], s_n; /* the entries' index -> form */
 static u8 s_magic[OSK_FAVORITES_MAX];
+/* As a vampire lord: what the form can do, nothing marked and no quick keys (FavoritesMenu, isVampire). */
+static int form(void) { return W.ctx->form_powers != NULL; }
 
 static void fill(void) {
     OskUiSpell sp[64];
-    const u32 ns = W.ctx->magic ? W.ctx->magic->list(sp, 64) : 0, *f, n = osk_favorites(&f);
+    const u32 ns = W.ctx->magic ? W.ctx->magic->list(sp, 64) : 0, *f;
+    u32 own[32], n = form() ? (f = own, W.ctx->form_powers(own, 32)) : osk_favorites(&f);
     const OskInventory *inv = osk_inv_player();
     SwfVal a = swf_array(W.p);
     s_n = 0;
@@ -36,7 +39,7 @@ static void fill(void) {
         swfm_sets(e, "text", name);
         swfm_setn(e, "index", s_n);
         swfm_setn(e, "equipState", equip);
-        swfm_setn(e, "hotkey", osk_favorite_key(0) == f[i] ? 0 : osk_favorite_key(1) == f[i] ? 1 : -1);
+        swfm_setn(e, "hotkey", form() ? -1 : osk_favorite_key(0) == f[i] ? 0 : osk_favorite_key(1) == f[i] ? 1 : -1);
         swf_push(W.p, a, e);
         s_magic[s_n] = (u8)magic;
         s_form[s_n++] = f[i];
@@ -71,7 +74,7 @@ static void favs_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
 }
 static int favs_buttons(u32 pressed) {
     if (pressed & (OSK_BTN_L | OSK_BTN_R)) choose((pressed & OSK_BTN_L) != 0);
-    if (pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT)) { /* on a quick key (SELECT + left / right in the game) */
+    if (!form() && pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT)) { /* on a quick key (SELECT + left / right in the game) */
         const double i = swfm_getn("MenuHolder.Menu_mc.selectedIndex");
         if (i >= 0 && i < s_n) osk_favorite_key_set((pressed & OSK_BTN_RIGHT) != 0, s_form[(int)i]), ui_swf_sound("UIFavorite"), fill();
     }

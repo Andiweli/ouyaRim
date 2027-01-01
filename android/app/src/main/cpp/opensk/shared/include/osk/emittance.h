@@ -29,6 +29,7 @@
 #define OSK_EMITTANCE_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_EMIT_KEY_PATH "env/emittance.bin"
 #define OSK_EMIT_MAGIC OSK_FOURCC('O', 'S', 'K', 'E')
@@ -67,5 +68,7 @@ typedef struct OskEmitRef {
     u32 curve;          /* index into the curve table */
 } OskEmitRef;           /* 8 B */
 OSK_STATIC_ASSERT(sizeof(OskEmitRef) == 8, "OskEmitRef size");
+
+#include <osk/le_end.h>
 
 #endif

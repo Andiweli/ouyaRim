@@ -312,12 +312,14 @@ struct NifParseOptions {
                                  // that move on parts that move: a bear trap's hinges on its jaws)
     const std::vector<std::string> *sequences = nullptr; // shader controllers as these sequences drive them (the first that does), on
                                                          // their own clock (0 = their beginning); those they leave alone rest
+    bool picked = false;      // a plant once it is picked (mesh.h MeshOptions::picked)
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 
 struct NifFile {
     u32 version = 0, user_version = 0, bs_version = 0;
     std::vector<NifGeom> geoms;
+    bool switched = false; // NifParseOptions::picked: a switch was turned
     NifStats stats;
     NifBlockTable blocks;
     std::vector<NifCollisionRef> collisions;

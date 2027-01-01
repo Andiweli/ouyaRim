@@ -3,8 +3,12 @@
 # OSK_VITA_HEADERS=/path/to/include uses a folder as it is.
 set(_vh_commit e37621bf80f5140b567c96782f8dc369e1108e0f)
 set(_vh_files
+  psp2/audioout.h 26260f2ace599503e327628acc140dbc24aca6539719e283a035be96a5fd09da
+  psp2/avplayer.h db9e5804c1654f54447411543df123e820a6061814c0838ab5adf16e79254eaa
+  psp2/ctrl.h 173c71367df4c3fa7464323f824b385c9892e37a6a5d80621d9c6c4fd413ef53
   psp2/display.h 22fc391ce00dab809e84ab5a6ebd96daf1ff4f9c2111a0aeb28fc701b80abb33
   psp2/gxm.h 80b0b9dce238b8570fdd964e04d3c276d0f62e0ba293033c01c5a299ee0d296b
+  psp2/io/dirent.h 90003892f2d9dc0e6614408098729bd0db41a2ef9aa1bf5917e62713e544f2a3
   psp2/io/fcntl.h 11a0e01fb3573fae04e4338760662ad3e415c83ae6cedd866ecd5e16dd51832f
   psp2/io/stat.h c36eaafb53cd388cddacbf454929b52be7d6ea2a15b88ac0299b97d8b22970d1
   psp2/kernel/clib.h a2ef45522b11a9ef2e4b3fc22e25d8389d03c891bb8fbc5fc843987ffa004340
@@ -24,7 +28,9 @@ set(_vh_files
   psp2/kernel/threadmgr/signal.h 86ddb4fafbe93f4cdea357e2ee939cb13d61fd1bed048a4507f0b17e99c82fcd
   psp2/kernel/threadmgr/thread.h 6fc9f94ff7da75e12782095b67732c7e30e3f948e1f73c5ddc26ed501f165aa7
   psp2/kernel/threadmgr/vfp.h 833b6da2842aba76f3bd9193f6e4519c36f4b6e7efe15c6b3c422456efdfb2e7
+  psp2/sysmodule.h 06736a21642d80b051437e834bfb39ccc433d6cdc084c465b7f659da8f919215
   psp2/types.h 6b2ed0a9d0e0e939946fed1772166db368cc003525bf268556f7df331ae89eac
+  psp2common/ctrl.h 0500dec8bd03dea86c9754cfbab268804aeff008ea6f2883f360d63001f96fa0
   psp2common/display.h 6af4218d2bc09d333753a66fd2a598e3dd00d609b603013d404f1c5b268ccd7b
   psp2common/kernel/iofilemgr.h 6a48ff922058066417db9fee32543c7853c40a9d152a0865805d0d42740f73fc
   psp2common/kernel/processmgr.h fe9ebfe2f1129ef26b60ad6f4a064be70b7552fb6a15f321744b18a22f2bba9b

@@ -32,6 +32,7 @@ static const struct {
     {"Hjaalmarch", OSK_CRIME_FACTION_HJAALMARCH, 0x000138CEu, {  32.f,  -64.f, 0.f}, 0x0006E8BDu, 0x00000000u, 0x000370BCu, 0x000370BDu, 1, 0},
     {"The Pale",   OSK_CRIME_FACTION_PALE,       0x00013A73u, {  96.f,  -96.f, 0.f}, 0x0006E8BEu, 0x00000000u, 0x000370BEu, 0x000370BFu, 1, 0},
     {"Winterhold", OSK_CRIME_FACTION_WINTERHOLD, 0x0001521Au, {   0.f, -200.f, 0.f}, 0x0006E8BFu, 0x0006E8C0u, 0x000370C0u, 0x000370C1u, 3, 1},
+    {"Raven Rock", OSK_CRIME_FACTION_RAVEN_ROCK, 0x04019AD8u, {   0.f,    0.f, 0.f}, 0x0402C0A3u, 0x00000000u, 0x0403CF1Bu, 0x04019AFFu, 1, 0}, /* (all but the lock is its faction's) */
 };
 
 static const struct { const char *name; u32 at; f32 def; } kPick[] = {
@@ -64,6 +65,8 @@ void osk_crime_gmst_defaults(OskCrimeGmst *g) {
     g->bribe_scale           = 0.5f;                          /* fBribeScale = 0.5 (Skyrim.esm) */
     g->bribe_cost_curve      = 1.4f;                          /* fBribeCostCurve = 1.4 (Skyrim.esm) */
     g->bribe_speech_mult     = 0.1f;                          /* fBribeSpeechcraftMult = 0.1 (Skyrim.esm) */
+    g->resist_timer          = 300.0f;                        /* fResistArrestTimer = 300 */
+    g->yield_retry           = 600.0f;                        /* fCombatYieldRetryTime = 600 */
     for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++) *pick_field(g, i) = kPick[i].def;
 }
 
@@ -86,6 +89,8 @@ int osk_crime_gmst_set(OskCrimeSys *c, const char *name, f32 value) {
     if (!strcmp(name, "fBribeScale"))                { g->bribe_scale = value; g->loaded++; return 1; }
     if (!strcmp(name, "fBribeCostCurve"))            { g->bribe_cost_curve = value; g->loaded++; return 1; }
     if (!strcmp(name, "fBribeSpeechcraftMult"))      { g->bribe_speech_mult = value; g->loaded++; return 1; }
+    if (!strcmp(name, "fResistArrestTimer"))         { g->resist_timer = value; g->loaded++; return 1; }
+    if (!strcmp(name, "fCombatYieldRetryTime"))      { g->yield_retry = value; g->loaded++; return 1; }
     for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++)
         if (!strcmp(name, kPick[i].name)) {
             *pick_field(g, i) = value;
@@ -218,7 +223,8 @@ u32 osk_crime_bounty_for_hold(const OskCrimeSys *c, OskHold hold, OskCrimeKind k
     }
 }
 
-static void clear_hold_incidents(OskCrimeSys *c, OskHold hold) {
+static void clear_hold_incidents(OskCrimeSys *c, OskHold hold) { /* (the bounty is settled) */
+    c->yield_t[hold] = 0.f;
     for (u32 i = 0; i < OSK_CRIME_MAX_INCIDENTS; i++) {
         if (c->incidents[i].active && c->incidents[i].hold == (u8)hold) {
             memset(&c->incidents[i], 0, sizeof c->incidents[i]);
@@ -267,6 +273,7 @@ int osk_crime_report(OskCrimeSys *c, OskHold hold, OskCrimeKind kind, u32 amount
     h->violent_bounty = osk_u32_add(h->violent_bounty, violent_add);
     h->lifetime_bounty = osk_u32_add(h->lifetime_bounty, bounty_add);
     if (kind == OSK_CRIME_MURDER) h->has_active_murder = 1;
+    c->yield_t[hold] = 0.f; /* a new crime: he may give up for it once (0x6d0f58) */
     if (h->bounty > c->largest_bounty) c->largest_bounty = h->bounty;
 
     const int idx = alloc_incident(c);
@@ -371,11 +378,11 @@ OskGuardReaction osk_crime_guard_check(const OskCrimeSys *c, OskHold hold) {
     if (!c || bad_hold(hold)) return OSK_GUARD_IGNORE;
     const OskHoldCrime *h = &c->holds[hold];
     const OskCrimeFactCrva *v = &c->crva[hold];
-    const u32 murder_thr = v->murder ? v->murder : (c->gmst.gold_murder ? c->gmst.gold_murder : OSK_BOUNTY_MURDER);
     const u32 assault_thr = v->assault ? v->assault : (c->gmst.gold_attack ? c->gmst.gold_attack : OSK_BOUNTY_ASSAULT);
     if (h->bounty == 0u) return OSK_GUARD_IGNORE;
-    if (h->resisted_arrest || (v->attack_on_sight && (h->has_active_murder || h->bounty >= murder_thr)))
-        return OSK_GUARD_ATTACK;
+    /* TESV.exe 0x6bfea0, 0x6cfed0, 0x6fe5b0: who owes a murder is arrested like anybody else, however much it is; guards go for him
+     * only when he resists. (Nothing reads the "attack on sight" of FACT CRVA there: all but Winterhold's have it.) */
+    if (h->resisted_arrest) return OSK_GUARD_ATTACK;
     if (v->arrest && (h->bounty >= assault_thr || h->violent_bounty > 0u)) return OSK_GUARD_ARREST;
     return OSK_GUARD_WARN;
 }
@@ -383,21 +390,32 @@ OskGuardReaction osk_crime_guard_check(const OskCrimeSys *c, OskHold hold) {
 void osk_crime_resist_arrest(OskCrimeSys *c, OskHold hold) {
     if (!c || bad_hold(hold)) return;
     if (c->holds[hold].bounty > 0u) {
-        c->holds[hold].resisted_arrest = 1;
+        c->holds[hold].resisted_arrest = (u8)osk_f32_in(ceilf(c->gmst.resist_timer / OSK_RESIST_UNIT_S), 1.f, 255.f);
+        c->resist_t[hold] = 0.f;
         c->rev++;
+    }
+}
+
+void osk_crime_time(OskCrimeSys *c, f32 seconds, u32 fighting) {
+    if (!c || !(seconds > 0.f)) return;
+    for (u32 h = 0; h < OSK_HOLD_COUNT; h++) {
+        c->yield_t[h] = c->yield_t[h] > seconds ? c->yield_t[h] - seconds : 0.f;
+        u8 *left = &c->holds[h].resisted_arrest;
+        if (!*left) continue;
+        const f32 t = osk_f32_in(c->resist_t[h] + seconds, 0.f, 1e6f), units = floorf(t / OSK_RESIST_UNIT_S);
+        c->resist_t[h] = t - units * OSK_RESIST_UNIT_S;
+        if (units < (f32)*left) *left = (u8)(*left - (u8)units);
+        else if (fighting >> h & 1u) *left = 1; /* until they have lost him */
+        else *left = 0, c->resist_t[h] = 0.f, c->rev++;
     }
 }
 
 int osk_crime_yield(OskCrimeSys *c, OskHold hold) {
     if (!c || bad_hold(hold)) return 0;
     OskHoldCrime *h = &c->holds[hold];
-    if (h->bounty == 0u) return 0;
-    const u32 murder_thr = c->crva[hold].murder ? c->crva[hold].murder
-                                                : (c->gmst.gold_murder ? c->gmst.gold_murder : OSK_BOUNTY_MURDER);
-    /* Skyrim LE: sheathing weapon when guards attack with non-murder bounty yields into arrest dialog;
-     * active murder bounty (or >= murder bounty threshold) causes guards to reject yield and keep fighting. */
-    if (h->has_active_murder || h->bounty >= murder_thr) return 0;
+    if (h->bounty == 0u || c->yield_t[hold] > 0.f) return 0;
     h->resisted_arrest = 0;
+    c->yield_t[hold] = c->gmst.yield_retry;
     c->rev++;
     return 1;
 }
@@ -560,14 +578,29 @@ void osk_crime_save_fill(const OskCrimeSys *c, OskCrimeSave *out) {
     }
 }
 
+static void save_from_v2(const void *chunk, u32 size, OskCrimeSave *v) {
+    OskCrimeSaveV2 o;
+    memset(&o, 0, sizeof o), memset(v, 0, sizeof *v);
+    memcpy(&o, chunk, size);
+    v->version = o.version;
+    memcpy(v->holds, o.holds, sizeof o.holds);
+    memcpy(v->incidents, o.incidents, sizeof o.incidents);
+    v->times_jailed = o.times_jailed, v->days_jailed = o.days_jailed, v->fines_paid = o.fines_paid, v->largest_bounty = o.largest_bounty;
+    v->jail_phase = o.jail_phase, v->jail_hold = o.jail_hold, v->tg_member = o.tg_member, v->tg_guildmaster = o.tg_guildmaster;
+    v->tg_influence_mask = o.tg_influence_mask, v->jail_escapes = o.jail_escapes;
+    memcpy(v->evidence_count, o.evidence_count, sizeof o.evidence_count);
+    memcpy(v->belongings_count, o.belongings_count, sizeof o.belongings_count);
+    memcpy(v->evidence_chest, o.evidence_chest, sizeof o.evidence_chest);
+    memcpy(v->belongings_chest, o.belongings_chest, sizeof o.belongings_chest);
+}
 int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size) {
     if (!c || !chunk || size < OSK_CRIME_SAVE_V1) return 0;
     OskCrimeSave v;
     u32 ver;
     memcpy(&ver, chunk, sizeof ver);
-    if (ver < 1u || (ver >= 2u && size < sizeof v)) return 0; /* v2 says it has the jail and the chests */
-    memset(&v, 0, sizeof v);
-    memcpy(&v, chunk, ver >= 2u ? sizeof v : OSK_CRIME_SAVE_V1);
+    if (ver < 1u || (ver == 2u && size < sizeof(OskCrimeSaveV2)) || (ver >= 3u && size < sizeof v)) return 0; /* v2 says it has the jail and the chests */
+    if (ver >= 3u) memcpy(&v, chunk, sizeof v);
+    else save_from_v2(chunk, ver == 2u ? (u32)sizeof(OskCrimeSaveV2) : OSK_CRIME_SAVE_V1, &v);
     if (v.jail_phase > OSK_JAIL_SERVED || v.jail_hold >= OSK_HOLD_COUNT) return 0;
 
     for (u32 i = 0; i < OSK_HOLD_COUNT; i++) {
@@ -588,6 +621,8 @@ int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size) {
     c->days_jailed = v.days_jailed;
     c->fines_paid = v.fines_paid;
     c->largest_bounty = v.largest_bounty;
+    memset(c->resist_t, 0, sizeof c->resist_t);
+    memset(c->yield_t, 0, sizeof c->yield_t);
     c->jail_resume = (u8)(v.jail_phase == OSK_JAIL_IN_CELL);
     c->jail_phase = c->jail_resume ? (u8)OSK_JAIL_NONE : v.jail_phase;
     c->jail_hold = v.jail_hold;

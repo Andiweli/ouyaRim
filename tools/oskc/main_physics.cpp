@@ -129,7 +129,7 @@ static u32 compound_of(const std::vector<std::vector<V3>> &parts, const std::vec
             for (int k = 0; k < 3; k++) mn[k] = std::min(mn[k], p[k]), mx[k] = std::max(mx[k], p[k]);
         pp.push_back(std::move(pl));
     }
-    if (pp.size() < 2 || pp.size() > 8) return 0;
+    if (pp.size() < 2 || pp.size() > OSK_PHYS_MAX_PIECES) return 0;
     // how much of the hull the pieces fill (a grid of samples)
     u32 in_hull = 0, in_piece = 0;
     const int G = 12;
@@ -153,7 +153,7 @@ static u32 compound_of(const std::vector<std::vector<V3>> &parts, const std::vec
     if (!in_hull || in_piece > in_hull * 0.7f) return 0; /* (nearly solid: the hull is right) */
     size_t total = 0;
     for (auto &pl : pp) total += pl.size() + 1;
-    if (total > 255) return 0;
+    if (total > 400) return 0;
     out.clear();
     for (auto &pl : pp) {
         out.push_back({0.f, 0.f, 0.f, (f32)pl.size()});
@@ -259,7 +259,7 @@ bool havok_fixed_ref(const HavokScript &base, const HavokScript &ref) {
 int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), out;
     std::vector<std::string> lists, prefixes;
-    unsigned threads = std::thread::hardware_concurrency();
+    unsigned threads = oska::default_threads();
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {

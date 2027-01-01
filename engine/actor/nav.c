@@ -887,6 +887,9 @@ void osk_nav_default_config(OskNavConfig *c) {
     c->max_cells = 32;
     c->ext_radius = 2;
     c->expansions_per_frame = 1024;
+#ifdef __vita__
+    c->us_per_frame = 2000; /* (1024 places looked at with doors shut and tables in the way: 20 ms) */
+#endif
     c->max_expansions = 4000;
     c->agent_radius = 24.f;
     c->loads_per_update = 2;
@@ -1128,8 +1131,11 @@ void osk_nav_update(const f32 focus[3]) {
     u64 t0 = osk_time_us();
     N.updates++;
     stream_cells(focus);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_NAV_TRACE") != NULL;
     u32 used = 0;
     while (used < N.cfg.expansions_per_frame) {
+        if (used && N.cfg.us_per_frame && osk_time_us() - t0 >= N.cfg.us_per_frame) break; /* the rest next time */
         if (!N.search_active) { /* start the next queued ticket */
             Ticket *t = NULL;
             u32 ti = 0;
@@ -1151,6 +1157,7 @@ void osk_nav_update(const f32 focus[3]) {
                 memcpy(t->to, snap, 12);
                 has_g = 1;
             }
+            used++; /* (finding the two ends takes its time as well) */
             if (!has_s || !has_g) { t->state = TK_FAILED; N.stats.queries_failed++; continue; }
             t->from[2] = zs;
             t->to[2] = zg;
@@ -1166,16 +1173,18 @@ void osk_nav_update(const f32 focus[3]) {
             search_begin(s, t->from, g, t->to);
         }
         Ticket *t = &N.tickets[N.search_ticket];
-        int r = search_step(N.cfg.expansions_per_frame - used, &used);
-        if (r == 0) break;
+        const u32 most = N.cfg.us_per_frame ? 48u : N.cfg.expansions_per_frame, left = used < N.cfg.expansions_per_frame ? N.cfg.expansions_per_frame - used : 1u;
+        int r = search_step(left < most ? left : most, &used);
+        if (r == 0) continue;
         if (t->state != TK_RUNNING) continue; /* cancelled meanwhile */
+        if (trace) OSK_LOGI("nav: %s after %u places, for %08x%s, (%.0f %.0f %.0f) to (%.0f %.0f %.0f)", r > 0 ? "way" : "none", (unsigned)N.search_expansions, (unsigned)t->who, N.search_cuts ? " round tables" : "", (double)t->from[0], (double)t->from[1], (double)t->from[2], (double)t->to[0], (double)t->to[1], (double)t->to[2]);
         if (r > 0) {
             u32 s = N.corridor[0], g = N.corridor[N.corridor_len - 1];
             if (!t->hunt && !N.search_bars) cache_put(s, g, N.corridor, N.corridor_len);
             ticket_finish(t, N.corridor, N.corridor_len);
         } else if (N.search_cuts) {
             t->uncut = 1, t->state = TK_QUEUED;
-            if (getenv("OSK_NAV_TRACE")) {
+            if (trace) {
                 u32 best = 0;
                 for (u32 i = 1; i < N.node_count; i++) if (dist3(N.nodes[i].pos, t->to) < dist3(N.nodes[best].pos, t->to)) best = i;
                 OSK_LOGI("nav: no way round the %u cuts from (%.0f %.0f %.0f) to (%.0f %.0f %.0f): %u places, as far as (%.0f %.0f)", N.cut_n, (double)t->from[0], (double)t->from[1], (double)t->from[2],
@@ -1428,7 +1437,7 @@ u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView 
             /* the live state (Enable()/Disable() by a script, enable parents) wins over the converter's flag */
             const int st = s_ref_state_fn && f->ref ? s_ref_state_fn(s_ref_state_user, f->ref) : -1;
             if (st == 1 || (st != 0 && (f->flags & OSK_FURNF_DISABLED))) continue;
-            if (kind_mask && !(kind_mask & (1u << f->kind))) continue;
+            if (!((kind_mask ? kind_mask : ~(1u << OSK_FURN_MARKER)) & (1u << f->kind))) continue;
             f32 dx = f->pos[0] - p[0], dy = f->pos[1] - p[1], dz = f->pos[2] - p[2];
             if (dx * dx + dy * dy > r2 || fabsf(dz) > 384.f) continue;
             out[n].furn = f;
@@ -1438,6 +1447,13 @@ u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView 
         }
     }
     return n;
+}
+
+const OskNavFurn *osk_nav_furniture_ref(u32 ref) {
+    for (u32 si = 0; N.ok && ref && si < N.cfg.max_cells; si++)
+        for (u32 i = 0; N.slots[si].state == SLOT_READY && i < N.slots[si].h->furn_count; i++)
+            if (N.slots[si].furn[i].ref == ref) return &N.slots[si].furn[i];
+    return NULL;
 }
 
 const OskNavStats *osk_nav_stats(void) { return &N.stats; }

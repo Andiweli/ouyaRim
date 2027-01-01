@@ -32,6 +32,8 @@ typedef struct Art {
     f32 m[12];
     f32 age, life, stopped; /* stopped: seconds since it stopped, < 0 while it lives */
     u32 sequence; /* osk_art_sequence */
+    u32 next;     /* ... and the one after it, from the age `turns` on */
+    f32 turns;
     f32 force, from[3]; /* osk_art_burst, until its balls are thrown */
     u8 flags;
     u8 cast; /* 1 + its Cast, 0 = a model without states */
@@ -177,7 +179,13 @@ static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime
         memset(a, 0, sizeof *a);
         return 0;
     }
-    if (a->fx && !states) osk_art_sequence(id, plays(model));
+    if (a->fx && !states) {
+        /* Skyrim's AutoPlay.hkx goes on to AutoLoop when AutoPlay is over: the power that goes from a Greybeard to the player is
+         * all in there, its AutoPlay is one frame of nothing. */
+        const u32 first = (u32)osk_path_key("AutoPlay"), loop = (u32)osk_path_key("AutoLoop"), clip = plays(model);
+        if ((!clip || clip == first) && osk_particles_fx_has_clip(model, loop)) a->next = loop, a->turns = clip ? osk_particles_fx_clip_takes(model, first) : 0.f;
+        osk_art_sequence(id, clip ? clip : a->next);
+    }
     return id;
 }
 
@@ -359,7 +367,8 @@ void osk_art_frame(f32 dt) {
             if (a->fx) osk_particles_fx_clip(a->fx, c->play.clip->name, c->play.t);
             if (a->events) call_out(a, c->play.clip->name, c->play.t);
         } else if (a->events && !a->cast && a->stopped < 0.f) call_out(a, 0, a->age);
-        if (a->sequence && a->fx) osk_particles_fx_clip(a->fx, a->sequence, a->age);
+        if (a->next && a->fx && a->age >= a->turns) osk_particles_fx_clip(a->fx, a->next, a->age - a->turns);
+        else if (a->sequence && a->fx) osk_particles_fx_clip(a->fx, a->sequence, a->age);
         if (a->stopped >= 0.f) {
             a->stopped += dt;
             const int mesh_gone = ending(a) ? osk_cast_ended(&S.cast[a->cast - 1].play) : (!a->mesh && !a->cast) || a->stopped >= a->time.linger;

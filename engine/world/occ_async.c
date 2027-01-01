@@ -2,6 +2,7 @@
 #include "world/occ_async.h"
 
 #include <stdatomic.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,7 +11,7 @@
 #include "world/occ_neon.h"
 
 #define MAX_PICKS 256u
-#define MAX_OCCLUDERS 80u
+#define MAX_PARTS 1024u
 
 enum { ST_IDLE = 0, ST_RUNNING, ST_DONE };
 
@@ -20,77 +21,127 @@ static struct {
     OskSemaphore wake;
     atomic_int state;
     atomic_int quit;
-    u16 pick[MAX_PICKS];
-    u8 occluder[OSK_OCC_ASYNC_MAX];
 } S;
 
-static const OskOccAsyncObj *s_sort_obj; /* by_score's objects (the worker thread only) */
-static int by_score(const void *x, const void *y) {
-    const u16 i = *(const u16 *)x, j = *(const u16 *)y;
-    const f32 a = s_sort_obj[i].score, b = s_sort_obj[j].score;
-    if (a != b) return (a < b) - (a > b);
-    return (i > j) - (i < j); /* equal scores: submission order (deterministic) */
-}
+typedef struct Pick {
+    f32 score;
+    u16 obj, part; /* part: 0xFFFF = all of it */
+} Pick;
+static struct { /* osk_occ_draw_best's */
+    Pick obj[MAX_PICKS], part[MAX_PARTS];
+} P;
 
-static int pick_less(const OskOccAsyncObj *obj, u16 i, u16 j) { /* heap order: lower score, later submission first */
-    return obj[i].score < obj[j].score || (obj[i].score == obj[j].score && i > j);
+static int less(const Pick *a, const Pick *b) { /* lower score, later submission first */
+    if (a->score != b->score) return a->score < b->score;
+    return a->obj != b->obj ? a->obj > b->obj : a->part > b->part;
 }
+static int best_first(const void *x, const void *y) { return less((const Pick *)x, (const Pick *)y) ? 1 : -1; }
 
-/* The best MAX_PICKS occluder candidates (score >= 0.008) of ALL b->count objects, best first: a min-heap of the kept
- * ones, the weakest replaced by any better candidate (the first 256 qualifying objects in submission order used to be
- * kept, whatever came after them). */
-static u32 pick_top(const OskOccAsync *b, u16 *pick) {
-    const OskOccAsyncObj *obj = b->obj;
-    u32 n = 0;
-    for (u32 k = 0; k < b->count; k++) {
-        if (!(obj[k].score >= 0.008f)) continue;
-        u32 c;
-        if (n < MAX_PICKS) { /* sift up */
-            c = n++;
-            while (c && pick_less(obj, (u16)k, pick[(c - 1u) / 2u])) {
-                pick[c] = pick[(c - 1u) / 2u];
-                c = (c - 1u) / 2u;
-            }
-            pick[c] = (u16)k;
-            continue;
-        }
-        if (!pick_less(obj, pick[0], (u16)k)) continue; /* not better than the weakest kept */
-        c = 0; /* replace the root, sift down */
-        for (;;) {
-            const u32 l = 2u * c + 1u, r = l + 1u;
-            u32 m = c;
-            u16 mv = (u16)k;
-            if (l < n && pick_less(obj, pick[l], mv)) m = l, mv = pick[l];
-            if (r < n && pick_less(obj, pick[r], mv)) m = r, mv = pick[r];
-            if (m == c) break;
-            pick[c] = pick[m];
-            c = m;
-        }
-        pick[c] = (u16)k;
+/* A heap of the best `most`, the weakest at the top. */
+static u32 keep(Pick *h, u32 n, u32 most, Pick p) {
+    u32 c = 0;
+    if (n < most) { /* sift up */
+        c = n++;
+        while (c && less(&p, &h[(c - 1u) / 2u])) h[c] = h[(c - 1u) / 2u], c = (c - 1u) / 2u;
+        h[c] = p;
+        return n;
     }
-    if (n > 1u) {
-        s_sort_obj = obj;
-        qsort(pick, n, sizeof pick[0], by_score);
+    if (!less(&h[0], &p)) return n;
+    for (;;) { /* in place of the weakest, sift down */
+        const u32 l = 2u * c + 1u, r = l + 1u;
+        u32 m = c;
+        const Pick *mv = &p;
+        if (l < n && less(&h[l], mv)) m = l, mv = &h[l];
+        if (r < n && less(&h[r], mv)) m = r;
+        if (m == c) break;
+        h[c] = h[m];
+        c = m;
+    }
+    h[c] = p;
+    return n;
+}
+
+/* The best MAX_PICKS occluder candidates (score >= 0.008) of ALL objects, best first (the first 256 qualifying objects in
+ * submission order used to be kept, whatever came after them). */
+static u32 pick_top(const OskOccAsyncObj *obj, u32 count, Pick *pick) {
+    u32 n = 0;
+    for (u32 k = 0; k < count; k++)
+        if (obj[k].score >= 0.008f) n = keep(pick, n, MAX_PICKS, (Pick){obj[k].score, (u16)k, 0xFFFFu});
+    if (n > 1u) qsort(pick, n, sizeof pick[0], best_first);
+    return n;
+}
+
+/* The parts of one shape that are in the picture and look this way, each by how much of the picture it takes for its triangles. */
+static u32 pick_parts(const OskOccAsyncObj *o, u16 k, const f32 cam[3], f32 near_w, Pick *pick, u32 n) {
+    f32 m[16], pl[5][4], len[5], c[3];
+    const f32 *w = o->world;
+    const f32 s2 = w[0] * w[0] + w[4] * w[4] + w[8] * w[8]; /* the scale is one for all sides */
+    if (!(s2 > 1e-8f)) return n;
+    osk_occ_neon_compose(m, w);
+    for (u32 a = 0; a < 4u; a++) {
+        pl[0][a] = m[12u + a] + m[a], pl[1][a] = m[12u + a] - m[a];
+        pl[2][a] = m[12u + a] + m[4u + a], pl[3][a] = m[12u + a] - m[4u + a];
+        pl[4][a] = m[12u + a];
+    }
+    pl[4][3] -= near_w;
+    for (u32 i = 0; i < 5u; i++) len[i] = sqrtf(pl[i][0] * pl[i][0] + pl[i][1] * pl[i][1] + pl[i][2] * pl[i][2]);
+    for (u32 a = 0; a < 3u; a++) /* where the eye is, as the shape has it */
+        c[a] = (w[a] * (cam[0] - w[3]) + w[4u + a] * (cam[1] - w[7]) + w[8u + a] * (cam[2] - w[11])) / s2;
+    for (u32 j = 0; j < o->part_count; j++) {
+        const OskMeshOccluderPart *p = &o->parts[j];
+        u32 i = 0;
+        while (i < 5u && pl[i][0] * p->mid[0] + pl[i][1] * p->mid[1] + pl[i][2] * p->mid[2] + pl[i][3] >= -p->radius * len[i]) i++;
+        if (i < 5u) continue;
+        const f32 d[3] = {c[0] - p->mid[0], c[1] - p->mid[1], c[2] - p->mid[2]};
+        const f32 d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const f32 to = (d[0] * p->facing[0] + d[1] * p->facing[1] + d[2] * p->facing[2]) / sqrtf(d2 + 1.0f), any = 0.5f * p->area;
+        const f32 seen = 0.5f * (to + (fabsf(to) > any ? fabsf(to) : any)); /* what looks here, less what looks away */
+        const f32 share = seen / (d2 + 2500.0f / s2);
+        if (share < 0.001f) continue;
+        n = keep(pick, n, MAX_PARTS, (Pick){(share < 1.0f ? share : 1.0f) / (f32)p->tri_count, k, (u16)j});
     }
     return n;
+}
+
+u32 osk_occ_draw_best(const OskOccAsyncObj *obj, u32 count, const f32 cam[3], f32 near_w, u32 most_tris, u32 *tris_out) {
+    const u32 objs = pick_top(obj, count, P.obj);
+    u32 n = 0, drawn = 0, tris = 0;
+    for (u32 i = 0; i < objs; i++) {
+        const OskOccAsyncObj *o = &obj[P.obj[i].obj];
+        if (o->parts) n = pick_parts(o, P.obj[i].obj, cam, near_w, P.part, n);
+        else n = keep(P.part, n, MAX_PARTS, (Pick){(o->score < 1.0f ? o->score : 1.0f) * 0.5f / (f32)(o->tri_count ? o->tri_count : 1u), P.obj[i].obj, 0xFFFFu});
+    }
+    if (n > 1u) qsort(P.part, n, sizeof P.part[0], best_first);
+    for (u32 i = 0; i < n && tris < most_tris; i++) {
+        const OskOccAsyncObj *o = &obj[P.part[i].obj];
+        const OskMeshOccluderPart *p = P.part[i].part != 0xFFFFu ? &o->parts[P.part[i].part] : NULL;
+        const u32 nt = p ? p->tri_count : o->tri_count;
+        if (tris + nt > most_tris && drawn >= 8u) continue;
+        if (p) { /* what the last picture had behind something hides nothing more in this one */
+            const f32 *w = o->world, s = sqrtf(w[0] * w[0] + w[4] * w[4] + w[8] * w[8]) * p->radius;
+            f32 lo[3], hi[3];
+            for (u32 a = 0; a < 3u; a++) {
+                const f32 at = w[a * 4u] * p->mid[0] + w[a * 4u + 1u] * p->mid[1] + w[a * 4u + 2u] * p->mid[2] + w[a * 4u + 3u];
+                lo[a] = at - s, hi[a] = at + s;
+            }
+            if (osk_occ_neon_test_pub_aabb(lo, hi, 0.0f)) continue;
+        }
+        if (!(p ? osk_occ_neon_add_part(o->world, o->verts, p->vert_first, p->vert_count, o->tris + p->tri_first * 3u, nt)
+                : osk_occ_neon_add_mesh(o->world, o->verts, o->vert_count, o->tris, nt)))
+            continue;
+        tris += nt;
+        drawn++;
+    }
+    if (tris_out) *tris_out = tris;
+    return drawn;
 }
 
 static void run_job(void) {
     OskOccAsync *b = S.b;
     const u64 t0 = oskshim_time_us();
-    u32 picks = 0, tris = 0;
-    b->meshes = b->hidden = 0;
-    if (b->count) memset(S.occluder, 0, b->count);
+    b->hidden = 0;
     osk_occ_neon_begin(b->vp, b->cam, b->near_w);
-    picks = pick_top(b, S.pick);
-    for (u32 p = 0; p < picks && b->meshes < MAX_OCCLUDERS && tris < b->most_tris; p++) {
-        const OskOccAsyncObj *o = &b->obj[S.pick[p]];
-        if (tris + o->tri_count > b->most_tris && b->meshes >= 8u) continue;
-        if (!osk_occ_neon_add_mesh(o->world, o->verts, o->vert_count, o->tris, o->tri_count)) continue;
-        S.occluder[S.pick[p]] = 1; /* it is the surface that hides things: never tested against itself */
-        tris += o->tri_count;
-        b->meshes++;
-    }
+    b->meshes = osk_occ_draw_best(b->obj, b->count, b->cam, b->near_w, b->most_tris, NULL);
     for (u32 t = 0; t < b->terr_count; t++)
         if (osk_occ_neon_add_terrain(b->terr[t].x0, b->terr[t].y0, b->terr[t].h)) b->meshes++;
     for (u32 k = 0; k < b->plane_count; k++) {
@@ -117,7 +168,7 @@ static void run_job(void) {
         osk_occ_neon_finish();
         for (u32 k = 0; k < b->count; k++) {
             OskOccAsyncObj *o = &b->obj[k];
-            if (S.occluder[k]) continue;
+            /* (also what hides others: its shape lies inside its own box and so never hides that) */
             o->hidden = (u8)osk_occ_neon_test_obb_pad(o->lod ? NULL : o->world, o->mn, o->mx, b->pad);
             b->hidden += o->hidden != 0;
         }
@@ -195,9 +246,6 @@ void osk_occ_async_reset(OskOccAsync *b, const f32 view_proj[16], const f32 cam[
     b->near_w = near_w;
     b->pad = pad;
     b->count = b->terr_count = b->plane_count = 0;
-    /* The shapes stay from build to build (their handles are never given twice) until they take most of the room. */
-    if (b->dyn_full || b->dyn_vc > OSK_OCC_ASYNC_DYN_VERTS / 2u || b->dyn_tc > OSK_OCC_ASYNC_DYN_TRIS / 2u || b->dyn_cn > OSK_OCC_ASYNC_DYN_CACHE / 2u)
-        b->dyn_vc = b->dyn_tc = b->dyn_cn = b->dyn_full = 0;
 }
 
 void osk_occ_async_submit(void) {

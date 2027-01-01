@@ -35,6 +35,7 @@
 #define OSK_LODSNOW_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_LODSNOW_KEY_PATH "env/lodsnow.bin"
 #define OSK_LODSNOW_MAGIC OSK_FOURCC('O', 'S', 'L', 'S')
@@ -83,5 +84,7 @@ static inline u32 osk_lodsnow_hash(const void *mesh_header, u32 bytes) {
     for (u32 i = 0; i < bytes; i++) h = (h ^ p[i]) * 16777619u;
     return h;
 }
+
+#include <osk/le_end.h>
 
 #endif

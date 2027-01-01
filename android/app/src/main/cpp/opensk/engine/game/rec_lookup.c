@@ -55,10 +55,20 @@ static void res_release(const u8 *mem) {
         }
 }
 
-/* bytes [off, off + n) of the payload: from the resident range when it covers them, else a pak read */
+/* Whole payloads somebody else keeps in memory (the quest system: NPC_, STRP, ...). Asked at each read, so nothing here points into them. */
+static const u8 *(*s_kept)(const void *entry);
+void osk_rec_lookup_set_kept(const u8 *(*fn)(const void *entry)) { s_kept = fn; }
+
+/* bytes [off, off + n) of the payload: from the resident range when it covers them, else what another keeps, else a pak read
+ * (2 to 3 ms of the memory card for one name: what a person carries has a dozen) */
 static int rec_read(const OskRecLookup *t, u32 off, void *out, u32 n) {
     if (t->res && off >= t->res_off && (u64)off + n <= (u64)t->res_off + t->res_size) {
         memcpy(out, t->res + (off - t->res_off), n);
+        return 1;
+    }
+    const u8 *kept = s_kept ? s_kept(t->entry) : NULL;
+    if (kept && (u64)off + n <= ((const OskPakEntry *)t->entry)->size) {
+        memcpy(out, kept + off, n);
         return 1;
     }
     return osk_pak_read_sync((const OskPak *)t->pak, (const OskPakEntry *)t->entry, off, out, n) == (s64)n;
@@ -126,6 +136,7 @@ static int table_read(OskRecLookup *t, OskPak *pak, const OskPakEntry *e) {
             t->res = NULL;
             return 0;
         }
+        osk_le32_copy(t->keys, t->keys, n);
     }
     t->ok = 1;
     return 1;
@@ -177,7 +188,15 @@ u32 osk_rec_lookup_list(const OskRecLookup *t, OskRecList l, u32 eu, u32 *out, u
     const OskPakEntry *e = (const OskPakEntry *)t->entry;
     u32 off = t->hdr.lists_offset + l.first * eu * 4u, bytes = n * eu * 4u;
     if (off + bytes > e->size) return 0;
-    return rec_read(t, off, out, bytes) ? n : 0;
+    if (!rec_read(t, off, out, bytes)) return 0;
+    osk_le32_copy(out, out, bytes);
+    return n;
+}
+
+u32 osk_rec_lookup_list_rows(const OskRecLookup *t, OskRecList l, void *out, u32 row_size, u32 cap) {
+    const u32 n = osk_rec_lookup_list(t, l, row_size / 4u, (u32 *)out, cap);
+    osk_le32_copy(out, out, (size_t)n * row_size); /* back to what the struct says */
+    return n;
 }
 
 int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 eu, u32 cap, u32 *off, u32 *bytes) {
@@ -187,7 +206,7 @@ int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 eu, u32 c
     *off = t->hdr.lists_offset + l.first * eu * 4u;
     *bytes = n * eu * 4u;
     if ((u64)*off + *bytes > e->size) return -1;
-    return t->res && *off >= t->res_off && (u64)*off + *bytes <= (u64)t->res_off + t->res_size;
+    return (t->res && *off >= t->res_off && (u64)*off + *bytes <= (u64)t->res_off + t->res_size) || (s_kept && s_kept(t->entry));
 }
 
 int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap) {
@@ -331,7 +350,7 @@ ROW(OskRecDise, osk_rec_dise, S_DISE)
         return (const T *)list(S, r ? &r->field : NULL, sizeof(T) / 4u, n); \
     }
 LIST(OskRecBodyPart, osk_rec_bptd_parts, S_BPTD, OskRecBptd, parts)
-LIST(u32, osk_rec_cpth_shots, S_CPTH, OskRecCpth, shots)
+LIST(OskLeU32, osk_rec_cpth_shots, S_CPTH, OskRecCpth, shots)
 LIST(OskRecCond, osk_rec_cpth_conds, S_CPTH, OskRecCpth, conds)
 LIST(OskRecFacxRank, osk_rec_facx_ranks, S_FACX, OskRecFacx, ranks)
 LIST(OskRecCond, osk_rec_facx_conds, S_FACX, OskRecFacx, conds)
@@ -340,13 +359,13 @@ LIST(OskRecCond, osk_rec_dise_conds, S_DISE, OskRecDise, conds)
 LIST(OskRecRelxEntry, osk_rec_relationships, S_RELX, OskRecRelx, entries)
 #undef LIST
 
-const u32 *osk_rec_flst(u32 form, u32 *n) {
+const OskLeU32 *osk_rec_flst(u32 form, u32 *n) {
     const OskRecFlst *r = (const OskRecFlst *)row(S_FLST, form);
-    return (const u32 *)list(S_FLST, r ? &r->forms : NULL, 1, n);
+    return (const OskLeU32 *)list(S_FLST, r ? &r->forms : NULL, 1, n);
 }
-const u32 *osk_rec_fsts(u32 form, int gait, u32 *n) {
+const OskLeU32 *osk_rec_fsts(u32 form, int gait, u32 *n) {
     const OskRecFsts *r = (u32)gait < OSK_FSTS_COUNT ? (const OskRecFsts *)row(S_FSTS, form) : NULL;
-    return (const u32 *)list(S_FSTS, r ? &r->set[gait] : NULL, 1, n);
+    return (const OskLeU32 *)list(S_FSTS, r ? &r->set[gait] : NULL, 1, n);
 }
 
 static int same_text(const char *a, const char *b) {

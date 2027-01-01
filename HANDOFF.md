@@ -74,7 +74,7 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   OpenSK-Vita-data/captures/vita3k_riverwood_slice_window.png. Artefacts: effect/particle/cloud meshes drawn
   opaque black (B5 flags + E3 translucent pass), no sky dome yet. Vita3K BMP framebuffer dumps come back black
   even with surface sync; use `scripts/vita3k_run.sh --window-shot N` (macOS window capture) instead.
-- Vita app: `_newlib_heap_size_user` = 160 MiB (app init failed at the platform's 16 MiB default).
+- Vita app: `_newlib_heap_size_user` = 200 MiB (160 was full from the start with all three add-ons; the 25-place tour leaves 33 MB; app init failed at the platform's 16 MiB default).
 - Wave 3 agents (base bee2aaf): R1, B5, E3, F3, H2 (see TASK_GRAPH.md). Still running from wave 2: S (Papyrus),
   V (Vita3K hwsim, separate repo). 7 agents running.
 - S merged: scripts.osk (10,015 scripts, 0 failures; VMAD 16,148 forms) + engine/script VM (module `script`); contract
@@ -2200,6 +2200,95 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **Tested** with an invented Chinese (random common characters in every text) through the menus on the Mac and in Vita3K; there is no real Chinese copy here.
   Names are typed on the on-screen keyboard with Latin and Cyrillic letters only.
 
+## 1.5 (2026-12-31; branch lead/1.5): the add-ons, Special Edition as a source, and the reports since 1.4
+
+**Data.** `convert_all.py --dlc auto|none`: Dawnguard (02), Hearthfire (03) and Dragonborn (04) are read when their files are there. Update.esm is 01.
+Tools run by hand need `OSKC_PLUGINS="skyrim.esm,update.esm,dawnguard.esm,hearthfires.esm,dragonborn.esm"` (empty for the base game only). In raw
+records an add-on's own forms have the plugin's local number (02), not the game's. Data of 1.4 still works (`data_check.c`: the second number is
+the oldest format accepted). A folder for tests on the Vita: `ux0:data/opensk/data_root.txt` with the path of another data folder; saves and
+settings stay in `ux0:data/opensk`.
+
+**The original as a reference.** With all add-ons as well as without; functions are named by their address in TESV.exe 1.9.32 in the comments.
+
+**Test player for the add-ons.** `python3 scripts/side_quests.py --dlc [--only LINE,QUEST]`, table in `docs/parity/SIDE_QUESTS_DLC.md`. The steps
+no marker tells are in `engine/app/host/side_puzzle.c`. "By hand" means that he was set on his way; those need a look before a line counts as played.
+
+**Rules that hold for the whole game now, not only for the add-ons:**
+
+- Conditions of story events are asked about the people of the event. An alias keeps a person whose own package has nothing to say.
+- Somebody whom a script has moved goes home once his day or his packages have something for him (`home_again`, `put_step` in quest_ai.c); of
+  people out of sight a few take their turn each frame and all of them every game hour. There are 96 places for packages in work; turns are taken.
+- People who stroll or work at a place do what the package allows (`may` flags: sit, sleep, eat, idle), and let go of the anvil when it is over.
+- Whoever fights or has been beaten to his knees is, for quests too, where the fight took him (`q3_ref_position`). Everybody else with a package
+  is where the quest system has him, and the body follows.
+- Spells for either hand take turns between the hands. A script's spell lasts as long as its record says (`osk_q_spell_lands`), and one that
+  raises the dead reaches the dead.
+- Overriding packages in a fight (bosses who fly off, talk, or kneel) go before fighting; deaths that a scene shows are put off until it is over.
+- Hidden objectives do not count as done; "Completed:" and "Failed:" are said once.
+- A horse stays with its rider when enemies come near.
+- Things that hang on machines go with them (REFR XATR). What hangs on a weapon rack is taken down as it was.
+- Texts of effects are put together as the original does (`<mag>`, `<dur>`, hidden effects left out).
+- Maps: Solstheim has its own; places of small worlds lie where Skyrim's map has them; the camera begins as the original's.
+
+**Known and left for later:** finishing moves for each creature of the add-ons with each weapon; the clips of vampire coffins and of rieklings at
+their furniture; crossbows on horseback; Karstaag's own spell; armour that fades in over a second is there at once; two objectives joined by "or"
+are shown without the word; a few bodies (spriggan matron, Wrathman, magic anomaly) have parts in a lighter colour than the original.
+- **OnLoad after loading a save** (measured in the original, DA04's lenses and the Aetherium Forge's battle): what was loaded when the game was saved
+  hears no OnLoad, OnCellLoad or OnCellAttach as the save is read. Here it still does, for sounds and effects that the save does not hold, except a
+  script which the event would set back (`undoes`, script_vm.c): a fixed value for a variable that has another by now, or a state it has left.
+- **Claw doors** (#264): 1.4 lost the opening when the game was saved while the claw turned. Fixed since; `wprops_lock_opens` opens such a door of an
+  old save. Test: scenario 1, `OSK_INGAME_ONLY=claws` (`OSK_CLAW=` for all nine doors).
+- **"Near a person"** in a package is where the person is now (`osk_quest_ref_gone_to`), not where the game's files put them.
+- **Heap on the Vita: 200 MB** (was 160, full from the start with all add-ons; quest data alone is 39 MB). 25 add-on places in a row leave 33 MB.
+
+### People, quests and doors (found by replaying quests, 2027-01-01)
+- **People use the idle markers** (IDLM, 7,400 placed: hoeing, sweeping, warming hands, browsing, praying, feeding chickens ...).
+  Before, only animals did; a person sent to one stood there. The converter puts them with the furniture (`OSK_FURN_MARKER`,
+  navmesh 4), the choice between them, seats, workplaces and a stroll is the original's (docs/actors/README.md, "Idle markers").
+  Not done: arms crossed and cleaning a sword (idles laid over a pose), giants, skeevers and ash hoppers at theirs (no clips
+  converted). In-game scenario 54.
+- Load doors (#274): once the player is on his way through one, its script's Activate for him sends no further OnActivate and makes
+  no second trip (`osk_q_door_way`; the lifts of Blackreach). In-game scenario 53 rides all three both ways.
+- Someone whom a fight took under the open edge of a rock stood in it for good (Hern of Half-Moon Mill, his contract could not end):
+  after 3 s off the navmesh, something overhead and walls on nearly every side, he is put on the nearest ground of it (`shut_in`).
+- **Who guides somebody waits on the way.** The quest side decided it (`esc_waits`), but `d->exact` of a marker goal still sent the
+  loaded person on to the marker, and once it looked again the player was so far behind that it ran. `OSK_AIPROC_ESCORT` with
+  `esc_waits` is no longer `exact`; points of an earlier logical walk no longer count as "the player is ahead".
+- **Doors are chosen by the whole way** (`door_cost` in quest_ai.c, `osk_sched_route_to` in schedule.c): the way to the door with stairs
+  counted, what is left behind it, 1024 for a locked one and 8192 for one of "minimal use" (DOOR FNAM 0x08; new bits in the ADOR and
+  DOOR rows, hence records 35 and questai 16; older data simply lacks them). It was the nearest in a straight line.
+- **Nobody jogs a long way unasked**: package speed only.
+- **A running quest's order goes before the day's plan** (`busy` in OskSchedHooks, `osk_quest_actor_has_task`), near or far.
+- **Patrols remember their marker** (`round_id`, `round_at`, saved in KV_XSTATE): with more people than the quest AI's 96 slots a
+  caravan began again at the nearest marker each time and went back and forth for good.
+- To watch one person: `OSK_AI_TRACE=REF`, and `OSK_WALK_TRACE=1 OSK_TRACE_REF=REF` (speed, gait, goal).
+- **A package ends only by a procedure marked for it** (`ends_itself` in quest_ai.c; FNAM 1 "success completes package", TESV.exe 005deaf0,
+  006f4a70): without the mark its end is never told to scripts, whatever it has done. Selveni sat down in her web and was told free.
+- **Where somebody was last seen counts in that room or world only** (`remembered_here` in actor.c; `ACTR_LEFT` in the save's rows, older
+  saves go by the distance). Faralda went home and stood in the rock of the hall by her outdoor coordinates.
+- **A killing of a scene that cannot start yet** (the dragon is still in the air after a load) is tried again for 15 s, then the victim dies
+  as it is (`ps_try`, `PS_LATER` in app_pair.inc.h): the Elder Scroll's vision stood still for five minutes. Not saved.
+- **What a quest put on somebody** lies in the bag once, also when they fight with it (`loot_fn` in people.c).
+- **Enemies come through doors** after the player (#263), guards let go (#262, `lets it go` in the log, scenario 52), Raven Rock's guards arrest
+  and have a jail of their own (crime chunk v3).
+- `OSK_NAV_TRACE` tells why a way was not found; the search has a time limit per frame, and what is not done goes on in the next.
+- `scripts/side_quests.py --all` ends all 360 side quests of the base game (13 with a hand), `--dlc --all` all of the add-ons but the four its table
+  tells of. A quest that wants another first stands in AFTER or STARTS there, what the player must be able to do in SETUP.
+- Before a push run the sources through gcc (`gcc-16 -w -fsyntax-only` with the flags of build/host/compile_commands.json): the Linux build is stricter.
+
+- **Goals of which one will do** (QOBJ FNAM 0x1, 11 quests): the journal and the messages put "OR" (setting `sOr`, in the player's language)
+  before the second one (`osk_quest_objective_line`, TESV.exe 0x862790). The journal lists up to 32 goals of a quest; it was 16, the
+  oldest first, and Kolbjorn Barrow has 24.
+
+### What hides what (2027-01-01)
+- Activators, containers and what a quest switches count as occluders while the cell draws them at rest; a model too big for a simple
+  shape hides by its 600 (300, 150) largest triangles instead of not at all (7262 of 17792 models have a shape, 6264 before).
+- The oracle has to be run with `OSK_PVS=0 OSK_OCC_NEON=1 OSK_OCC_ORACLE=15`: without `OSK_OCC_NEON` it checks the old boxes. It names
+  what is hidden and yet to be seen. Harmless: a camera inside a wall, two equal models in one place, a few px through a gap.
+- Slow places left in the add-ons (Vita, `pace 3 0`): Forgotten Vale (2000bb5, -8855 -9120 8868) looking west 45 fps, Volkihar Keep
+  (2000803, 3808 -3968 6760) looking west 45 fps (1280 draws), Soul Cairn beside a wall of mist 51 to 57 fps (see-through layers over
+  the whole picture). All others of the tour hold 60.
+
 ## 1.4 (first meant as 1.3.1) (2026-12-29; branch lead/1.3.1): the speed of 1.2 back, with the picture of 1.3
 
 - **What had made 1.3 slow** (each measured on the Vita, none of it paid for with quality):
@@ -2232,6 +2321,7 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   - Small bone palettes, shared blocks for animated materials, and the detail control's cut rule: gfx_submit.c.
 - **Known cuts** (the owner's decision, for speed; the original has them):
   - *The cloud banks around the mountains* (775 see-through models the weathers list, new in 1.3.0) are not drawn, as in 1.2: `g_osk_world_clouds` in world.c.
+    Settings > Performance > Mountain Clouds draws them all the same (off unless chosen).
     With everything above they still took up to 3 ms of the graphics chip and 1 to 2 ms of the render thread in wide views (Karthwasten: 26 late frames of 540
     against 5). They are only worth trying again with much cheaper pixels: the palette read is a third of it, one triangle a bank still costs half, a branch
     round the clear pixels made it slower, a formula for the palette is off by up to 25 / 255. Half of the thread's share is fx_clear.h's lists.
@@ -2360,7 +2450,7 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   lost in the same frame (`dragon_behave`).
 - `quest_50_full` replays journals without fighting; MQ204, MQ206 and CR02 stay red there and are finished by mq_chapters.py and side_quests.py. Yngol Barrow: the side bot's own
   jump lands behind a wall; nobody falls there on foot. Viola Giordano's and the Clan Cruel-Sea's ice stain (`whicedecal01.dds`) is missing in the original's archives too.
-- `dunRebelsCairnQST` is the one side quest the bot does not play: it wants Red Eagle's Fury carried to its slot. By hand (sword, `use a05c0`) it ends.
+- `scripts/side_quests.py` plays every side quest of the base game to its end (347 of 360 alone, 13 with a hand; the 25 cut ones are listed with what in the data cuts them).
 - **Stairs placed larger than made** (123, up to 1.5 times) have steps higher than the 32 units he climbs; Bthardamz's workshop held him for good. What he
   climbs grows with the scale, to 38 at most, and only onto a level top of the large thing itself (`large_step_up` in player.c). Test: game_player.
 - **scripts/world_sweep.py** visits 952 places with a player that walks, takes, uses and opens. Run it without a save. One process visits twelve places and what
@@ -2391,8 +2481,10 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **On the alert** (Actor.SetAlert, 29 scripts: the Alik'r in Whiterun, the brawl in Jorrvaskr, the jarl's children with the Ebony Blade): the weapon stays in
   hand as with the package's flag (`fill_dir`; TESV.exe 0x6dc790). The state was kept, and nobody read it.
 - **The picture of a save** (PR #216, THMB, 72 KB): one saved from the journal is made when that menu has just closed (`s_since_menu` in main_vita.c).
-- **Live shadows** (PR #215): Visuals only (`shadows_live`); Performance keeps its paced ones. Where the governor has to leave things out they go at the paced
-  rate as well (`live_or_not` in gfx_shadow.c): at Ustengrav 26 of 60 frames were late before.
+- **Live shadows** (PR #215): the modes of 30 fps (Visuals, Battery) only; Performance keeps its paced ones (`shadows_live`). Drawn anew 30 times a second
+  there too, a PS Vita went from 60 fps to 45. Where the governor has to leave things out they go in every second frame
+  (`live_or_not` in gfx_shadow.c): at Ustengrav 26 of 60 frames were late before. A dragon covers 4 to 9 tiles, a pass has 4: with more of them near,
+  the frame of the blur has a pass as well (`mv_more`).
 - **Contributions**: #205 and #211 went in with limits (what they add costs time in every frame; both are bounded now), #210 not. Compare speeds with AI off:
   with it two runs of the same build differ by more than most changes do.
 - **Known small differences** (looked at next to the original): water in caves is less clear, the floor of ice caves lighter, snow gusts stronger, no shadows
@@ -2594,3 +2686,94 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - `tests/sync_io_test.py` drops `OSK_SYNC_IO_TRACE` from the child environment, so the call stacks its own failure
   message tells you to ask for never appear: run `osk-sim` yourself with `OSK_ROUTE`, `OSK_STREAM_SIM=card` and the
   variable set. Not changed.
+
+## A faster conversion (2026-12-31, branch 1.5/fast-converter)
+- **Measured** on an M4 Pro (14 cores, 48 GB), lead/1.5 at 3ef88207 and this branch one after the other, every pak byte for byte
+  the same (reports and logs differ in times, paths, command lines and the order of a few lines; `opensk_manifest.txt` in its date):
+
+  | source | before: wall / CPU | after: wall / CPU |
+  |---|---|---|
+  | 2011 with the DLCs | 839 s / 3995 s | 165 s / 927 s |
+  | 2011 without them | 754 s / 3323 s | 160 s / 772 s |
+  | Special Edition | 824 s / 4073 s | 166 s / 952 s |
+
+- **What it is made of**: voices 345 -> 55 s and audio 39 -> 33 s beside everything else (one ffmpeg run for many files, a faster ADPCM
+  search), animations 25 -> 3 s (the error check of a clip stops when it can no longer fail or pass), pvs 310 -> 142 s, and stages that
+  run at the same time: `WAITS` in `convert_all.py` says who waits for what, `Gate` how many programs fit (cores, half the memory).
+- **The limit is pvs**: it starts after 22 s and has the graphics card to itself at 100 % until the end; all else is done after about
+  90 s. Its cost is spread evenly over the passes (depth pyramids 23 %, near occluders 30 %, visibility 12 %, ...). Tried without a gain:
+  drawing occluders only where something is undecided, another depth pyramid shader, more than four queues. 73-95 % of the cube faces
+  still have an undecided object in sight after all occluders are drawn, so none can be left out without another result.
+- **pvs is exact only as it is**: the outcome depends in single bits on where a sample's tile lies in the picture (batches of 16) and on
+  `NEAR_ANGLE` 0.10. Walls stand exactly on the near plane (z = 4), so triangles are dropped only below 3.9.
+- **A new reader of a file another stage writes** needs its entry in `WAITS`; `tests/convert_schedule_test.py` checks the table against
+  `must_redo`, not against what the programs really open. `OSKC_JOBS` and `OSKC_MB` try a smaller computer.
+- **Not measured**: a hard disk (many programs reading at once may cost it more than it gains), and a whole conversion on Windows
+  (CI builds and tests there, without the game's files).
+
+## What hides things in caves, and menus after hours (2027-01-01, lead/1.5)
+- **Occlusion test on its own thread** (`world/occ_async.c`): a cave's wall is one mesh all around, so three quarters of the triangles it
+  drew lay outside the picture, and 12 to 17 shapes used up what there is time for while 400 more waited. A shape now comes in parts of
+  at most 40 triangles (`OskMeshOccluderPart`: ball, sum of normals), each picked by how much of the picture it takes for its triangles;
+  what the last picture had behind something is passed over; what hides others is itself tested. The shapes are no longer copied (room for
+  some 34 of them): `osk_res_keep_shapes` keeps them while the job runs. Hidden draws with the oracle (`/tmp/sc/oc*`): Darkfall 39 -> 57 %,
+  Karthspire 24 -> 30 %, Forebears' Holdout 34 -> 38 %, the EEC's warehouse 4 -> 8 %, Frostmere 0.2 -> 0.3 of 29 %. (The Vita's run had a limit
+  of 14,336 triangles, and the answers came late too often: 9,216 since, not run there again.)
+- **What it is worth**: 0.15 ms of 18 a frame on the Vita (56 places in 35 small worlds). Hidden walls cost only their vertices there. What
+  puts these places at 40 to 57 fps is what is seen through: Sovngarde's fog 12.9 ms (49 sheets of cloud), Apocrypha's `fxslowdustmist`
+  9.2 ms (8), the mists of Frostmere and Volkihar's courtyard. Those shaders are 17 and 21 instructions; fewer pixels would show.
+- **Tried without gain**: simpler shapes (the holes between them let everything through), other weights for size against triangles, a list
+  of what hides what by drawing all of it first (Darkfall 55 %, but 3 ms on the Mac).
+- **#275, built-in menus after 2.7 hours**: a menu needs up to 2.8 MB of the C heap in one piece. 1.4 had 160 MB and some 10 to spare; now
+  200 MB with 33 to spare, and a piece of 3.4 MB is held for the menus while none is open (`ui_swf.c`, SPARE). Two runs of 3.5 hours on the
+  Mac show no leak (`OSK_SOAK`); the quest system's references and strings grow and are cleared when their tables fill.
+
+## Last fixes before 1.5, and what the test player learnt (2027-01-01, lead/1.5)
+- **Digits in the name** (#276): the keyboard of the character menu has a first row `1234567890`, in Latin and Cyrillic (`ui/racemenu.c`).
+- **Caught between two slopes** (`player_trapped`, `app/app.c`): the way out was only tried from where he had stood before, so a game saved
+  while caught, or one who hangs there without ever touching ground (Tel Mithryn's mushrooms, 75995 23137 2303), stayed caught. Now also
+  right after loading, while hanging, and the second time whatever the test for a way says. `ingame_addons.cpp`, part `wedged`.
+- **Prisoners** (#277): someone locked in stays in the cell and is spoken with through the bars. `gate_of_bars` lists the doors one
+  can speak through: also 00034451, 00094a5c, 00052e9d, 040337d1.
+- **The add-ons' quests with the test player**: 107 of 109 come to their end; 19 of these need a hand (a console step where a person would
+  look around). The two others, `BYOHHouseBanditAttack2` and `BYOHRelationshipAdoptable`, never end in the original either. Rules added to
+  `k_steps` (`host/side_puzzle.c`): amount bit 32 = on coming into the cell, whatever he came for (`item`: what must stand open for it);
+  bit 64 on a VISIT = a way that begins the quest, left out once it runs. Neloth's `DLC2TTR4b` needs that: it begins on entering the
+  tower and fails (stage 300) if the player goes in once more before speaking with him; so says its script.
+- **Special Edition on the real Vita**: seven places in Skyrim and on Solstheim, 60 fps as with the 2011 data; heap, textures and
+  shapes within their limits.
+- **In-game tests and road encounters**: tests that ride or save on a road clear away travellers (`nobody_else`) and wait until nobody
+  speaks to the player; a thief's holdup failed them one time in ten.
+- **Effects without a magnitude** (MGEF flag 0x400) count as 1 on an actor value, though their items and spells say 0 (measured in the original:
+  "Vampire Claws" makes WaterWalking 1, a potion adds 1 to WaterBreathing, Dragonhide 1 to DamageResist): `osk_mgef_worth`, used wherever
+  effects are read. Without it nobody walked on water: Ahzidal's Boots, the potion, the vampire lord.
+- **The player as a vampire lord**: on foot onto the water he rises and does not come down over it (IDLE `VampireLordFloatOverTheWater`); he
+  wears what the script puts on him (`osk_app_beast_worn`: 02011a84, after Kindred Judgment 02011a85), and a woman has a woman's body.
+  The converter adds the body of a race that scripts dress the player for, in both sexes (records 36, actors 15). `ingame_addons.cpp`, part `lord`.
+- **Hangs of the quest update**: `put_step` (people taken on in their day, once an hour) asked `own_day` again for each of some 5,000 alias
+  packages: up to 15 ms on the Mac in one update. Once now, and at most 250 us an update. Updates over 8 ms are always in the log.
+- **No card reads in play for names and people's lists**: `osk_rec_lookup_*` takes what is outside its resident range (STRP, the lists of NPC_)
+  from the copy the quest system keeps anyway (`osk_rec_lookup_set_kept`). `GetItemCount` on one person was a dozen reads, 20 ms on the Vita.
+- **The value store (`qs->kv`) is looked through with `osk_q_kv_next(qs, i, KIND)`**, 64 slots at a time over a byte of kind each (`kv_kind`);
+  never a plain loop over `kv_cap`. `Cell.IsInterior` asks a set made at the start (`osk_q_cells_inside`), not 200,000 references (10 ms).
+  `OSK_VM_SLOW=200` logs the native functions that take longer than so many us.
+- **Order of quest starts**: with a slice, starts wait in a queue. One a script stands and waits for (`Quest.Start()`, `SendStoryEventAndWait`)
+  goes first and gets 1 ms a frame (`job_next`); on the Vita "Vampire Lord" waited more than 30 s behind the story manager's searches.
+- **An alias "from the story event"** takes what the event names, or stays empty (TESV.exe 0x570df0); it never searches the world. Hired
+  thugs came after a theft that nobody owned.
+- **Giving up** (weapon put away) counts only if a guard of a hold he owes fights him or is after him; only then does the ten-minute
+  `fCombatYieldRetryTime` run (TESV.exe 0x73ba00). Before, putting the sword away anywhere with a bounty used it up. #278: while a guard
+  talks about the bounty nobody strikes; `ingame_fines.cpp`, part `band`.
+- **Who comes after the player through a door is in the save** (chunk `CHAS`, only while somebody is on the way): the autosave behind a door
+  used to lose him. `ingame_doors.cpp`, `OSK_DOOR_CASE=8`.
+- **Statistics**: a quest reset takes its count back (0x6a5190, status 2), so quests are counted from their flags; "Misc Objectives Completed"
+  counts objectives of miscellaneous quests, each time (0x6a52f0).
+- **Actor.Kill spares** whom TESV.exe 0x6aadf0 spares (`osk_q_kill_spares`): essential people, protected ones unless the player is the killer, the
+  invulnerable and children. They go down and get up. `KillEssential` is the script's own function (SetEssential(false) on the unique, then Kill).
+  Before that Neloth died for good in the water of Nchardak, whose trigger kills whoever touches it (blackbooks, DLC2TTR1).
+- **Where people are who have a quest's package about a place** (`osk_quest_ai_about`): where they really are while loaded, not where the package began.
+- **FindRandomActor / FindClosestActor** go through the actors of the space only (`find_people`): 22 ms every 5 s at Solstheim's pillars before.
+- **Test player:** a quest line that "is not begun" on a save may just lack somebody he has killed himself (Deor, protected): `who REF` says "dead".
+- **Vahlok's tomb** (DLC2SV01 702): the test player strikes no statue while somebody stands behind it; Tharstan did, twice in a row, and he went
+  round and round ("bot: no blow at ..."). From the save made there he got on at once. Hakon's `Kill(None)` in MQ206 87 is meant to put him down only.
+- **Talking to someone asleep** is right (0x5672c0: only while they lie down or get up they can't be spoken to).

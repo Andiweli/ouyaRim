@@ -57,6 +57,10 @@ static struct { const OskPakEntry *e; void *p; } g_keep[MAX_HELD];
 static u32 g_nkeep;
 static void *g_magic[3]; /* build_magic_index */
 
+static const u8 *kept_entry(const void *entry) { /* (the items' names, what people carry: rec_lookup.c) */
+    for (u32 i = 0; i < g_nkeep; i++) if (g_keep[i].e == entry) return (const u8 *)g_keep[i].p;
+    return NULL;
+}
 /* `is_table`: a record table; NULL (as if the pak did not have it) when the file is damaged. Looked at once, when it is read. */
 static void *read_kept(OskPak *pak, u64 key, u32 *size, int is_table) {
     const OskPakEntry *e = pak ? osk_pak_find(pak, key) : NULL;
@@ -66,12 +70,8 @@ static void *read_kept(OskPak *pak, u64 key, u32 *size, int is_table) {
             if (size) *size = e->size;
             return g_keep[i].p;
         }
-    void *p = malloc(e->size ? e->size : 1);
+    void *p = osk_pak_read_new(pak, e);
     if (!p) return NULL;
-    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) {
-        free(p);
-        return NULL;
-    }
     if (is_table && !osk_rec_table_check(p, e->size)) {
         OSK_LOGE("quest: a table of %s is damaged (%08x, %u bytes)", osk_pak_path(pak), (unsigned)(e->size >= 12u ? ((const u32 *)p)[2] : 0u), (unsigned)e->size);
         free(p);
@@ -81,6 +81,7 @@ static void *read_kept(OskPak *pak, u64 key, u32 *size, int is_table) {
         G.held_bytes += e->size;
     }
     if (size) *size = e->size;
+    osk_rec_lookup_set_kept(kept_entry);
     if (g_nkeep < MAX_HELD) {
         g_keep[g_nkeep].e = e;
         g_keep[g_nkeep++].p = p;
@@ -109,9 +110,27 @@ static int u32_cmp(const void *a, const void *b) {
 static u8 *read_temp(u32 fourcc) {
     const OskPakEntry *e = G.rec ? osk_pak_find(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
     if (!e || e->size < sizeof(OskRecTableHeader)) return NULL;
-    u8 *p = (u8 *)malloc(e->size);
-    if (p && (osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size || !osk_rec_table_check(p, e->size))) { free(p); p = NULL; }
+    u8 *p = (u8 *)osk_pak_read_new(G.rec, e);
+    if (p && !osk_rec_table_check(p, e->size)) { free(p); p = NULL; }
     return p;
+}
+/* The keywords and spells of quest aliases (QALX has their items and factions too). */
+static void alias_gifts(OskQuestSys *qs) {
+    u8 *t = read_temp(OSK_FOURCC('Q', 'A', 'L', 'X'));
+    const OskRecTableHeader *h = (const OskRecTableHeader *)t;
+    u32 *out = t && h->row_size == sizeof(OskRecQuestAliasExtras) ? (u32 *)malloc((size_t)OSK_Q_QGIFT * 16u) : NULL, n = 0;
+    for (u32 i = 0; out && i < h->count; i++) {
+        const OskRecQuestAliasExtras *r = (const OskRecQuestAliasExtras *)(t + h->rows_offset) + i;
+        const OskRecQuestAliasExtra *e = (const OskRecQuestAliasExtra *)osk_rec_list(t, r->extras, 4);
+        for (u32 k = 0; e && k < r->extras.count && n < OSK_Q_QGIFT; k++) {
+            if (e[k].kind != OSK_QALX_SPELL && e[k].kind != OSK_QALX_KEYWORD) continue;
+            const u32 g[4] = {((const u32 *)(t + h->keys_offset))[i], e[k].alias, e[k].kind, e[k].form};
+            memcpy(out + 4 * n++, g, sizeof g);
+        }
+    }
+    if (out) osk_quest_alias_gifts(qs, out, n);
+    free(out);
+    free(t);
 }
 static const void *trow(const u8 *t, u32 key) { return t ? osk_rec_find(t, key) : NULL; }
 static u32 spell_summon(const u8 *spel, const u8 *mgef, u32 spell) {
@@ -586,6 +605,26 @@ void osk_quest_app_default_config(OskQuestAppConfig *cfg) {
     }
 }
 
+/* What osk_quest_init reads whole, in its order, from 200 KB on: 31 of 35 MB of records.osk are among it. */
+u32 osk_quest_app_ahead(OskPakAhead *out, u32 cap) {
+    static const u32 k_rec[] = {OSK_FOURCC('Q', 'U', 'S', 'T'), OSK_FOURCC('R', 'E', 'F', 'L'), OSK_FOURCC('F', 'D', 'I', 'R'), OSK_FOURCC('N', 'P', 'C', '_'),
+                                OSK_FOURCC('S', 'T', 'R', 'P'), OSK_FOURCC('C', 'N', 'D', 'P'), OSK_FOURCC('D', 'I', 'A', 'L'), OSK_FOURCC('I', 'N', 'F', 'O'),
+                                OSK_FOURCC('S', 'C', 'E', 'N'), OSK_FOURCC('S', 'T', 'R', 'D'), OSK_FOURCC('S', 'C', 'A', 'X'), OSK_FOURCC('F', 'S', 'U', 'B')};
+    static const u32 k_ai[] = {OSK_FOURCC('P', 'K', 'A', 'I'), OSK_FOURCC('A', 'I', 'C', 'N'), OSK_FOURCC('T', 'R', 'I', 'G'), OSK_FOURCC('R', 'G', 'N', 'P'), OSK_FOURCC('A', 'R', 'E', 'F')};
+    static const u32 k_rec2[] = {OSK_FOURCC('O', 'B', 'N', 'D'), OSK_FOURCC('R', 'S', 'U', 'B')};
+    u32 n = 0;
+#define AHEAD(pak_, key_) do { if (n < cap) out[n++] = (OskPakAhead){pak_, key_}; } while (0)
+    AHEAD("records.osk", OSK_PAK_AHEAD_OPEN);
+    AHEAD("scripts.osk", OSK_PAK_AHEAD_OPEN);
+    AHEAD("quest_ai.osk", OSK_PAK_AHEAD_OPEN);
+    AHEAD("scripts.osk", OSK_PAK_AHEAD_ALL); /* the index, the bindings and some 600 classes of a few KB each */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_rec); i++) AHEAD("records.osk", osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, k_rec[i], 0));
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_ai); i++) AHEAD("quest_ai.osk", osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, k_ai[i], 0));
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_rec2); i++) AHEAD("records.osk", osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, k_rec2[i], 0));
+#undef AHEAD
+    return n;
+}
+
 OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     memset(&G, 0, sizeof G);
     G.cfg = *cfg;
@@ -612,6 +651,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.refl = table(OSK_FOURCC('R', 'E', 'F', 'L'));
     qc.tables.lctn = table(OSK_FOURCC('L', 'C', 'T', 'N'));
     qc.tables.fdir = table(OSK_FOURCC('F', 'D', 'I', 'R'));
+    qc.tables.btyp = table(OSK_FOURCC('B', 'T', 'Y', 'P'));
     qc.tables.npc = table(OSK_FOURCC('N', 'P', 'C', '_'));
     qc.tables.lvln = table(OSK_FOURCC('L', 'V', 'L', 'N')); /* issue #22: 45 KB */
     qc.tables.agro = table(OSK_FOURCC('A', 'G', 'R', 'O')); /* 2 KB */
@@ -674,6 +714,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.qapk = ai_table(OSK_FOURCC('Q', 'A', 'P', 'K'));
         qc.tables.scap = ai_table(OSK_FOURCC('S', 'C', 'A', 'P'));
         qc.tables.npkg = ai_table(OSK_FOURCC('N', 'P', 'K', 'G'));
+        qc.tables.npec = ai_table(OSK_FOURCC('N', 'P', 'E', 'C')); /* optional */
+        qc.tables.qaec = ai_table(OSK_FOURCC('Q', 'A', 'E', 'C')); /* optional */
         qc.tables.trig = ai_table(OSK_FOURCC('T', 'R', 'I', 'G'));
         qc.tables.door = ai_table(OSK_FOURCC('D', 'O', 'O', 'R'));
         qc.tables.dnav = ai_table(OSK_FOURCC('D', 'N', 'A', 'V')); /* issue #21: optional */
@@ -748,6 +790,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     if (!G.qs) return OSK_ERR_GENERIC;
     G.vmu.sys = G.qs;
     install_row_callbacks(G.qs);
+    alias_gifts(G.qs);
     if (cfg->start_game_quests) osk_quest_sys_start_game(G.qs, cfg->new_game_quest);
     else if (cfg->new_game_quest) osk_quest_start(G.qs, cfg->new_game_quest);
     G.ok = 1;
@@ -770,7 +813,7 @@ void osk_quest_update(f32 dt, const f32 player_pos[3], u32 budget_us) {
     G.updates++;
     G.over1ms += G.last_us > 1000;
     G.over2ms += G.last_us > 2000;
-    if (G.last_us > 1000 && G.over1ms <= 32) { /* T-QSPIKE: which part (first 32 only) */
+    if (G.last_us > 1000 && (G.over1ms <= 32 || G.last_us > 8000)) { /* T-QSPIKE: which part (the first 32, and the long ones) */
         u32 p[4];
         osk_quest_update_parts(G.qs, p);
         OSK_LOGI("quest: update %u us (scenes %u, starts %u, AI %u, scripts %u)", G.last_us, p[0], p[1], p[2], p[3]);

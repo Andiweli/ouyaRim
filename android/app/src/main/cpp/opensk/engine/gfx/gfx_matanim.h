@@ -97,18 +97,18 @@ static inline f32 osk_matanim_time(const OskMatAnimTrack *t, f32 clock) {
 static inline void osk_matanim_value(const OskMatAnimTrack *t, const OskMatAnimKey *keys, f32 lt, f32 out[3]) {
     u32 n = t->key_count, i = 0;
     if (n <= 1 || lt <= keys[0].time) {
-        memcpy(out, keys[0].value, 12);
+        osk_le32_copy(out, keys[0].value, 12);
         return;
     }
     if (lt >= keys[n - 1].time) {
-        memcpy(out, keys[n - 1].value, 12);
+        osk_le32_copy(out, keys[n - 1].value, 12);
         return;
     }
     while (i + 2 < n && keys[i + 1].time <= lt) i++; /* <= 32 keys: a linear scan beats a binary search here */
     const OskMatAnimKey *a = &keys[i], *b = &keys[i + 1];
     f32 dt = b->time - a->time;
     if (!(dt > 0.0f)) {
-        memcpy(out, b->value, 12);
+        osk_le32_copy(out, b->value, 12);
         return;
     }
     f32 u = (lt - a->time) / dt;
@@ -127,12 +127,12 @@ typedef struct OskMatAnimState {
 } OskMatAnimState;
 
 static inline void osk_matanim_state_init(OskMatAnimState *s, const OskMaterial *m) {
-    memcpy(s->uv_offset, m->uv_offset, 8);
-    memcpy(s->uv_scale, m->uv_scale, 8);
-    memcpy(s->emissive, m->emissive, 16);
+    osk_le32_copy(s->uv_offset, m->uv_offset, 8);
+    osk_le32_copy(s->uv_scale, m->uv_scale, 8);
+    osk_le32_copy(s->emissive, m->emissive, 16);
     s->alpha = m->alpha;
-    memcpy(s->falloff, m->specular, 16);
-    memcpy(s->specular, m->specular, 16);
+    osk_le32_copy(s->falloff, m->specular, 16);
+    osk_le32_copy(s->specular, m->specular, 16);
     s->alpha_ref = (f32)m->alpha_ref;
     s->touched = 0;
 }
@@ -204,7 +204,7 @@ static inline void osk_matanim_patch(f32 (*blk)[4], const OskMaterial *m, const 
         if (t & OSK_MATANIM_T(GLOSSINESS)) blk[OSK_M_SPEC][3] = s->specular[3] > 0.0f ? s->specular[3] : 1.0f;
     }
     if ((t & OSK_MATANIM_T(ALPHA_TEST_REF)) && (m->flags & OSK_MAT_ALPHA_TEST)) {
-        f32 r = s->alpha_ref < 0.0f ? 0.0f : (s->alpha_ref > 255.0f ? 255.0f : s->alpha_ref);
+        f32 r = s->alpha_ref < 0.0f ? 0.0f : (s->alpha_ref >= 254.5f ? 280.0f : s->alpha_ref); /* (greater than 255 is nothing: all of it is gone) */
         blk[OSK_M_PARAMS][0] = r * (1.0f / 255.0f);
     }
 }

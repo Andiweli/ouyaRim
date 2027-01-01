@@ -204,7 +204,7 @@ static inline void osk_matanim_patch(f32 (*blk)[4], const OskMaterial *m, const 
         if (t & OSK_MATANIM_T(GLOSSINESS)) blk[OSK_M_SPEC][3] = s->specular[3] > 0.0f ? s->specular[3] : 1.0f;
     }
     if ((t & OSK_MATANIM_T(ALPHA_TEST_REF)) && (m->flags & OSK_MAT_ALPHA_TEST)) {
-        f32 r = s->alpha_ref < 0.0f ? 0.0f : (s->alpha_ref > 255.0f ? 255.0f : s->alpha_ref);
+        f32 r = s->alpha_ref < 0.0f ? 0.0f : (s->alpha_ref >= 254.5f ? 280.0f : s->alpha_ref); /* (greater than 255 is nothing: all of it is gone) */
         blk[OSK_M_PARAMS][0] = r * (1.0f / 255.0f);
     }
 }

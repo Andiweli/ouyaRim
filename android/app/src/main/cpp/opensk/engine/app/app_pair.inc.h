@@ -4,6 +4,7 @@
 #define PS_MAX 2
 #define PS_FAR 1000.f   /* [ASSUMED] farther apart they are not brought together */
 #define PS_WAIT 10.f    /* so long the clips may take to be read */
+#define PS_LATER 15.f   /* so long a killing waits until the two can: one is in the air still, or on its way (a game loaded in the middle of the scene) */
 static const struct { u32 idle; const char *name; } kPairIdle[] = {
     {0x000F465Au, "1hmkillmovebackstab"}, {0x000F4661u, "1hmkillmovedragonrodeostabshort"}, {0x0010194Cu, "wwcutwrist"}, {0x000F93F0u, "extractwerewolfspirit"}};
 static const struct { u32 race; const char *folder; } kPairRace[] = {{0x00012E82u, "dragon"}, {0x001052A3u, "dragon"}, {0x000CDD84u, "werewolfbeast"}, {0x0001320Au, "canine"}, {0x00106C10u, "canine"}};
@@ -14,6 +15,7 @@ static struct {
     u8 kills, big, plays, dead;
     f32 t, len, at[3], h, place[4];
 } PS[PS_MAX];
+static struct { u32 a, idle, b; f32 t; } s_ps_later[PS_MAX];
 static u8 s_ps_now;     /* whose event it is */
 
 static void ps_free(u32 ref) {
@@ -30,8 +32,9 @@ static void ps_end(u32 i) {
 static void ps_forget(void) {
     for (u32 i = 0; i < PS_MAX; i++)
         if (PS[i].a) ps_end(i);
+    memset(s_ps_later, 0, sizeof s_ps_later);
 }
-static int ps_begin(u32 a, u32 idle, u32 b) {
+static int ps_try(u32 a, u32 idle, u32 b) {
     const char *name = NULL, *folder = "character";
     f32 p[3], q[3];
     OskActorHeard o;
@@ -60,19 +63,45 @@ static int ps_begin(u32 a, u32 idle, u32 b) {
     }
     return 0;
 }
+static int ps_alive(u32 ref) {
+    const OskCombatant *c = osk_combatant_get(ref);
+    f32 p[3];
+    return osk_actors_position(ref, p, NULL) && !(c && c->flags & OSK_CBT_F_DEAD);
+}
+static int ps_kills(u32 idle) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kPairIdle); i++)
+        if (kPairIdle[i].idle == idle) return strstr(kPairIdle[i].name, "kill") != NULL;
+    return 0;
+}
+/* A scene waits for the death its script has one of them bring about: what cannot be done just now is done a moment later. */
+static int ps_begin(u32 a, u32 idle, u32 b) {
+    if (ps_try(a, idle, b)) return 1;
+    if (!ps_kills(idle) || !b || a == b || a == 0x14u || b == 0x14u || !ps_alive(a) || !ps_alive(b)) return 0;
+    for (u32 i = 0; i < PS_MAX; i++) if (PS[i].b == b || s_ps_later[i].b == b) return 0;
+    for (u32 i = 0; i < PS_MAX; i++) {
+        if (s_ps_later[i].b) continue;
+        s_ps_later[i].a = a, s_ps_later[i].idle = idle, s_ps_later[i].b = b, s_ps_later[i].t = 0.f;
+        OSK_LOGI("quest: %08x and %08x: not yet (idle %08x)", (unsigned)a, (unsigned)b, (unsigned)idle);
+        return 1;
+    }
+    return 0;
+}
 int osk_app_pair(u32 a, u32 idle, u32 b) { return ps_begin(a, idle, b); }
-static void ps_kill(u32 i) { /* the clip's KillActor: no blow, so that a "ghost" dies of it too (Margret in Markarth is one until the scene is over) */
-    OskCombatant *b = osk_combatant_get(PS[i].b);
+static void ps_dies(u32 who, u32 by) { /* no blow, so that a "ghost" dies of it too (Margret in Markarth is one until the scene is over) */
+    OskCombatant *b = osk_combatant_get(who);
     OskQuestSys *qs = osk_quest_app_sys();
-    PS[i].dead = 1;
-    if (qs && osk_quest_actor_protection(qs, PS[i].b) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) {
+    if (qs && (osk_quest_actor_protection(qs, who) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED) || osk_quest_actor_state(qs, who) & OSK_QAS_DEFERRED_KILL)) {
         if (b) b->av.cur[OSK_AV_HEALTH] = b->av.base[OSK_AV_HEALTH] * 0.35f;
-        app_bleedout(qs, PS[i].b);
+        app_bleedout(qs, who);
     } else if (!b || !(b->flags & OSK_CBT_F_DEAD)) {
         if (b) b->flags |= OSK_CBT_F_DEAD, b->av.cur[OSK_AV_HEALTH] = 0.f;
-        osk_actors_command(PS[i].b, OSK_ACTOR_CMD_DIE);
-        quest_on_kill(PS[i].b, PS[i].a);
+        osk_actors_command(who, OSK_ACTOR_CMD_DIE);
+        quest_on_kill(who, by);
     }
+}
+static void ps_kill(u32 i) { /* the clip's KillActor */
+    PS[i].dead = 1;
+    ps_dies(PS[i].b, PS[i].a);
     ps_free(PS[i].b);
 }
 static void ps_event(void *user, const OskAnimEvent *ev, const char *e) {
@@ -90,11 +119,6 @@ static void ps_event(void *user, const OskAnimEvent *ev, const char *e) {
             if (fxe_bleeds(PS[i].b)) osk_actors_weapon_blood(ref);
         }
     } else cb_actor_event(NULL, ref, e, p);
-}
-static int ps_alive(u32 ref) {
-    const OskCombatant *c = osk_combatant_get(ref);
-    f32 p[3];
-    return osk_actors_position(ref, p, NULL) && !(c && c->flags & OSK_CBT_F_DEAD);
 }
 static void ps_tell(u32 i, int way) {
     OskActorDirective d;
@@ -116,6 +140,17 @@ static void ps_tell(u32 i, int way) {
     osk_actors_set_directive(PS[i].b, &d);
 }
 static void ps_frame(f32 dt) {
+    for (u32 i = 0; i < PS_MAX; i++) {
+        if (!s_ps_later[i].b || dt <= 0.f) continue;
+        const u32 a = s_ps_later[i].a, b = s_ps_later[i].b;
+        s_ps_later[i].t += dt;
+        const int over = !ps_alive(a) || !ps_alive(b);
+        if (!over && !ps_try(a, s_ps_later[i].idle, b)) {
+            if (s_ps_later[i].t < PS_LATER) continue;
+            ps_dies(b, a);
+        }
+        memset(&s_ps_later[i], 0, sizeof s_ps_later[i]);
+    }
     for (u32 i = 0; i < PS_MAX; i++) {
         if (!PS[i].a || dt <= 0.f) continue;
         if (!ps_alive(PS[i].a) || (!PS[i].dead && !ps_alive(PS[i].b))) { ps_end(i); continue; } /* (one was quicker) */

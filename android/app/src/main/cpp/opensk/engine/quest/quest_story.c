@@ -6,7 +6,7 @@
  * T-QUEST3: a quest node starts one quest per event (the first eligible one), or up to MNAM with "num quests to run"
  * (quest flag 0x4, MNAM 0 = all). Node flag 0x1 "random": the quests are tried from a random one on. Quest flag 0x1
  * "do all before repeating": quests that already ran are skipped while some quest of the node has not run yet.
- * T-QUEST8: not before its hours until reset (SMHR) are over.
+ * T-QUEST8: not before its hours until reset (SMHR) are over. Not while as many of the node's quests run as it allows (XNAM).
  * A quest whose required alias cannot be filled is put back as it was and the walk goes on with the next quest, then the
  * node's siblings (quest.c start_abort).
  * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
@@ -84,9 +84,9 @@ static u32 sm_rand(OskQuestSys *qs, u32 n) {
 
 /* A quest node's quest, a branch's child the test player is lucky with; -1 = none. */
 static int sm_lucky_quest(const OskQuestSys *qs, const OskRecSmnd *c) {
-    const u32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
+    const OskLeU32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
     for (u32 l = 0; q && l < 2; l++)
-        for (u32 i = 0; qs->story_luck[l] && i < c->quests.count; i++) if (q[i] == qs->story_luck[l]) return (int)i;
+        for (u32 i = 0; qs->story_luck[l] && i < c->quests.count; i++) if (q[i].v == qs->story_luck[l]) return (int)i;
     return -1;
 }
 static int sm_lucky_child(const OskQuestSys *qs, const SmView *v, int row, int depth) {
@@ -128,34 +128,43 @@ static int node_ran(OskQuestSys *qs, u32 node, u32 quest) { /* it had its turn i
     return ran && *ran;
 }
 static u32 node_again(OskQuestSys *qs, u32 node, const OskRecSmnd *c) {
-    const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+    const OskLeU32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
     u32 n = 0;
     for (u32 i = 0; i < c->quests.count; i++) {
-        const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, q[i]) : NULL;
-        u32 *ran = osk_q_kv(qs, KV_SMSTART, q[i], node, 0);
-        if (ran && *ran && !(hours && *hours > 0.f)) *ran = 0, n++;
+        const OskLeF32 *hours = qs->t.smhr ? (const OskLeF32 *)osk_rec_find(qs->t.smhr, q[i].v) : NULL;
+        u32 *ran = osk_q_kv(qs, KV_SMSTART, q[i].v, node, 0);
+        if (ran && *ran && !(hours && hours->v > 0.f)) *ran = 0, n++;
     }
     return n;
 }
 /* The quests of the node w->qnode, from w->k on. 1 = a start needs more frames: the walk stops here. */
 static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
     const OskRecSmnd *c = &v->rows[w->qnode];
-    const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+    const OskLeU32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
     const u32 nq = c->quests.count, qf = c->flags >> 16;
     const u32 limit = (qf & 0x4) ? (c->max_quests ? c->max_quests : nq) : 1;
     const OskStoryEvent *ev = &w->ev;
+    /* At most so many of its quests at a time (XNAM; TESV.exe 0x63fbcf): one of Neloth's errands, one dragon on the road, two
+     * scenes at the Embassy's party. The table keeps it with the number to run (MNAM), which only nodes with flag 0x4 have. */
+    if (!w->k && c->max_quests && !(qf & 0x4)) {
+        u32 on = 0;
+        for (u32 i = 0; i < nq; i++) on += (u32)(osk_quest_is_running(qs, q[i].v) != 0);
+        if (on >= c->max_quests) return 0;
+    }
     while (w->k < nq && w->n_here < limit) {
-        const u32 quest = q[(w->first + w->k++) % nq];
+        const u32 quest = q[(w->first + w->k++) % nq].v;
         if (osk_quest_is_running(qs, quest) || osk_q_stopping(qs, osk_q_index(qs, quest))) continue;
         if (w->fresh && node_ran(qs, v->keys[w->qnode], quest) && quest != qs->story_luck[1]) continue; /* (the test player's luck: seen before the others are) */
-        const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, quest) : NULL;
+        const OskLeF32 *hours = qs->t.smhr ? (const OskLeF32 *)osk_rec_find(qs->t.smhr, quest) : NULL;
         if (hours) {
             const u32 now = (u32)(qs->game_days * 1440.) + 1, *was = osk_q_kv(qs, KV_SMSTART, quest, 0, 0);
-            if (was && *was && now >= *was && (f32)(now - *was) < *hours * 60.f) continue;
+            if (was && *was && now >= *was && (f32)(now - *was) < hours->v * 60.f) continue;
         }
         const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
-        OskCondCtx qctx = {.quest = quest, .subject = ev->ref1, .target = ev->ref2, .event = ev};
-        if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) {
+        OskCondCtx qctx = {.quest = quest, .subject = OSK_PLAYER_REF, .target = OSK_PLAYER_REF, .event = ev};
+        int fits = !qc || osk_quest_cond_eval(qs, qc->event, &qctx);
+        for (u32 i = 0; !fits && quest == qs->story_luck[0] && i < 64; i++) fits = osk_quest_cond_eval(qs, qc->event, &qctx); /* (the test player's: its dice thrown again) */
+        if (!fits) {
             for (u32 i = 0; quest == qs->story_luck[0] && getenv("OSK_STORY_TRACE") && i < qc->event.count; i++) { /* (the quest looked for: why not) */
                 OskRecCondRef one = qc->event;
                 one.first += i, one.count = 1;
@@ -188,7 +197,8 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
             w->qnode = -1;
             continue;
         }
-        const OskCondCtx ctx = {.subject = w->ev.ref1, .target = w->ev.ref2, .event = &w->ev};
+        /* what a node or a quest asks, it asks about the player, whomever the event is about (TESV.exe 0x63f6a0, 0x63f8b0, 0x63fa90) */
+        const OskCondCtx ctx = {.subject = OSK_PLAYER_REF, .target = OSK_PLAYER_REF, .event = &w->ev};
         if (!w->depth) {
             u32 i = (u32)(w->root + 1);
             while (i < v.n && (v.rows[i].type != OSK_SM_EVENT || v.rows[i].event != w->ev.type || !osk_quest_cond_eval(qs, v.rows[i].cond, &ctx))) i++;
@@ -209,19 +219,20 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
         static int trace = -1; /* OSK_STORY_TRACE=1: which nodes an event passes */
         if (trace < 0) trace = getenv("OSK_STORY_TRACE") != NULL;
         if (trace) {
-            const u32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
+            const OskLeU32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
             char bad[96] = "";
             for (u32 i = 0, n = 0; !fits && i < c->cond.count; i++) {
                 OskRecCondRef one = c->cond; one.first += i, one.count = 1;
                 if (n + 8 < sizeof bad && !osk_quest_cond_eval(qs, one, &ctx)) n += (u32)snprintf(bad + n, sizeof bad - n, " %u", (unsigned)i);
             }
             OSK_LOGI("STORY %c%c%c%c %*s%08x %s %s%s", (char)w->ev.type, (char)(w->ev.type >> 8), (char)(w->ev.type >> 16), (char)(w->ev.type >> 24), (int)(w->depth * 2u), "",
-                     (unsigned)v.keys[row], q && c->quests.count ? osk_quest_edid(qs, q[0]) : "branch", fits ? "yes" : "no: conditions", bad);
+                     (unsigned)v.keys[row], q && c->quests.count ? osk_quest_edid(qs, q[0].v) : "branch", fits ? "yes" : "no: conditions", bad);
         }
         if (!fits) continue;
         if (c->type == OSK_SM_BRANCH) walk_push(qs, &v, w, (u32)row);
         else if (c->type == OSK_SM_QUEST) {
-            const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1), nq = c->quests.count;
+            const OskLeU32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+            const u32 nq = c->quests.count;
             w->qnode = row;
             w->k = w->n_here = 0;
             w->first = (c->flags & 0x1) && nq > 1 ? (u16)sm_rand(qs, nq) : 0;

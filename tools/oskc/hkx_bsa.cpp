@@ -30,8 +30,12 @@ std::string hkx_norm_path(const std::string &p) {
 
 static u32 rd32(const u8 *p) { u32 v; std::memcpy(&v, p, 4); return v; }
 
-bool HkxBsa::open(const std::string &path, std::string *err) {
+bool HkxBsa::open(const std::string &path, std::string *err, bool patched) {
     auto fail = [&](const char *m) { if (err) *err = path + ": " + m; return false; };
+    source_ = path;
+    const size_t cut = path.find_last_of("/\\");
+    const std::string dir = cut == std::string::npos ? "." : path.substr(0, cut);
+    if (oska::special_edition(dir)) return open_se(dir, path, err);
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return fail("cannot open");
     std::fseek(f, 0, SEEK_END);
@@ -79,6 +83,41 @@ bool HkxBsa::open(const std::string &path, std::string *err) {
             files_.push_back(std::move(e));
         }
     }
+    std::vector<std::string> more = oska::plugin_archives(dir);
+    if (patched || !more.empty()) more.insert(more.begin(), dir + "/Update.bsa");
+    for (size_t i = 0; i < more.size(); i++) {
+        auto a = std::make_shared<oska::BsaArchive>();
+        if (!a->open(more[i])) return fail(a->error().c_str());
+        for (const oska::BsaFile &x : a->files()) {
+            const bool hkx = x.path.size() > 4 && !x.path.compare(x.path.size() - 4, 4, ".hkx");
+            const bool table = x.path.find("singlefile.txt") != std::string::npos;
+            if (!table && !(hkx && (i || patched))) continue;
+            HkxBsaFile e;
+            e.path = hkx_norm_path(x.path), e.offset = x.offset, e.size = x.size, e.compressed = x.compressed, e.over = (int)over_.size();
+            if (auto it = index_.find(e.path); it != index_.end()) files_[it->second] = e;
+            else index_[e.path] = files_.size(), files_.push_back(std::move(e));
+        }
+        over_.push_back(std::move(a));
+    }
+    return true;
+}
+
+// The Special Edition: one archive has the clips and graphs of the game, its patches and the DLCs, over it at most a patch archive.
+bool HkxBsa::open_se(const std::string &dir, const std::string &path, std::string *err) {
+    std::vector<std::string> all = oska::archive_files(path), up = oska::archive_files(dir + "/Update.bsa");
+    if (all.empty()) all = oska::archive_files(dir + "/Skyrim - Animations.bsa"); // (what the 2011 game's Update.bsa has of them)
+    if (all != up) all.insert(all.end(), up.begin(), up.end());
+    for (const std::string &p : all) {
+        auto a = std::make_shared<oska::BsaArchive>();
+        if (!a->open(p)) { if (err) *err = a->error(); return false; }
+        for (const oska::BsaFile &x : a->files()) {
+            HkxBsaFile e;
+            e.path = hkx_norm_path(x.path), e.offset = x.offset, e.size = x.size, e.compressed = x.compressed, e.over = (int)over_.size();
+            if (auto it = index_.find(e.path); it != index_.end()) files_[it->second] = e;
+            else index_[e.path] = files_.size(), files_.push_back(std::move(e));
+        }
+        over_.push_back(std::move(a));
+    }
     return true;
 }
 
@@ -88,6 +127,11 @@ const HkxBsaFile *HkxBsa::find(const std::string &path) const {
 }
 
 bool HkxBsa::extract(const HkxBsaFile &f, std::vector<u8> &out, std::string *err) const {
+    if (f.over >= 0) {
+        oska::BsaFile x;
+        x.path = f.path, x.offset = f.offset, x.size = f.size, x.compressed = f.compressed;
+        return over_[(size_t)f.over]->extract(x, out, err);
+    }
     const u8 *p = blob_.data() + f.offset;
     u32 n = f.size;
     if (flags_ & 0x100) {  // v104 embedded file name (bstring, no NUL)

@@ -97,7 +97,11 @@ OskInventory *osk_merchant_open(const OskMerchantInfo *m, f32 days) {
     }
     osk_merchant_visit(m->chest, days);
     OskInventory *inv = osk_loot_open(m->chest, m->base, OSK_CONT_KIND_CONTAINER);
-    osk_loot_touch(m->chest); /* keep it: what is sold and bought stays until the next restock */
+    if (inv && !inv->n) { /* who buys all of it leaves his gold there: with nothing at all it was filled while the card could not be read */
+        osk_loot_forget(m->chest);
+        inv = osk_loot_open(m->chest, m->base, OSK_CONT_KIND_CONTAINER);
+    }
+    if (inv && inv->n) osk_loot_touch(m->chest); /* keep it: what is sold and bought stays until the next restock */
     return inv;
 }
 

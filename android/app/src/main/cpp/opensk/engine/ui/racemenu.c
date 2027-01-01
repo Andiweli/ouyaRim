@@ -1,6 +1,7 @@
 /* engine/ui/racemenu (T-CHARGEN): see racemenu.h. The slot names ("rm_cat_t6", "text_rm_wide_s", ...) are the
  * CenteredList entries of the movie baked by `osk-hud bake-racemenu`: TopHalf.Entry0..N (t*), SelectedEntry (s),
  * BottomHalf.Entry0..N (b*); each carries the entry art, its text box and the movie's alpha for that slot. */
+#include "core/log.h"
 #include "ui/racemenu.h"
 
 #include <math.h>
@@ -144,8 +145,8 @@ static const u8 kBrow[] = {OSK_CG_S_BROW_TYPE, OSK_CG_S_BROW_HEIGHT, OSK_CG_S_BR
 static const u8 kMouth[] = {OSK_CG_S_MOUTH_SHAPE, OSK_CG_S_MOUTH_HEIGHT, OSK_CG_S_MOUTH_FORWARD, OSK_CG_S_LIP_COLOR};
 static const u8 kFacialHair[] = {OSK_CG_S_FACIAL_HAIR, OSK_CG_S_FACIAL_HAIR_COLOR, OSK_CG_S_HAIR_COLOR};
 
-static const char *const kKeys[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz"};
-static const char *const kCyr[] = {"АБВГДЕЁЖЗИЙ", "КЛМНОПРСТУФ", "ХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзий", "клмнопрстуф", "хцчшщъыьэюя"};
+static const char *const kKeys[] = {"1234567890", "ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz"};
+static const char *const kCyr[] = {"1234567890", "АБВГДЕЁЖЗИЙ", "КЛМНОПРСТУФ", "ХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзий", "клмнопрстуф", "хцчшщъыьэюя"};
 static u32 key_rows(const OskRaceMenu *m) { return (u32)(m->cyr_on ? OSK_ARRAY_COUNT(kCyr) : OSK_ARRAY_COUNT(kKeys)) + 1u; }
 static const char *key_row(const OskRaceMenu *m, u32 r) { /* the last: what both have; \t changes the alphabet */
     return r + 1u == key_rows(m) ? (m->cyr ? "-' .\t\b\n" : "-' .\b\n") : m->cyr_on ? kCyr[r] : kKeys[r];
@@ -453,6 +454,9 @@ static void icon_before(OskRaceMenu *m, OskHudList *o, const char *icon, const c
     osk_hud_view_sprite_at(&m->v, o, i, a->x - i->w - 2.f - i->x, a->y + (a->aux[1] - i->h) * 0.5f - i->y, 0xFFFFFFFFu);
 }
 
+static const char *category_label(u32 c) {
+    return osk_cg_label(c == OSK_RM_CAT_FACIAL_HAIR ? OSK_CG_LABEL_SLIDER + OSK_CG_S_FACIAL_HAIR : OSK_CG_LABEL_CAT + c);
+}
 static void layout_categories(OskRaceMenu *m, OskHudList *o) {
     spr(m, o, "rm_cat_bar", 1.f);
     for (int k = -7; k <= 7; k++) {
@@ -465,8 +469,7 @@ static void layout_categories(OskRaceMenu *m, OskHudList *o) {
         if (a <= 0.01f) continue;
         /* In Skyrim's racesex_menu.gfx, each CenteredList entry contains equip/arrow icons hidden by ActionScript
          * on category and race text lists (rm_cat_bar + L1/R1 hints frame the active category). */
-        const u32 id = c == (int)OSK_RM_CAT_FACIAL_HAIR ? OSK_CG_LABEL_SLIDER + OSK_CG_S_FACIAL_HAIR : OSK_CG_LABEL_CAT + (u32)c;
-        upper(label, sizeof label, osk_cg_label(id));
+        upper(label, sizeof label, category_label((u32)c));
         osk_hud_view_anchor(&m->v, o, tn, 0, 1.f, 0, label);
     }
     icon_before(m, o, "btn_PS3_LB", "text_rm_hint_l");
@@ -551,9 +554,10 @@ static void layout_confirm(OskRaceMenu *m, OskHudList *o) {
     osk_hud_view_text(&m->v, o, 18.f, x + w * 0.5f, y + 70.f, w * 0.5f, 2, m->confirm_sel == 1 ? 0xFFFFFFFFu : 0xFF808080u, no);
 }
 
+#define OSK_GRID(m) (m)->osk_on
 static void layout_name(OskRaceMenu *m, OskHudList *o) {
-    const f32 w = 560.f, h = m->osk_on ? 110.f + 38.f * (f32)key_rows(m) : 110.f;
-    const f32 x = (960.f - w) * 0.5f, y = m->osk_on && m->cyr_on ? 100.f : 140.f;
+    const f32 w = 560.f, h = OSK_GRID(m) ? 110.f + 38.f * (f32)key_rows(m) : 110.f;
+    const f32 x = (960.f - w) * 0.5f, y = OSK_GRID(m) && m->cyr_on ? 100.f : 140.f;
     osk_hud_rect(o, x, y, w, h, 0xE8000000u);
     osk_hud_rect(o, x, y, w, 1.f, 0x80FFFFFFu);
     osk_hud_rect(o, x, y + h - 1.f, w, 1.f, 0x80FFFFFFu);
@@ -622,3 +626,4 @@ void osk_racemenu_build(OskRaceMenu *m, OskHudList *o) {
     m->st.rects = o->rect_count;
     m->st.build_us = (u32)(osk_time_us() - t0);
 }
+

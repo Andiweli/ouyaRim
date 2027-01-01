@@ -44,14 +44,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         setContentView(root);
         File write = new File(Environment.getExternalStorageDirectory(), "ouyaRim");
         write.mkdirs();
-        File pak = new File("/mnt/usbdrive/ouyaRim");
-        if (!pak.isDirectory()) pak = write;
+        File pak = pakFolder(new File("/mnt/usbdrive"), write);
         // The film before the title (intro.mp4, made by the player from the original's BGS_Logo.bik): it runs while the game loads.
         File intro = new File(pak, "intro.mp4");
         if (!intro.isFile()) intro = new File(write, "intro.mp4");
         if (!shown && intro.isFile() && !new File(write, "script.txt").exists()) playIntro(root, intro);
         shown = true;
         nativeStart(write.getPath(), pak.getPath());
+    }
+
+    /** The game data on the USB drive: "ouyaRim-1.5.0" goes before "ouyaRim", so that new data can lie beside the old. */
+    private static File pakFolder(File usb, File none) {
+        int[] best = null;
+        File pak = new File(usb, "ouyaRim");
+        String[] names = usb.list();
+        for (String n : names != null ? names : new String[0]) {
+            if (!n.matches("ouyaRim-\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}") || !new File(usb, n + "/actors.osk").isFile()) continue;
+            String[] t = n.substring(8).split("\\.");
+            int[] v = {Integer.parseInt(t[0]), Integer.parseInt(t[1]), Integer.parseInt(t[2])};
+            if (best == null || v[0] != best[0] ? best == null || v[0] > best[0] : v[1] != best[1] ? v[1] > best[1] : v[2] > best[2]) {
+                best = v;
+                pak = new File(usb, n);
+            }
+        }
+        return pak.isDirectory() ? pak : none;
     }
 
     private static boolean shown; // once a start: the game itself outlives the activity

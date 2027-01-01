@@ -10,6 +10,9 @@
 #define OSK_MAP_LAND "worldmap/land.%d.%d" /* printf: cell x, y of a terrain block's south-west corner */
 #define OSK_MAP_CLOUDS "worldmap/clouds"
 #define OSK_MAP_HEIGHT "worldmap/height.dds"
+/* A map that is not Tamriel's (Solstheim): the same names under its worldspace's form id */
+#define OSK_MAP_OTHER_LAND "worldmap/%08x/land.%d.%d"
+#define OSK_MAP_OTHER_CLOUDS "worldmap/%08x/clouds"
 
 #define OSK_MAP_HEIGHT_SIZE 256u
 #define OSK_MAP_HEIGHT_SPAN 524288.f

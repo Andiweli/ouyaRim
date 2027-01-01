@@ -1,11 +1,13 @@
 /* T-CORE3: the software occlusion test (world/occ_neon.h) on a thread of its own, meant for the Vita's 4th core when a
  * plugin opens it. One job at a time, game thread only:
  *   osk_occ_async_poll() -> reset() -> fill obj[] / terr[] -> submit();   later: poll() == 1 -> read obj[].hidden.
- * The job works on its own copy, so cells may come and go meanwhile. Nothing here ever waits except stop(). */
+ * The job works on its own copy, so cells may come and go meanwhile; the shapes themselves stay (osk_res_keep_shapes). Nothing here ever waits except stop(). */
 #ifndef OSK_WORLD_OCC_ASYNC_H
 #define OSK_WORLD_OCC_ASYNC_H
 
 #include <osk/types.h>
+
+#include "asset/mesh_occluder.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,21 +16,19 @@ extern "C" {
 #define OSK_OCC_ASYNC_MAX 2048u
 #define OSK_OCC_ASYNC_TERR 9u
 #define OSK_OCC_ASYNC_PLANES 64u
-#define OSK_OCC_ASYNC_DYN_VERTS 6144u
-#define OSK_OCC_ASYNC_DYN_TRIS 9216u
-#define OSK_OCC_ASYNC_DYN_CACHE 128u
 
 typedef struct OskOccAsyncObj {
     f32 world[12];        /* 3x4 row-major; not read when lod */
     f32 mn[3], mx[3];     /* object space (lod: world space) */
     const f32 *verts;     /* occluder triangles, read only when score > 0 */
     const u16 *tris;
+    const OskMeshOccluderPart *parts; /* NULL: the shape is one */
     const void *tag;      /* caller's: which cell this was */
     u64 t_ready;
     u32 index;
     f32 score;            /* how good an occluder; 0 = not one */
     u16 slot;
-    u16 vert_count, tri_count;
+    u16 vert_count, tri_count, part_count;
     u8 lod;
     u8 hidden;            /* result: 0 no, 1 yes, 2 yes as far as the screen shows */
 } OskOccAsyncObj;
@@ -47,7 +47,7 @@ typedef struct OskOccAsyncPlane {
 /* How many triangles hide things: as many as let the answer come within the frame. One that comes a frame later is for a place he has
  * left (on horseback the half of them went unused). */
 #define OSK_OCC_ASYNC_TRIS_LEAST 3072u
-#define OSK_OCC_ASYNC_TRIS_MOST 7168u
+#define OSK_OCC_ASYNC_TRIS_MOST 9216u
 static inline u32 osk_occ_async_fit(u32 tris, u32 us, u32 frame_us) {
     if (us > frame_us * 11u / 16u) tris -= tris / 8u;
     else if (us < frame_us * 9u / 16u) tris += 128u;
@@ -61,19 +61,14 @@ typedef struct OskOccAsync {
     OskOccAsyncObj obj[OSK_OCC_ASYNC_MAX];
     OskOccAsyncTerr terr[OSK_OCC_ASYNC_TERR];
     OskOccAsyncPlane planes[OSK_OCC_ASYNC_PLANES];
-    /* Owned copy of runtime-built mesh occluders for this job (deduped by mesh handle; safe across eviction). */
-    f32 dyn_verts[OSK_OCC_ASYNC_DYN_VERTS * 3u];
-    u16 dyn_tris[OSK_OCC_ASYNC_DYN_TRIS * 3u];
-    u32 dyn_vc, dyn_tc, dyn_cn, dyn_full; /* dyn_full: one found no room */
-    u32 dyn_h[OSK_OCC_ASYNC_DYN_CACHE];
-    u32 dyn_voff[OSK_OCC_ASYNC_DYN_CACHE];
-    u32 dyn_toff[OSK_OCC_ASYNC_DYN_CACHE];
-    u16 dyn_nv[OSK_OCC_ASYNC_DYN_CACHE];
-    u16 dyn_nt[OSK_OCC_ASYNC_DYN_CACHE];
     /* results */
     u32 us, hidden, meshes;
     u32 last_us, last_tested, last_meshes; /* of the last finished job; the game thread's copy */
 } OskOccAsync;
+
+/* Draws what hides most of the picture for its triangles, up to most_tris of them, into the buffer of occ_neon.h (after its begin(),
+ * with the same view). Returns how many shapes or parts; *tris: of how many triangles. One caller at a time. */
+u32 osk_occ_draw_best(const OskOccAsyncObj *obj, u32 count, const f32 cam[3], f32 near_w, u32 most_tris, u32 *tris);
 
 /* Starts the thread (OSK_CORE_* mask). NULL = no thread or no memory. osk_occ_neon_init() first. */
 OskOccAsync *osk_occ_async_start(u32 core_mask);

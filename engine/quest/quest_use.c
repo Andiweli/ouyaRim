@@ -454,6 +454,17 @@ static u32 astrolabe_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
     if (out_pos) memcpy(out_pos, n->pos, 12);
     return want;
 }
+/* Kolbjorn Barrow's two pillars have two answers: both on their first open the way he came by, once, and both on their
+ * second the way on. What they have to show now, 0: nothing more. */
+static s32 two_answers(OskQuestSys *qs, u32 *lever) {
+    for (u32 i = 0; i < qs->nnear; i++) {
+        s32 out = 0;
+        if (!qs->near_use[i].use || !var_of(qs, qs->near_use[i].ref, "hasdisabledentrycollision", &out)) continue;
+        *lever = qs->near_use[i].ref;
+        return !out ? 1 : osk_quest_door_open(qs, obj_of(qs, *lever, "::refactonsuccess02_var")) ? 0 : 2;
+    }
+    return 0;
+}
 /* A part a press would undo or that would not take it now: the astrolabe's lexicon stand once the lexicon is in it
  * (pressing it again hands the lexicon back and the armillary's buttons go down: the run's own "use the quest target"
  * press did that, MQ205 80); any other astrolabe part while it, the hub, the armillary or the stand is mid-turn (a press
@@ -473,6 +484,8 @@ int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref) {
     s32 a = 0, b = 0, c = 0;
     if (var_of(qs, ref, "localstate", &a) && var_of(qs, ref, "solvestate1", &b))
         return a == b || (var_of(qs, ref, "solvestate2", &c) && a == c);
+    u32 lever = 0;
+    if (var_of(qs, ref, "pillarstate", &a) && var_of(qs, ref, "solution1", &b)) return (c = two_answers(qs, &lever)) == 0 || a == c;
     return 0;
 }
 
@@ -480,7 +493,7 @@ int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref) {
 /* The lever of a pillar puzzle, not one of its parts (nor a claw door's keyhole, which is tried again with the claw). */
 int osk_quest_puzzle_control(const OskQuestSys *qs, u32 ref) {
     s32 a;
-    return qs && qs->vm && ref && var_of(qs, ref, "numpillarssolved", &a);
+    return qs && qs->vm && ref && (var_of(qs, ref, "numpillarssolved", &a) || var_of(qs, ref, "hasdisabledentrycollision", &a));
 }
 void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n) {
     Astro x;
@@ -554,6 +567,10 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
     const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
     u32 part = 0, ctl = 0;
     f32 pd = range * range, cd = range * range, pp[3] = {0}, cp[3] = {0};
+    u32 two = 0;
+    const s32 want = two_answers(qs, &two);
+    u32 turn = 0, pull = 0; /* its own two pillars and lever, before any other puzzle (the helm's room is below it) */
+    f32 tp[3] = {0}, lp[3] = {0};
     for (u32 i = 0; i < qs->nnear; i++) {
         QNearUse *n = &qs->near_use[i];
         if (!n->use) continue;
@@ -567,11 +584,18 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
             solved = a == b || (var_of(qs, n->ref, "solvestate2", &c) && a == c);
         else if (var_of(qs, n->ref, "pillarsolved", &a) || var_of(qs, n->ref, "ringsolved", &a))
             solved = a != 0;
+        else if (var_of(qs, n->ref, "pillarstate", &a) && var_of(qs, n->ref, "solution1", &b))
+            { if (want && a != want) turn = n->ref, memcpy(tp, n->pos, 12); }
         /* (one whose turn turns others with it comes before those: Saarthal's second four) */
         if (solved == 0 && (works_ref(tabs, n->ref, part, 8) || (d2 < pd && !works_ref(tabs, part, n->ref, 8)))) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
         if (solved < 0 && (var_of(qs, n->ref, "numpillarssolved", &a) || var_of(qs, n->ref, "numringssolved", &a)) &&
             !(var_of(qs, n->ref, "dooropened", &b) && b) && !(var_of(qs, n->ref, "puzzlesolved", &b) && b) && d2 < cd)
             ctl = n->ref, cd = d2, memcpy(cp, n->pos, 12);
+        if (want && n->ref == two) pull = n->ref, memcpy(lp, n->pos, 12);
+    }
+    if (turn || pull) {
+        if (out_pos) memcpy(out_pos, turn ? tp : lp, 12);
+        return turn ? turn : pull;
     }
     if (out_pos) memcpy(out_pos, part ? pp : cp, 12);
     return part ? part : ctl;

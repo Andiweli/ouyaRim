@@ -254,7 +254,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     const OskGfxWeather gw = {{F->weather_wind_dir[0], F->weather_wind_dir[1]}, F->weather_wind_speed,
                               F->weather_cover, F->weather_precip, F->weather_spgd_type, F->weather_spgd[0], {F->weather_spgd[1], F->weather_spgd[2]},
                               F->weather_spgd[3], F->weather_spgd[4], F->weather_spgd_tex, {F->weather_spgd[5], F->weather_spgd[6]},
-                              {F->weather_spgd[7], F->weather_spgd[8]}, F->weather_spgd[9]};
+                              {F->weather_spgd[7], F->weather_spgd[8]}, F->weather_spgd[9], F->weather_roof};
     osk_gfx_set_weather(&gw);
     if (F->decal_clear) osk_gfx_decal_clear();
     for (u32 i = 0; i < F->decal_add_count; i++) osk_gfx_decal_add(&F->decal_adds[i]);

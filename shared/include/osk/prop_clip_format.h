@@ -77,7 +77,7 @@ typedef struct OskRecPropPart {
 } OskRecPropPart;                   /* 32 B */
 #define OSK_PROP_PART_U32S 8u
 
-enum { OSK_PROPS_START = 1u << 0 /* what it stands in before anything happened */ };
+enum { OSK_PROPS_START = 1u << 0 /* what it stands in before anything happened */, OSK_PROPS_PLAYS = 1u << 1 /* it is played when one comes back to it, too */ };
 typedef struct OskRecPropState {
     u32 clip;                       /* 'PCLS': the clip it plays */
     u32 sound;                      /* 'PCLS': "SoundPlay.<SNDR editor id>" as it begins, 0 = none */

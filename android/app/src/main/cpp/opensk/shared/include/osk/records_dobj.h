@@ -13,6 +13,7 @@
 #define OSK_RECORDS_DOBJ_H
 
 #include <osk/records.h>
+#include <osk/le_begin.h>
 
 #define OSK_DOBJ_COUNT 346
 #define OSK_REC_KEY_DOBJ_SLOT 3 /* OskRecTableHeader.key_kind (0..2: records.h) */
@@ -384,5 +385,7 @@ enum {
 #undef OSK_DOBJ_ENUM_
     OSK_DOBJ_SLOTS_END_ = OSK_DOBJ_COUNT
 };
+
+#include <osk/le_end.h>
 
 #endif

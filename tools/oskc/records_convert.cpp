@@ -1,6 +1,7 @@
 // Gameplay record tables. See records_convert.h and shared/include/osk/records.h.
 #include "records_convert.h"
 #include "anim_props.h"
+#include "node_places.h"
 #include "package_records.h"
 #include "quest_records.h"
 #include "dialogue_records.h"
@@ -241,7 +242,7 @@ struct Ctx {
         it.model_key = m.empty() ? 0 : osk_path_key(m.c_str());
         if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 8) {
             std::memcpy(&it.value, s->data, 4);
-            it.weight = rdf(s->data + 4);
+            it.weight = r.form_id == 0xA ? 0.f : rdf(s->data + 4);  // lockpicks weigh something in Survival only
         }
     }
     void effects(const Record &r, const RecordData &d, std::vector<u32> &flat) {
@@ -532,6 +533,8 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         } else if (const Subrecord *s2 = d.find(tag("BOD2")); s2 && s2->size >= 8) {
             a.biped_flags = rd32(s2->data);
             a.armor_type = rd32(s2->data + 4);
+            // BOD2 has no place for "not for the player": the record's own flag (Dragonborn, the Special Edition).
+            if (r.flags & 0x4) a.flags = OSK_RARMO_NOT_PLAYABLE;
         }
         a.race = c.sub_ref(r, d, "RNAM");
         a.enchantment = c.sub_ref(r, d, "EITM");
@@ -1464,6 +1467,12 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     convert_dialogue_views(lo, qs, subrec_payloads, out.counts, rep);
     convert_subrecord_tables(lo, qs, subrec_payloads, out.counts, rep);
 
+    // ---- BTYP: what the placed bases are that no table above has (FDIR names tables of this pak) ----
+    Table<u32> btyp(fourcc("BTYP"));
+    for (const Record &r : lo.records())
+        for (u32 t : {tag("DOOR"), tag("ACTI"), tag("FURN"), tag("MSTT"), tag("TREE"), tag("FLOR"), tag("TACT"), tag("APPA"), tag("IDLM")})
+            if (r.type == t && !r.deleted() && lo.winner(r.form_id) == &r) btyp.add(r.form_id, r.type);
+
     // ---- aux tables ----
     Table<u32> edid_t(fourcc("EDID")), edhx(fourcc("EDHX")), fdir(fourcc("FDIR"));
     edhx.key_kind = OSK_REC_KEY_EDID_HASH;
@@ -1504,6 +1513,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(edid_t.payload("records:EDID"), "EDID", edid_t.rows.size());
     push(edhx.payload("records:EDHX"), "EDHX", edhx.rows.size());
     push(fdir.payload("records:FDIR"), "FDIR", fdir.rows.size());
+    push(btyp.payload("records:BTYP"), "BTYP", btyp.rows.size());
     push(scrl.payload("records:SCRL"), "SCRL", scrl.rows.size());
     push(lvsp.payload("records:LVSP"), "LVSP", lvsp.rows.size());
     push(csty.payload("records:CSTY"), "CSTY", csty.rows.size());
@@ -1550,6 +1560,11 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     actors::convert_actors(lo, st, opt.archive_files, out.actors, opt.pc_level);
     // F4: AI packages, schedules, door links, weapon attachments (tools/oskc/package_records.cpp)
     packages::convert_packages(lo, out.actors, out.actors.static_meshes_needed);
+    {
+        world::Payload pl;
+        out.counts["NODE"] = nodes::convert(lo, opt.read_file, pl);
+        out.payloads.push_back(std::move(pl));
+    }
     props::convert_props(opt.archive_files, opt.read_file, anio_models, out.actors);
     for (auto &p : out.actors.payloads) { out.actors.payload_keys.insert(p.key); out.counts[p.name.substr(8)] = (int)p.bytes.size(); out.payloads.push_back(std::move(p)); }
     out.actors.payloads.clear();

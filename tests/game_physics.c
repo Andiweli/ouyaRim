@@ -630,6 +630,58 @@ int main(void) {
         CHECK(max_awake <= OSK_PHYS_AWAKE);
         osk_phys_clear();
     }
+    { /* an open crate put over somebody's head stays there, one cannot look through it, and it falls when he is gone */
+        CHECK(osk_phys_set_table(g_crate, make_crate()));
+        const f32 m[12] = {1, 0, 0, 700, 0, -1, 0, 0, 0, 0, -1, 145.f}; /* bottom up */
+        const OskPhysBall he_is[4] = {{{700, 0, 120}, 9.f, 77u, 0}, {{681, 0, 100}, 7.f, 77u, 1}, {{719, 0, 100}, 7.f, 77u, 2}, {{700, 4, 98}, 9.f, 77u, 3}};
+        const OskPhysChar walker = {{700, 0, 0}, 22.f, 128.f, {200.f, 0, 0}, 77u}, other = {{700, 0, 0}, 22.f, 128.f, {200.f, 0, 0}, 78u};
+        const f32 eye[3] = {700, 0, 115}, out[3] = {0, 1, 0}, down[3] = {0, 0, -1}, low[3] = {600, -100, 40}, along[3] = {1, 0, 0}, mid[3] = {700, 0, 90}, far[3] = {900, 0, 90};
+        CHECK(!osk_phys_near_people(mid, 60.f));
+        const u32 h = osk_phys_add(osk_phys_def(2000), m, 5, 1);
+        f32 w1[12];
+        for (int i = 0; i < 300; i++) osk_phys_people(he_is, 4), osk_phys_step(w, 1.f / 60.f, NULL, 0);
+        osk_phys_matrix(h, w1);
+        CHECK(osk_phys_on(h) && w1[11] > 125.f && w1[11] < 140.f && w1[10] < -0.85f);
+        CHECK(osk_phys_near_people(mid, 60.f) && !osk_phys_near_people(far, 60.f));
+        CHECK(osk_phys_ray(eye, out, 200.f));   /* through a side */
+        CHECK(!osk_phys_ray(eye, out, 10.f));   /* (not as far as that: the room in it is empty) */
+        CHECK(!osk_phys_ray(eye, down, 100.f)); /* it is open there */
+        CHECK(!osk_phys_ray(low, along, 200.f));
+        /* he walks: what lies on himself he does not push off; somebody else would */
+        osk_phys_people(he_is, 4), osk_phys_step(w, 1.f / 60.f, &walker, 1);
+        f32 v[3];
+        CHECK(osk_phys_velocity(h, v, NULL) && fabsf(v[0]) < 30.f);
+        /* asleep on him it wakes and falls as he is gone */
+        for (int i = 0; i < 900 && osk_phys_awake(h); i++) osk_phys_people(he_is, 4), osk_phys_step(w, 1.f / 60.f, NULL, 0);
+        CHECK(!osk_phys_awake(h) && osk_phys_on(h));
+        run(w, 3.f, NULL, 0);
+        osk_phys_matrix(h, w1);
+        CHECK(!osk_phys_on(h) && w1[11] < 45.f);
+        /* what the player holds he does not push; let go, he does */
+        const f32 at[3] = {760, 0, 60};
+        OskPhysChar me = other;
+        me.who = OSK_PHYS_PLAYER;
+        f32 up[12];
+        ident(up, 740, 0, 50);
+        osk_phys_remove(h);
+        const u32 g = osk_phys_add(osk_phys_def(2000), up, 6, 1);
+        CHECK(osk_phys_hold(g, NULL, at));
+        for (int i = 0; i < 120; i++) osk_phys_hold(g, NULL, at), osk_phys_step(w, 1.f / 60.f, NULL, 0);
+        f32 now[3];
+        CHECK(osk_phys_held(now) && fabsf(now[0] - at[0]) < 3.f && fabsf(now[2] - at[2]) < 3.f && osk_phys_awake(g));
+        osk_phys_velocity(g, v, NULL);
+        const f32 was = v[0];
+        me.feet[0] = 730;
+        osk_phys_hold(g, NULL, at), osk_phys_step(w, 1.f / 60.f, &me, 1);
+        osk_phys_velocity(g, v, NULL);
+        CHECK(fabsf(v[0] - was) < 10.f);
+        osk_phys_hold(OSK_PHYS_NONE, NULL, NULL);
+        CHECK(!osk_phys_held(now));
+        osk_phys_step(w, 1.f / 60.f, &me, 1);
+        osk_phys_velocity(g, v, NULL);
+        CHECK(v[0] > 50.f);
+        osk_phys_clear();
+    }
     TEST_REPORT();
     return g_failures != 0;
 }

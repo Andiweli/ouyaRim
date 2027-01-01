@@ -10,6 +10,7 @@
 #define LOG_BUF_SIZE (16 * 1024)
 #define LOG_FLUSH_US 1000000u
 #define LOG_WRITER_POLL_US 20000u
+#define g_log_hold 0
 
 /* Two buffers: lines go into bufs[cur]. A flush either writes it on the calling thread (sync mode) or, in async
  * mode (T-P3), hands it to the writer thread and continues in the other buffer. HARDWARE run 2: a synchronous
@@ -74,8 +75,16 @@ static void flush_locked(void) { flush_locked_ex(1); }
 /* Waits (lock held) until the writer has written the handed-off buffer. */
 static void drain_writer_locked(void)
 {
-    while (g_log.async && atomic_load_explicit(&g_log.wpending, memory_order_acquire))
+    const u64 t0 = osk_os_time_us();
+    while (g_log.async && atomic_load_explicit(&g_log.wpending, memory_order_acquire)) {
         osk_os_sleep_us(1000);
+        /* Seen once in the Amiga emulator: the writer never ran again, and the game waited for it for ever. A log is not worth
+         * that: from here on lines are written directly, and what the writer still held is lost. */
+        if (osk_os_time_us() - t0 > 3000000u) {
+            g_log.async = 0;
+            atomic_store_explicit(&g_log.wpending, 0, memory_order_release);
+        }
+    }
 }
 
 static int writer_main(void *arg)
@@ -137,7 +146,7 @@ void osk_log(int level, const char *fmt, ...)
             flush_locked();
         memcpy(g_log.bufs[g_log.cur] + g_log.used, line, (size_t)n);
         g_log.used += (u32)n;
-        if (level >= OSK_LOG_ERROR || now - g_log.last_flush_us >= LOG_FLUSH_US)
+        if (level >= OSK_LOG_ERROR || (!g_log_hold && now - g_log.last_flush_us >= LOG_FLUSH_US))
             flush_locked_ex(level >= OSK_LOG_ERROR);
     }
     osk_os_unlock(&g_log.lock);
@@ -166,10 +175,11 @@ void osk_log_flush(void)
 void osk_log_tick(void)
 {
     osk_os_lock(&g_log.lock);
-    if (g_log.used && osk_os_time_us() - g_log.last_flush_us >= LOG_FLUSH_US)
+    if (g_log.used && !g_log_hold && osk_os_time_us() - g_log.last_flush_us >= LOG_FLUSH_US)
         flush_locked_ex(0);
     osk_os_unlock(&g_log.lock);
 }
+
 
 void osk_log_set_async(int on)
 {

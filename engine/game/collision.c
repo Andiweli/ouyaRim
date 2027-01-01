@@ -927,6 +927,7 @@ typedef struct RayQuery {
     int terrain, found;
     const OskColShape *shape;
     u32 tri;
+    int floors; /* invisible boxes count, for who is above them */
 } RayQuery;
 
 static void ray_consider(RayQuery *r, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain) {
@@ -965,7 +966,7 @@ static int ray_box(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx
 
 static void ray_instance(void *user, const Instance *in) {
     RayQuery *r = (RayQuery *)user;
-    if (in->unseen || !ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
+    if ((in->unseen && !r->floors) || !ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
     const OskColShape *s = in->shape;
     const OskColNode *nodes = (const OskColNode *)((const u8 *)s + s->node_offset);
     const f32 *verts = (const f32 *)(const void *)((const u8 *)s + s->vert_offset);
@@ -974,6 +975,7 @@ static void ray_instance(void *user, const Instance *in) {
     f32 o[3], d[3];
     gm_xform_point(o, in->inverse, r->origin);
     gm_xform_vec(d, in->inverse, r->dir);
+    if (in->unseen && o[0] > s->min[0] && o[0] < s->max[0] && o[1] > s->min[1] && o[1] < s->max[1] && o[2] > s->min[2] && o[2] < s->max[2]) return; /* (in it: its bottom is no floor) */
     u32 stack[BVH_STACK];
     int sp = 0;
     stack[sp++] = 0;
@@ -1049,8 +1051,7 @@ static void ray_terrain(const OskCollisionWorld *w, RayQuery *r) {
     }
 }
 
-int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
-                          OskRayHit *hit) {
+static int raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist, OskRayHit *hit, int floors) {
     f32 d[3];
     if (gm_normalize(d, dir) < 1e-6f || !(max_dist > 0)) return 0;
     RayQuery r;
@@ -1059,6 +1060,7 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
     r.dir = d;
     r.best = max_dist;
     r.owner = OSK_COL_OWNER_NONE;
+    r.floors = floors;
     ray_terrain(w, &r);
     f32 mn[3], mx[3];
     for (int a = 0; a < 3; a++) {
@@ -1078,6 +1080,12 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
         hit->tri = r.tri;
     }
     return 1;
+}
+int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist, OskRayHit *hit) {
+    return raycast(w, origin, dir, max_dist, hit, 0);
+}
+int osk_collision_floor(const OskCollisionWorld *w, const f32 origin[3], f32 max_dist, OskRayHit *hit) {
+    return raycast(w, origin, (const f32[3]){0.f, 0.f, -1.f}, max_dist, hit, 1);
 }
 
 /* ======================== capsule sweep ======================== */
@@ -1374,7 +1382,7 @@ static const struct { const char *dir; u8 cls; f32 x, y, h; } kBodies[] = {
     {"atronachfrost", OSK_BODY_LARGE, 33.f, 33.f, 167.4f},
     {"dwarvenspherecenturion", OSK_BODY_HUMANOID, 32.f, 40.f, 128.f},
     {"dwarvensteamcenturion", OSK_BODY_LARGE, 64.f, 64.f, 224.f},
-    {"giant", OSK_BODY_LARGE, 35.8f, 25.3f, 268.8f},
+    {"giant", OSK_BODY_LARGE, 50.f, 50.f, 268.8f}, /* (its controller; the bounds, 35.8 by 25.3, are narrower than its legs) */
     {"mammoth", OSK_BODY_LARGE, 107.1f, 264.7f, 388.6f},
     {"horse", OSK_BODY_HORSE, 31.8f, 103.3f, 169.f},
     {"canine", OSK_BODY_QUADRUPED, 20.1f, 74.2f, 78.8f},
@@ -1394,7 +1402,63 @@ static const struct { const char *dir; u8 cls; f32 x, y, h; } kBodies[] = {
     {"hare", OSK_BODY_SMALL, 5.6f, 18.5f, 26.4f},
     {"slaughterfish", OSK_BODY_SMALL, 35.3f, 35.3f, 22.4f},
     {"dragon", OSK_BODY_DRAGON, 320.f, 352.f, 384.f},
+    /* Dawnguard and Dragonborn */
+    {"vampirelord", OSK_BODY_HUMANOID, 22.f, 14.f, 145.f},
+    {"vampirebrute", OSK_BODY_HUMANOID, 27.5f, 27.5f, 140.f},
+    {"chaurusflyer", OSK_BODY_HUMANOID, 58.f, 57.1f, 198.6f},
+    {"benthiclurker", OSK_BODY_LARGE, 35.8f, 25.3f, 268.8f},
+    {"boarriekling", OSK_BODY_QUADRUPED, 40.9f, 99.3f, 141.4f},
+    {"dwarvenballistacenturion", OSK_BODY_SPIDER, 32.3f, 35.1f, 127.8f},
+    {"hmdaedra", OSK_BODY_HUMANOID, 32.f, 44.f, 177.2f},
+    {"netch", OSK_BODY_LARGE, 79.4f, 109.7f, 432.4f},
+    {"riekling", OSK_BODY_HUMANOID, 22.1f, 18.2f, 94.f},
+    {"scrib", OSK_BODY_SPIDER, 57.1f, 77.4f, 79.4f},
 };
+
+/* The capsules of the "Capsule01" phantom (layer L_CHARCONTROLLER) in the skeletons of dragon and mammoth, right, ahead and up:
+ * the shape their character controllers have in the original, which is what people and the player run into. The other skeletons
+ * have one upright capsule, about as wide as the bounds above. */
+static const struct { f32 a[3], b[3], r; } kSolids[2][9] = {
+    {{{0.f, 62.f, 192.f}, {0.f, -296.f, 192.f}, 96.f}, {{-232.f, -18.f, 128.f}, {-232.f, -94.f, 128.f}, 90.f}, {{234.f, -20.f, 128.f}, {234.f, -96.f, 128.f}, 90.f},
+     {{83.f, -224.f, 47.f}, {83.f, -224.f, 47.f}, 47.f}, {{-82.f, -224.f, 47.f}, {-82.f, -224.f, 47.f}, 47.f}, {{-193.f, 171.f, 96.f}, {-193.f, 171.f, 96.f}, 90.f},
+     {{193.f, 173.f, 96.f}, {193.f, 171.f, 96.f}, 90.f}, {{78.f, 253.f, 113.f}, {-78.f, 253.f, 113.f}, 48.f}},
+    {{{0.f, 0.f, 242.f}, {0.f, 0.f, 89.f}, 89.f}, {{0.f, -179.f, 204.f}, {0.f, -179.f, 70.f}, 70.f}, {{0.f, -57.f, 218.f}, {0.f, -141.f, 194.f}, 96.f},
+     {{0.f, 155.f, 261.f}, {0.f, 103.f, 315.f}, 45.f}, {{0.f, 131.f, 123.f}, {0.f, 131.f, 46.f}, 46.f}, {{74.f, 225.f, 140.f}, {31.f, 162.f, 193.f}, 36.f},
+     {{-71.f, 227.f, 140.f}, {-31.f, 163.f, 193.f}, 36.f}}};
+
+u32 osk_body_solid(u32 solid, f32 scale, const f32 pos[3], f32 heading, f32 z0, f32 z1, f32 r, OskBodyRound *out, u32 cap) {
+    const f32 sh = sinf(heading) * scale, ch = cosf(heading) * scale;
+    u32 n = 0;
+    if (!solid || solid > OSK_ARRAY_COUNT(kSolids) || !(scale > 0.f)) return 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kSolids[0]); i++) {
+        const f32 *a = kSolids[solid - 1u][i].a, *b = kSolids[solid - 1u][i].b, R = kSolids[solid - 1u][i].r * scale;
+        const f32 l = hypotf(b[0] - a[0], b[1] - a[1]) * scale;
+        if (!(R > 0.f)) break;
+        const u32 k = l > 1.f ? 1u + (u32)ceilf(l / (0.6f * R)) : 1u; /* (one behind the other: no hollow is deeper than a hand) */
+        for (u32 j = 0; j < k && n < cap; j++) {
+            const f32 t = k > 1u ? (f32)j / (f32)(k - 1u) : 0.f;
+            const f32 lo = pos[2] + scale * (k > 1u ? a[2] + (b[2] - a[2]) * t : gm_minf(a[2], b[2])), hi = k > 1u ? lo : pos[2] + scale * gm_maxf(a[2], b[2]);
+            const f32 gap = gm_maxf(0.f, gm_maxf(lo - z1, z0 - hi)), in = (R + r) * (R + r) - gap * gap;
+            if (in <= r * r) continue;
+            const f32 x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+            out[n].x = pos[0] + ch * x + sh * y, out[n].y = pos[1] - sh * x + ch * y, out[n++].radius = sqrtf(in) - r;
+        }
+    }
+    return n;
+}
+f32 osk_body_solid_reach(u32 solid, f32 scale, const f32 pos[3], f32 heading, f32 z0, f32 z1, f32 r, f32 dx, f32 dy) {
+    OskBodyRound c[40];
+    const u32 n = osk_body_solid(solid, scale, pos, heading, z0, z1, r, c, OSK_ARRAY_COUNT(c));
+    const f32 l = hypotf(dx, dy);
+    f32 far_ = 0.f;
+    if (!(l > 1e-3f)) return 0.f;
+    dx /= l, dy /= l;
+    for (u32 i = 0; i < n; i++) { /* where the line from its middle leaves the circle */
+        const f32 x = c[i].x - pos[0], y = c[i].y - pos[1], R = c[i].radius + r, along = x * dx + y * dy, off2 = x * x + y * y - along * along;
+        if (off2 < R * R) far_ = gm_maxf(far_, along + sqrtf(R * R - off2));
+    }
+    return far_;
+}
 
 static int path_char(char c) { return c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -1409,8 +1473,8 @@ int osk_body_shape(const char *skeleton, OskBodyShape *out) {
             if (*d || path_char(*a) != '/') continue;
             /* ... right above "character assets..." (the dogs', wolves' and women's have names behind it) */
             static const char tail[] = "/character assets";
-            u32 k = 0;
-            while (tail[k] && path_char(a[k]) == tail[k]) k++;
+            u32 k = 0, j = 0;
+            while (tail[k] && (path_char(a[j]) == tail[k] || tail[k] == ' ')) j += path_char(a[j]) == tail[k], k++; /* (the netch's has no space) */
             if (!tail[k]) found = i, known = 1;
         }
     memset(out, 0, sizeof *out);
@@ -1418,6 +1482,7 @@ int osk_body_shape(const char *skeleton, OskBodyShape *out) {
     out->radius = kBodies[found].x;
     out->half_len = gm_maxf(0.f, kBodies[found].y - kBodies[found].x);
     out->height = kBodies[found].h;
+    out->solid = out->cls == OSK_BODY_DRAGON ? 1 : !strcmp(kBodies[found].dir, "mammoth") ? 2 : 0;
     return known;
 }
 

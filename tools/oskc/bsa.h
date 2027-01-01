@@ -1,4 +1,4 @@
-// Bethesda BSA v103/v104 reader (Oblivion/FO3/Skyrim LE). Read-only; thread-safe extraction (pread).
+// Bethesda BSA v103/v104 reader (Oblivion/FO3/Skyrim LE), and v105 (Skyrim Special Edition). Read-only; thread-safe extraction (pread).
 // Lookup by normalised data-relative path ("meshes/foo/bar.nif") via osk_path_key.
 #pragma once
 
@@ -32,6 +32,10 @@ public:
     bool open(const std::string &path);
     // Parses an in-memory archive (tests).
     bool open_memory(std::vector<u8> bytes, const std::string &name = "<memory>");
+    // The loose files under a Data folder that carry writing (carries_writing), as if they were an archive.
+    void open_loose(const std::string &data_dir);  // of the edition that lies there
+    // Forgets the files that carry no writing.
+    void keep_writing();
 
     const std::string &path() const { return path_; }
     const std::string &error() const { return err_; }
@@ -40,36 +44,65 @@ public:
     const std::vector<BsaFile> &files() const { return files_; }
     const BsaFile *find(const std::string &path) const;  // any spelling; normalised internally
     const BsaFile *find_key(u64 key) const;
-    // Extracts (decompresses) a file. Thread-safe.
-    bool extract(const BsaFile &f, std::vector<u8> &out, std::string *err = nullptr) const;
+    // Extracts (decompresses) a file. Thread-safe. A model or picture of the Special Edition comes out as the 2011 game's kind
+    // (nif_se.h, dds_se.h), so the converters never see another; `as_stored` leaves it as it is.
+    bool extract(const BsaFile &f, std::vector<u8> &out, std::string *err = nullptr, bool as_stored = false) const;
 
 private:
+    bool unpack(const BsaFile &f, std::vector<u8> &out, std::string *err) const;
     bool parse();
     bool read_at(u64 off, void *dst, size_t n) const;
 
     std::string path_, err_;
     int fd_ = -1;
     std::vector<u8> mem_;  // when opened from memory
+    std::vector<std::string> disk_;  // loose files: where file `offset` lies
     u64 file_size_ = 0;
     u32 version_ = 0, flags_ = 0;
     std::vector<BsaFile> files_;
     std::unordered_map<u64, u32> index_;
 };
 
+// Skyrim Special Edition (2016, and the Anniversary Edition, which is the same game with more add-ons) has other archives than the
+// 2011 game: "Skyrim - Meshes0.bsa", "Skyrim - Textures0.bsa" ..., those of the three DLCs and of all patches in them, sometimes
+// "Skyrim - Patch.bsa" over them. A converter that asks for "Skyrim - Meshes.bsa", "Skyrim - Textures.bsa" or "Update.bsa" gets what
+// stands for it.
+bool special_edition(const std::string &data_dir);
+// The files that stand for one of the 2011 game's archives, in the order they are opened: `path` itself where it exists. Empty
+// for "Update.bsa" in a Special Edition without a patch archive.
+std::vector<std::string> archive_files(const std::string &path);
+// Every archive in the folder, by name; of the Special Edition only the game's own (no Creation Club add-ons).
+std::vector<std::string> all_archives(const std::string &data_dir);
+
 // The archives of one language beside "Skyrim - <name>.bsa", in the order they are opened: "Skyrim - Voices_German.bsa",
 // "Skyrim - Voices_de0.bsa" ... (any case). `lang` as in the string tables' names; empty = none. Skyrim (2011) keeps its
 // translated voices in "Skyrim - Voices.bsa" itself; the other names come from installs with several languages.
 std::vector<std::string> language_archives(const std::string &data_dir, const std::string &name, const std::string &lang);
 
+// The archives of the plugins after Skyrim.esm and Update.esm (OSKC_PLUGINS, plugin_list.h), in load order: "Dawnguard.bsa" ...
+// Empty without the variable: a conversion of Skyrim alone reads the same archives whatever else lies in the folder.
+std::vector<std::string> plugin_archives(const std::string &data_dir);
+
+// Signs, books, maps, graves and the dragons' letters, as a texture, picture or model ("textures/clutter/signage/roadsigns/..").
+// Translations bring these as loose files or in an archive of their own.
+bool carries_writing(const std::string &path);
+// The archives the game's settings beside the Data folder name (Skyrim_default.ini, Skyrim.ini: sResourceArchiveList and List2)
+// besides Bethesda's, in that order.
+std::vector<std::string> settings_archives(const std::string &data_dir);
+
 // Ordered set of archives; later archives override earlier ones (Update.bsa over Skyrim - *.bsa).
 class BsaSet {
 public:
-    bool add(const std::string &path, std::string *err = nullptr);
+    bool add(const std::string &path, std::string *err = nullptr);  // all of archive_files(path)
     void add_archive(std::unique_ptr<BsaArchive> a);
-    // Opens Skyrim - <names>.bsa then Update.bsa (if present) from a Data directory. With a language, that language's
-    // archives of the same names override them (and may stand in for a missing one).
+    // Opens Skyrim - <names>.bsa Update.bsa (if present) and plugin_archives() from a Data directory. With a language (given, or OSK_LANG in the
+    // environment: convert_all.py sets it for every converter), that language's archives of the same names override them (and
+    // may stand in for a missing one). Over all of them, as in the game: archives the settings name and loose files, but of
+    // these only what carries writing (carries_writing). Other mods stay out: a body's texture without its model looks broken.
     bool open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err,
                        const std::vector<std::string> &optional_names = {}, const std::string &lang = {});
+    // One archive by its path, and over it the plugin_archives() beside it.
+    bool open_with_plugins(const std::string &path, std::string *err = nullptr);
     const BsaFile *find(const std::string &path, const BsaArchive **owner = nullptr) const;
     bool extract(const std::string &path, std::vector<u8> &out, std::string *err = nullptr) const;
     // All visible (non-overridden) paths, sorted.

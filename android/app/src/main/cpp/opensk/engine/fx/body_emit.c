@@ -17,6 +17,7 @@
 #include "fx/body_fx.h"
 #include "fx/particles_quad.h"
 #include "fx/ptc_budget.h"
+#include "gfx/gfx_screen.h"
 
 typedef struct { f32 pos[3], half; u8 col[4]; s16 rot[2]; u16 uv[4]; } Inst; /* 32 B, common/draw.h OskParticleDraw */
 OSK_STATIC_ASSERT(sizeof(Inst) == 32, "particle instance");
@@ -132,7 +133,7 @@ int osk_emit_look(const OskRecEfshData *d, const OskEmitPart *p, OskEmitLook *l)
     if (x >= 1.f) return 0;
     for (int k = 0; k < 3; k++)
         l->pos[k] = p->from[k] + (d->velocity[k] + p->out[k] * p->speed) * T + 0.5f * (p->out[k] * d->accel_normal + d->accel[k]) * T * T;
-    const f32 *ts = &d->scale_key1_time;
+    const f32 ts[2] = {d->scale_key1_time, d->scale_key2_time};
     l->half = ts[1] > ts[0] ? to(d->scale_key1, d->scale_key2, (x - ts[0]) / (ts[1] - ts[0])) : x < ts[0] ? d->scale_key1 : d->scale_key2;
     l->turn = p->turn + p->spin * p->age;
     l->x = x;
@@ -322,7 +323,8 @@ static u8 b255(f32 v) { return (u8)(v <= 0.f ? 0.f : v >= 1.f ? 255.f : v * 255.
 
 /* The pixels of a square, r to each side of x, y, that are in the picture. */
 static f32 pixels(f32 x, f32 y, f32 r) {
-    const f32 x0 = x - r > 0.f ? x - r : 0.f, x1 = x + r < 960.f ? x + r : 960.f, y0 = y - r > 0.f ? y - r : 0.f, y1 = y + r < 544.f ? y + r : 544.f;
+    const f32 l = 480.f - 272.f * OSK_SCREEN_ASPECT, w = 960.f - l;
+    const f32 x0 = x - r > l ? x - r : l, x1 = x + r < w ? x + r : w, y0 = y - r > 0.f ? y - r : 0.f, y1 = y + r < 544.f ? y + r : 544.f;
     return x1 > x0 && y1 > y0 ? (x1 - x0) * (y1 - y0) : 0.f;
 }
 static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {

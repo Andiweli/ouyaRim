@@ -1,0 +1,4 @@
+/* water_flow_v.cg - water_v for streams and channels: their waves go along the mesh's own texture coordinates, which follow
+ * its bends, and not in the directions of the world (OSK_MAT_WATER_FLOW, Skyrim's "Vertex UV"). Pair with water_f. */
+#define OSK_WATER_FLOW 1
+#include "water_v.cg"

@@ -3,14 +3,8 @@
 #ifndef OSK_GFX_SCREEN_H
 #define OSK_GFX_SCREEN_H
 
-#ifdef OSK_AMIGA
-extern float osk_am_part[2]; /* amiga/screen_amiga.c */
-#define OSK_PART_X osk_am_part[0]
-#define OSK_PART_Y osk_am_part[1]
-#else
 #define OSK_PART_X 1.f
 #define OSK_PART_Y 1.f
-#endif
 #define OSK_SCREEN_ASPECT ((960.f / 544.f) * (OSK_PART_Y / OSK_PART_X)) /* width by height */
 /* the edges of the screen, in the interface's pixels */
 #define OSK_SCREEN_X0 (480.f - 480.f / OSK_PART_X)

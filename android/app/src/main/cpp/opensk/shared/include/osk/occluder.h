@@ -47,6 +47,7 @@
 #define OSK_OCCLUDER_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_OCCLUDER_MAGIC OSK_FOURCC('O', 'S', 'K', 'O')
 #define OSK_OCCLUDER_VERSION 1
@@ -99,5 +100,7 @@ typedef struct OskOccluderContrib {
                            error exceeds the box inset in world units; 3.4e38 = no such level (no LODs or all finer) */
 } OskOccluderContrib;   /* 8 B */
 OSK_STATIC_ASSERT(sizeof(OskOccluderContrib) == 8, "OskOccluderContrib size");
+
+#include <osk/le_end.h>
 
 #endif

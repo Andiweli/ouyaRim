@@ -8,13 +8,21 @@
 
 typedef uint8_t u8;
 typedef uint16_t u16;
-typedef uint32_t u32;
-typedef uint64_t u64;
 typedef int8_t s8;
 typedef int16_t s16;
+#if defined(__m68k__) /* its compilers align everything to 2: the layouts of the files need the natural alignment */
+typedef uint32_t u32 __attribute__((aligned(4)));
+typedef uint64_t u64 __attribute__((aligned(8)));
+typedef int32_t s32 __attribute__((aligned(4)));
+typedef int64_t s64 __attribute__((aligned(8)));
+typedef float f32 __attribute__((aligned(4)));
+#else
+typedef uint32_t u32;
+typedef uint64_t u64;
 typedef int32_t s32;
 typedef int64_t s64;
 typedef float f32;
+#endif
 
 #define OSK_ALIGN_UP(x, a) (((x) + ((a) - 1)) & ~((a) - 1))
 #define OSK_ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -43,5 +51,7 @@ typedef enum OskResult {
     OSK_ERR_GPU = -8,
     OSK_ERR_CANCELLED = -100
 } OskResult;
+
+#include <osk/le.h>
 
 #endif

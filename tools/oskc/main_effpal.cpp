@@ -2,7 +2,7 @@
 //
 //   osk-effpal --data <Skyrim/Data> [--out effpal.osk] [--layers list.txt] [--rms 0.055] [--max 0.19] [--bsa "Skyrim - Textures.bsa"]
 //
-// Also the mean colours of the plants' diffuse textures and of the bodies' soft, rim and back light (osk/effpal.h). Opens the install READ-ONLY. Fits every textures/effects/gradients/*.dds with rgb = bilinear(u, v) by least squares and
+// Also the mean colours of the plants' diffuse textures and of the bodies' soft, rim and back light (osk/effpal.h). Opens the install READ-ONLY. Fits every textures/[dlc..]/effects/gradients/*.dds with rgb = bilinear(u, v) by least squares and
 // lists the ones under both error limits. --layers: for osk-tex, the textures of what stands still with two layers (shader type 11:
 // ice walls, glaciers, windows; subspec.h Layered). Prints every palette with its error.
 #include "bc_codec.h"
@@ -62,14 +62,23 @@ bool plant_diffuse(const std::string &p) {
     return true;
 }
 
+// Every file that no later archive replaces, archive by archive.
+std::vector<BsaFile> visible(const BsaSet &set) {
+    std::vector<BsaFile> o;
+    for (const auto &a : set.archives())
+        for (const BsaFile &f : a->files())
+            if (const BsaArchive *owner = nullptr; set.find(f.path, &owner) && owner == a.get()) o.push_back(f);
+    return o;
+}
+
 // A texture as 64 x 64 mean colours (rgb 0..1 and alpha), empty = not there or not readable.
-std::vector<float> small(BsaArchive &bsa, const std::string &path) {
+std::vector<float> small(BsaSet &bsa, const std::string &path) {
     std::vector<float> o;
     const BsaFile *f = path.empty() ? nullptr : bsa.find(path);
     std::vector<u8> bytes;
     DdsImage img;
     std::string err;
-    if (!f || !bsa.extract(*f, bytes, &err) || !dds_parse(bytes.data(), bytes.size(), img, err) || img.faces.empty() || img.faces[0].empty()) return o;
+    if (!f || !bsa.extract(path, bytes, &err) || !dds_parse(bytes.data(), bytes.size(), img, err) || img.faces.empty() || img.faces[0].empty()) return o;
     const DdsLevel *l = &img.faces[0][0];
     for (const DdsLevel &m : img.faces[0]) if (m.width >= 64 && m.height >= 64) l = &m;
     const u32 w = l->width, h = l->height;
@@ -101,16 +110,16 @@ void edge_mean(const std::vector<float> &skin, const std::vector<float> &map, u8
     }
 }
 // The bodies with soft, rim or back light (osk/effpal.h).
-size_t edges(BsaArchive &tex, const std::string &meshes, std::vector<OskEffPal> &list) {
-    BsaArchive bsa;
-    if (!bsa.open(meshes)) return 0;
+size_t edges(BsaSet &tex, const std::string &meshes, std::vector<OskEffPal> &list) {
+    BsaSet bsa;
+    if (!bsa.open_with_plugins(meshes)) return 0;
     std::map<u64, OskEffPal> found;
     std::map<std::string, std::vector<float>> had;
     auto get = [&](const std::string &p) -> const std::vector<float> & {
         auto it = had.find(p);
         return it != had.end() ? it->second : had[p] = small(tex, p);
     };
-    for (const BsaFile &f : bsa.files()) {
+    for (const BsaFile &f : visible(bsa)) {
         if (f.path.size() < 4 || f.path.compare(f.path.size() - 4, 4, ".nif") != 0 || f.path.find("facegendata") != std::string::npos) continue;
         if (f.path.rfind("meshes/actors/", 0) != 0 && f.path.rfind("meshes/armor/", 0) != 0 && f.path.rfind("meshes/clothes/", 0) != 0) continue;
         std::vector<u8> bytes;
@@ -118,7 +127,7 @@ size_t edges(BsaArchive &tex, const std::string &meshes, std::vector<OskEffPal> 
         NifFile nif;
         NifParseOptions opt;
         opt.skinned = true;
-        if (!bsa.extract(f, bytes, &err) || !nif_parse(bytes.data(), bytes.size(), opt, nif, err)) continue;
+        if (!bsa.extract(f.path, bytes, &err) || !nif_parse(bytes.data(), bytes.size(), opt, nif, err)) continue;
         for (const NifGeom &g : nif.geoms) {
             const NifMaterial &m = g.mat;
             if (m.kind != NifMaterial::LIGHTING || !(m.flags2 & 0x0E000000u) || m.shader_type == 4 || m.shader_type == 5 || m.shader_type == 16) continue;
@@ -145,16 +154,16 @@ size_t edges(BsaArchive &tex, const std::string &meshes, std::vector<OskEffPal> 
 
 // The materials with multi-layer parallax of what stands still, one per outer texture and normal map (its most frequent layers).
 bool layers(const std::string &meshes, const std::string &out) {
-    BsaArchive bsa;
-    if (!bsa.open(meshes)) return false;
+    BsaSet bsa;
+    if (!bsa.open_with_plugins(meshes)) return false;
     std::map<std::pair<std::string, std::string>, std::map<std::string, u32>> found;
-    for (const BsaFile &f : bsa.files()) {
+    for (const BsaFile &f : visible(bsa)) {
         if (f.path.size() < 4 || f.path.compare(f.path.size() - 4, 4, ".nif") != 0 || f.path.rfind("meshes/actors/", 0) == 0 ||
             f.path.rfind("meshes/shadertests/", 0) == 0) continue;
         std::vector<u8> bytes;
         std::string err;
         NifFile nif;
-        if (!bsa.extract(f, bytes, &err) || !nif_parse(bytes.data(), bytes.size(), NifParseOptions(), nif, err)) continue;
+        if (!bsa.extract(f.path, bytes, &err) || !nif_parse(bytes.data(), bytes.size(), NifParseOptions(), nif, err)) continue;
         for (const NifGeom &g : nif.geoms) {
             const NifMaterial &m = g.mat;
             const std::string outer = norm_texture_path(m.textures[0]), inner = norm_texture_path(m.textures[6]), n = norm_texture_path(m.textures[1]);
@@ -192,20 +201,20 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: osk-effpal --data <Skyrim Data dir> [--out effpal.osk] [--rms R] [--max M] [--bsa name]\n");
         return 2;
     }
-    BsaArchive bsa;
-    if (!bsa.open(data_dir + "/" + bsa_name)) { std::fprintf(stderr, "error: cannot open %s\n", bsa_name.c_str()); return 1; }
+    BsaSet bsa;
+    if (!bsa.open_with_plugins(data_dir + "/" + bsa_name)) { std::fprintf(stderr, "error: cannot open %s\n", bsa_name.c_str()); return 1; }
     if (!layer_list.empty() && !layers(data_dir + "/Skyrim - Meshes.bsa", layer_list)) { std::fprintf(stderr, "error: cannot write %s\n", layer_list.c_str()); return 1; }
     std::vector<OskEffPal> list;
     size_t plants = 0;
-    for (const BsaFile &f : bsa.files()) {
+    for (const BsaFile &f : visible(bsa)) {
         const bool plant = plant_diffuse(f.path);
-        if (!plant && (f.path.rfind("textures/effects/gradients/", 0) != 0 || f.path.size() < 4 ||
+        if (!plant && (f.path.find("/effects/gradients/") == std::string::npos || f.path.size() < 4 ||
                        f.path.compare(f.path.size() - 4, 4, ".dds") != 0))
             continue;
         std::vector<u8> bytes;
         DdsImage img;
         std::string err;
-        if (!bsa.extract(f, bytes, &err) || !dds_parse(bytes.data(), bytes.size(), img, err) || img.faces.empty() || img.faces[0].empty()) {
+        if (!bsa.extract(f.path, bytes, &err) || !dds_parse(bytes.data(), bytes.size(), img, err) || img.faces.empty() || img.faces[0].empty()) {
             std::printf("%-60s unreadable: %s\n", f.path.c_str(), err.c_str());
             continue;
         }

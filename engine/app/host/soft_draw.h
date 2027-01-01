@@ -89,8 +89,10 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             }
             std::memcpy(mt.uv_offset, st.uv_offset, 8), std::memcpy(mt.uv_scale, st.uv_scale, 8), std::memcpy(mt.emissive, st.emissive, 16);
             mt.alpha = st.alpha;
+            if ((mt.flags & OSK_MAT_ALPHA_TEST) && st.alpha_ref >= 254.5f) continue; /* all of it is gone */
+            mt.alpha_ref = (u8)std::max(0.f, st.alpha_ref);
         }
-        if (mt.flags & OSK_MAT_REFRACTION) continue;
+        if ((mt.flags & OSK_MAT_REFRACTION) || mt.shader_class == OSK_SHADER_MAP_CLOUD) continue;
         const OskMaterialTextures *mtex = mock_submit_textures(it->mesh);
         const Texture *diff = mtex ? soft_texture(mtex[sm.material].diffuse) : nullptr;
         const Texture *nrm = mtex && h->vertex_format == OSK_VF_STATIC_NM ? soft_texture(mtex[sm.material].normal) : nullptr;

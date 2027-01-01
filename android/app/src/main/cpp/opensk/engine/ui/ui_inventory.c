@@ -46,6 +46,8 @@ static struct {
     int owned;
     char name[OSK_NAME_LEN], title[OSK_NAME_LEN];
     OskInventory *cont;
+    u32 outfit[32], outfit_n; /* a companion's: the pieces that stay theirs */
+    int trade;                /* with a companion (Actor.OpenInventory) */
     List cl, pl;         /* container column, player column */
     int col;             /* 0 container, 1 player */
     f32 auto_t;
@@ -145,6 +147,7 @@ int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *na
     OskInventory *c = osk_loot_open(ref, base, kind);
     if (!c) return 0;
     I.cont = c;
+    I.trade = 0;
     I.ref = ref, I.base = base, I.kind = kind, I.owned = owned;
     snprintf(I.title, sizeof I.title, "%s", name && name[0] ? name : kind == OSK_CONT_KIND_CORPSE ? "Corpse" : "Container");
     osk_ui_sanitize(I.name, sizeof I.name, name && name[0] ? name : kind == OSK_CONT_KIND_CORPSE ? "CORPSE" : "CONTAINER");
@@ -157,9 +160,30 @@ int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *na
     return 1;
 }
 
+int osk_ui_open_trade(u32 ref, u32 base, const char *name) {
+    if (!osk_ui_open_container(ref, base, OSK_CONT_KIND_CORPSE, 0, name, 0.f)) return 0;
+    I.outfit_n = osk_loot_outfit(ref, I.outfit, OSK_ARRAY_COUNT(I.outfit));
+    I.trade = 1;
+    return 1;
+}
+int ui_inv_trades(void) { return I.trade; }
+static OskUiWornFn s_worn;
+void osk_ui_set_worn_fn(OskUiWornFn fn) { s_worn = fn; }
+/* So many of this stack are not offered (TESV.exe 0x849220): a companion's outfit, and with worn what somebody
+ * whose pockets are picked, or who sells their own things, has on or in their hands. */
+s32 ui_inv_kept(const OskInvStack *s, int worn) {
+    const u32 form = osk_item_base(s->form);
+    if (I.trade)
+        for (u32 i = 0; i < I.outfit_n; i++)
+            if (I.outfit[i] == form && !(s->count == 1 && s->flags & OSK_INVF_GIVEN)) return 1;
+    if (!worn || (!(s->flags & OSK_INVF_EQUIPPED) && !(s_worn && s_worn(I.ref, form)))) return 0;
+    return s->kind == OSK_ITEM_AMMO ? s->count : 1;
+}
+
 int osk_ui_open_barter(const OskUiBarter *b) {
     const u32 kind = b->own ? OSK_CONT_KIND_CORPSE : OSK_CONT_KIND_CONTAINER;
     if (!(I.cont = osk_loot_open(b->chest, b->base, kind))) return 0;
+    I.trade = 0;
     I.ref = b->chest, I.base = b->base, I.kind = kind, I.owned = 0;
     snprintf(I.title, sizeof I.title, "%s", b->name);
     I.barter = *b;
@@ -279,6 +303,11 @@ static void poison_ask(u32 poison) {
 static void inv_activate_hand(const OskInvStack *s, int hand) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
+    if ((it.kind == OSK_ITEM_POTION || it.kind == OSK_ITEM_POISON || it.kind == OSK_ITEM_FOOD || it.kind == OSK_ITEM_INGREDIENT || it.kind == OSK_ITEM_SCROLL) &&
+        osk_inv_quest_item(s)) { /* TESV.exe 0x6d2330: it would be gone */
+        msgf("%s", ui_text("sNoEatQuestItem", "You can not eat quest items."));
+        return;
+    }
     switch (it.kind) {
     case OSK_ITEM_WEAPON:
     case OSK_ITEM_ARMOR:
@@ -432,7 +461,14 @@ OskInventory *ui_inv_container(const char **name) {
     return I.cont;
 }
 s32 ui_inv_move(int take, u32 idx, s32 count) {
-    return I.cont ? move_stack(take ? I.cont : osk_inv_player(), idx, take ? osk_inv_player() : I.cont, take, count) : 0;
+    if (!I.cont) return 0;
+    if (!take || !I.trade || idx >= I.cont->n) return move_stack(take ? I.cont : osk_inv_player(), idx, take ? osk_inv_player() : I.cont, take, count);
+    OskInvStack *s = &I.cont->s[idx];
+    const s32 kept = ui_inv_kept(s, 0), most = s->count - kept;
+    if (most <= 0) return 0;
+    const s32 n = move_stack(I.cont, idx, osk_inv_player(), 1, count > 0 && count < most ? count : most);
+    if (kept && n == most) s->flags &= (u16)~OSK_INVF_GIVEN; /* what is left is the outfit's again */
+    return n;
 }
 void ui_inv_take_all(void) { take_all(); }
 

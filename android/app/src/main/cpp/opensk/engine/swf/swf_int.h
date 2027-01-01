@@ -88,7 +88,7 @@ typedef struct Text {
     u32 laid; /* counts the layouts */
     struct TextDrawn { /* what it was drawn with: the same again draws the same quads (a line spoken took 1 ms a frame, letter by letter) */
         float m[6], mul[4], add[4], clip[4], box[4], scale;
-        const u32 *shadow;
+        const OskLeU32 *shadow;
         u32 laid;
         int scroll_line, valign, alpha;
     } drawn;
@@ -123,6 +123,7 @@ typedef struct Clip {
     u32 ch;
     u8 kind; /* 1 shape, 2 sprite, 3 text, 4 morphshape */
     u8 visible, playing, gone, timeline, moved, loaded, recolored, has_enter, picture;
+    u8 own; /* 1 + a key's picture of our own (amiga_keys.h) */
     struct Clip *parent;
     s32 depth;
     u32 clip_depth;
@@ -130,7 +131,7 @@ typedef struct Clip {
     struct Clip **kid;
     u16 nkid, ckid;
     u16 frame, nframes;
-    const u32 *place;
+    const OskLeU32 *place;
     float m[6]; /* a b c d tx ty */
     float xs, ys, rot;
     float mul[4], add[4];
@@ -163,7 +164,7 @@ typedef struct Timer { u32 id; Val obj, fn; Val argv[4]; int argc; double every,
 struct SwfPlayer {
     const u8 *pak;
     u32 size;
-    const u32 *h;
+    const OskLeU32 *h;
     SwfExt ext;
     void *user;
     char alias[2][64]; /* swf_alias */
@@ -207,7 +208,7 @@ struct SwfPlayer {
     float scale, stage_x, stage_y;
     u32 rnd;
     char tmp[64];
-    u32 btn[8]; /* OUYA: the characters of the PlayStation buttons (ouya_buttons.h) */
+    u32 btn[16]; /* OUYA: the characters of the PlayStation buttons (ouya_buttons.h) */
 };
 #ifdef __cplusplus
 #undef this
@@ -253,11 +254,12 @@ void swfi_lib(P *p);
 void swfi_broadcast(P *p, Obj *list, Str *ev, int argc, const Val *argv);
 /* clip */
 #define PAK(p, off) ((const void *)((p)->pak + (off)))
-static inline const u32 *char_rec(P *p, u32 ch) { return (const u32 *)PAK(p, p->h[6]) + ch * 2; }
+static inline const OskLeU32 *char_rec(P *p, u32 ch) { return (const OskLeU32 *)PAK(p, p->h[6].v) + ch * 2; }
 int swfi_clip_get(P *p, Clip *c, Str *k, Val *out);
 int swfi_clip_set(P *p, Clip *c, Str *k, Val v);
 Clip *swfi_clip_child(Clip *c, Str *name);
-Clip *swfi_place(P *p, Clip *parent, u32 ch, s32 depth, Str *name, const u32 *place, Val init, int immediate);
+u32 swfi_own_key(P *p, const char *name, u8 *own); /* Amiga: a key's picture of our own, drawn in the place of another: that one, 0 = none */
+Clip *swfi_place(P *p, Clip *parent, u32 ch, s32 depth, Str *name, const OskLeU32 *place, Val init, int immediate);
 void swfi_remove(P *p, Clip *c);
 void swfi_goto(P *p, Clip *c, int frame);
 int swfi_label(P *p, Clip *c, Val v);
@@ -266,6 +268,7 @@ void swfi_path(Clip *c, char *out, size_t n);
 void swfi_sort_kid(Clip *c);
 int swfi_bounds(P *p, Clip *c, const float *m, float b[4], int any);
 void swfi_world(Clip *c, float m[6]);
+Val swfi_topmost(P *p); /* what is drawn on top at the mouse */
 void swfi_mul(const float *a, const float *b, float *o);
 u32 swfi_export(P *p, const char *name);
 /* vector drawing & morph helpers */
@@ -287,7 +290,7 @@ int swfi_text_get_prop(P *p, Clip *c, Str *k, Val *out);
 int swfi_text_set_prop(P *p, Clip *c, Str *k, Val v);
 void swfi_text_layout(P *p, Text *t);
 void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float *add, SwfEmit emit, void *user, const float *clip,
-                    const u32 *shadow /* {rgba, dx, dy, blur, strength} or NULL */);
+                    const OskLeU32 *shadow /* {rgba, dx, dy, blur, strength} or NULL */);
 void swfi_text_lib(P *p);
 const char *swfi_translate(P *p, const char *s);
 

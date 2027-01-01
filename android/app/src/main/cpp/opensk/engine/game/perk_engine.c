@@ -221,7 +221,7 @@ static f32 entry_av(const OskPerkOwner *o, const OskRecPerkEntry *e) {
     int av = (int)e->form;
     f32 x = -1.f, by = e->value[0];
     if (e->param_type == OSK_PERK_PARAM_FLOAT2) x = e->value[0], by = e->value[1], av = -1;
-    else if (e->form >= 0x10000u) memcpy(&x, &e->form, sizeof x), av = -1;
+    else if (e->form >= 0x10000u) x = osk_bits_f32(e->form), av = -1;
     if (x >= 0.f && x < (f32)OSK_AV_TOTAL) av = (int)x;
     return av >= 0 && av < OSK_AV_TOTAL && o->fns && o->fns->actor_value ? o->fns->actor_value(o->fns->user, o->ref, av) * by : 0.f;
 }

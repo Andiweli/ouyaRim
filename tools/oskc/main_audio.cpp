@@ -1,7 +1,9 @@
 // osk-audio: Skyrim sounds, music and voices -> sounds.osk / music.osk / voices.osk (IMA ADPCM).
 // --slice-voices (H3): voices_generic.osk = every voice line somebody in the game can speak (voice_select.h;
 // --slice-location: only the people around a place), minus the files already in voices.osk, same codec/rate as voices.osk.
-// --quest-pak voices_quests.osk: the quests' lines go to a pak of their own, so that neither passes 2 GB.
+// --quest-pak voices_quests.osk: the quests' lines go to a pak of their own, so that neither passes 2 GB; the DLCs'
+// lines to a third, voices_dlc.osk.
+#include "util.h"
 #include "plugin_list.h"
 #include "audio_encode.h"
 #include "bsa.h"
@@ -11,14 +13,15 @@
 #include "voice_select.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sys/stat.h>
 #include <thread>
@@ -62,7 +65,7 @@ struct Result {
     u64 source_bytes = 0;
     double seconds = 0, signal = 0, noise = 0;
     u32 rate = 0, channels = 0;
-    bool looped = false;
+    bool looped = false, ready = false;
 };
 
 struct Stats {
@@ -90,54 +93,86 @@ bool keep_stereo(const std::string &path, const FileInfo *fi) {
     return starts_with(path, "sound/fx/amb") || starts_with(path, "sound/fx/ui/") || starts_with(path, "sound/fx/mus/");
 }
 
-Result convert(const Options &o, const oska::BsaSet &bsa, const std::string &path, Kind kind, const FileInfo *fi) {
-    Result r;
-    std::vector<u8> bytes;
-    if (!bsa.extract(path, bytes, &r.error)) return r;
-    r.source_bytes = bytes.size();
-    const u8 *data = bytes.data();
-    size_t size = bytes.size();
-    if (ends_with(path, ".fuz")) {
-        const u8 *lip, *xwm;
-        size_t lip_n, xwm_n;
-        if (!split_fuz(data, size, &lip, &lip_n, &xwm, &xwm_n)) {
-            r.error = "bad FUZ";
-            return r;
+// One thread's share: a group of files, so that ffmpeg starts once for all of them and the encoder has several to work on side
+// by side.
+void convert(const Options &o, const oska::BsaSet &bsa, const std::string *paths, size_t n, Kind kind,
+             const std::unordered_map<std::string, FileInfo> &info, Result *results) {
+    std::vector<std::vector<u8>> bytes(n);
+    std::vector<Pcm> pcm(n);
+    std::vector<XwmJob> xwm;
+    std::vector<size_t> xwm_of;
+    for (size_t i = 0; i < n; i++) {
+        Result &r = results[i];
+        if (!bsa.extract(paths[i], bytes[i], &r.error)) continue;
+        r.source_bytes = bytes[i].size();
+        const u8 *data = bytes[i].data();
+        size_t size = bytes[i].size();
+        if (ends_with(paths[i], ".fuz")) {
+            const u8 *lip, *wm;
+            size_t lip_n, wm_n;
+            if (!split_fuz(data, size, &lip, &lip_n, &wm, &wm_n)) {
+                r.error = "bad FUZ";
+                continue;
+            }
+            r.lip.assign(lip, lip + lip_n);
+            data = wm;
+            size = wm_n;
         }
-        r.lip.assign(lip, lip + lip_n);
-        data = xwm;
-        size = xwm_n;
+        if (size >= 12 && !std::memcmp(data + 8, "XWMA", 4)) {
+            xwm.push_back({data, size, {}, {}, false});
+            xwm_of.push_back(i);
+        } else {
+            r.ready = parse_wav(data, size, pcm[i], &r.error);
+        }
     }
-    Pcm pcm;
-    if (size >= 12 && !std::memcmp(data + 8, "XWMA", 4)) {
-        if (!ffmpeg_decode_xwm(o.ffmpeg, data, size, pcm, &r.error)) return r;
-    } else if (!parse_wav(data, size, pcm, &r.error)) {
-        return r;
+    if (!xwm.empty()) ffmpeg_decode_xwms(o.ffmpeg, xwm);
+    for (size_t k = 0; k < xwm.size(); k++) {
+        Result &r = results[xwm_of[k]];
+        r.ready = xwm[k].ok;
+        r.error = xwm[k].error;
+        pcm[xwm_of[k]] = std::move(xwm[k].out);
     }
-    if (fi && fi->loop && !pcm.looped) {  // the descriptor loops the whole file
-        pcm.looped = true;
-        pcm.loop_start = 0;
-        pcm.loop_end = pcm.frames();
+    std::vector<const Pcm *> todo;
+    std::vector<u8> todo_flags;
+    std::vector<size_t> todo_of;
+    for (size_t i = 0; i < n; i++) {
+        if (!results[i].ready) continue;
+        std::vector<u8>().swap(bytes[i]);
+        Pcm &p = pcm[i];
+        const auto it = info.find(paths[i]);
+        const FileInfo *fi = it == info.end() ? nullptr : &it->second;
+        if (fi && fi->loop && !p.looped) {  // the descriptor loops the whole file
+            p.looped = true;
+            p.loop_start = 0;
+            p.loop_end = p.frames();
+        }
+        u32 cap = kind == Kind::Music ? o.music_rate : kind == Kind::Voice ? o.voice_rate : o.sfx_rate;
+        if (kind == Kind::Voice || (kind == Kind::Sound && !keep_stereo(paths[i], fi))) downmix_mono(p);
+        if (p.rate > cap) resample(p, cap);  // never upsample
+        u8 flags = 0;
+        if (kind == Kind::Music) flags |= OSK_SOUND_F_STREAM;
+        if ((u64)p.samples.size() / 2 > 192 * 1024) flags |= OSK_SOUND_F_STREAM;
+        todo.push_back(&p);
+        todo_flags.push_back(flags);
+        todo_of.push_back(i);
     }
-    u32 cap = kind == Kind::Music ? o.music_rate : kind == Kind::Voice ? o.voice_rate : o.sfx_rate;
-    if (kind == Kind::Voice || (kind == Kind::Sound && !keep_stereo(path, fi))) downmix_mono(pcm);
-    if (pcm.rate > cap) resample(pcm, cap);  // never upsample
-    u8 flags = 0;
-    if (kind == Kind::Music) flags |= OSK_SOUND_F_STREAM;
-    if ((u64)pcm.samples.size() / 2 > 192 * 1024) flags |= OSK_SOUND_F_STREAM;
-    r.sound = build_sound(pcm, flags, o.beam);
-    Pcm back;
-    if (!decode_sound(r.sound.data(), r.sound.size(), back)) {
-        r.error = "round trip failed";
-        r.sound.clear();
-        return r;
+    std::vector<std::vector<u8>> sounds = build_sounds(todo, todo_flags, o.beam);
+    for (size_t k = 0; k < todo.size(); k++) {
+        Result &r = results[todo_of[k]];
+        Pcm &p = pcm[todo_of[k]], back;
+        r.sound = std::move(sounds[k]);
+        if (!decode_sound(r.sound.data(), r.sound.size(), back)) {
+            r.error = "round trip failed";
+            r.sound.clear();
+            continue;
+        }
+        error_energy(p.samples, back.samples, &r.signal, &r.noise);
+        r.seconds = (double)p.frames() / p.rate;
+        r.rate = p.rate;
+        r.channels = p.channels;
+        r.looped = p.looped;
+        p = Pcm();
     }
-    error_energy(pcm.samples, back.samples, &r.signal, &r.noise);
-    r.seconds = (double)pcm.frames() / pcm.rate;
-    r.rate = pcm.rate;
-    r.channels = pcm.channels;
-    r.looped = pcm.looped;
-    return r;
 }
 
 bool convert_pack(const Options &o, const oska::BsaSet &bsa, const std::vector<std::string> &paths, Kind kind,
@@ -151,22 +186,61 @@ bool convert_pack(const Options &o, const oska::BsaSet &bsa, const std::vector<s
         return false;
     }
     if (bank) pak.add(OSK_SOUND_BANK_KEY, OSK_ASSET_RECORDS, bank->data(), bank->size(), "sound-descriptor-bank");
-    const unsigned jobs = o.jobs ? o.jobs : std::max(1u, std::thread::hardware_concurrency());
-    const size_t batch = jobs * 8;
-    for (size_t first = 0; first < paths.size(); first += batch) {
-        size_t n = std::min(batch, paths.size() - first);
-        std::vector<Result> results(n);
-        std::atomic<size_t> next{0};
-        std::vector<std::thread> pool;
-        for (unsigned j = 0; j < jobs; j++)
-            pool.emplace_back([&] {
-                for (size_t i; (i = next++) < n;) {
-                    const std::string &p = paths[first + i];
-                    auto fi = info.find(p);
-                    results[i] = convert(o, bsa, p, kind, fi == info.end() ? nullptr : &fi->second);
+    const unsigned jobs = o.jobs ? o.jobs : oska::default_threads();
+    // groups of up to 64 lines of speech, two minutes at most (or one piece of music), in the order of the files
+    struct Group { size_t first, count; u64 weight = 0; std::vector<Result> results; bool done = false; };
+    std::vector<Group> groups;
+    {
+        u64 weight = 0;
+        for (size_t i = 0; i < paths.size(); i++) {
+            const oska::BsaFile *f = bsa.find(paths[i]);
+            // seconds of sound: xWMA has 4 to 6 KB a second, WAV 88 KB or more
+            const u64 w = f ? (u64)f->size / (ends_with(paths[i], ".wav") ? 88 : 5) : 0;
+            if (groups.empty() || groups.back().count >= 64 || weight + w > 100 * 1000) {
+                groups.push_back({i, 0, 0, {}, false});
+                weight = 0;
+            }
+            groups.back().count++;
+            weight += w;
+            groups.back().weight = weight;
+        }
+    }
+    std::mutex m;
+    std::condition_variable moved;
+    size_t next = 0, written = 0;
+    u64 held = 0;  // what is being converted, in thousandths of seconds of sound: a second of music takes half a megabyte
+    const u64 most = 1500 * 1000;
+    std::vector<std::thread> pool;
+    for (unsigned j = 0; j < std::min<size_t>(jobs, groups.size()); j++)
+        pool.emplace_back([&] {
+            for (;;) {
+                size_t g;
+                {
+                    std::unique_lock<std::mutex> lock(m);
+                    // not too far ahead of what is written, so that finished sounds do not pile up
+                    moved.wait(lock, [&] { return next >= groups.size() || (next < written + jobs * 2 && (!held || held + groups[next].weight <= most)); });
+                    if (next >= groups.size()) return;
+                    g = next++;
+                    held += groups[g].weight;
                 }
-            });
-        for (auto &t : pool) t.join();
+                Group &w = groups[g];
+                w.results.resize(w.count);
+                convert(o, bsa, &paths[w.first], w.count, kind, info, w.results.data());
+                {
+                    std::lock_guard<std::mutex> lock(m);
+                    w.done = true;
+                    held -= w.weight;
+                }
+                moved.notify_all();
+            }
+        });
+    for (size_t g = 0; g < groups.size(); g++) {
+        {
+            std::unique_lock<std::mutex> lock(m);
+            moved.wait(lock, [&] { return groups[g].done; });
+        }
+        std::vector<Result> results = std::move(groups[g].results);
+        const size_t first = groups[g].first, n = groups[g].count;
         for (size_t i = 0; i < n; i++) {
             const std::string &p = paths[first + i];
             Result &r = results[i];
@@ -201,7 +275,13 @@ bool convert_pack(const Options &o, const oska::BsaSet &bsa, const std::vector<s
             st.noise += r.noise;
             st.shapes[std::to_string(r.rate) + " Hz x" + std::to_string(r.channels)]++;
         }
+        {
+            std::lock_guard<std::mutex> lock(m);
+            written = g + 1;
+        }
+        moved.notify_all();
     }
+    for (auto &t : pool) t.join();
     bool ok = pak.finish();
     st.wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return ok;
@@ -353,6 +433,16 @@ int run_slice(const Options &o) {
     if (o.quest_pak.empty()) quest_lines = 0;
     else parts.push_back({o.quest_pak, {paths.begin(), paths.begin() + (std::ptrdiff_t)quest_lines}});
     parts.push_back({o.slice_pak, {paths.begin() + (std::ptrdiff_t)quest_lines, paths.end()}});
+    if (!o.quest_pak.empty()) { // the DLCs' lines: a third one
+        Part own{"voices_dlc.osk", {}};
+        for (Part &p : parts) {
+            const auto dlc = [](const std::string &x) { return !starts_with(x, "sound/voice/skyrim.esm/") && !starts_with(x, "sound/voice/update.esm/"); };
+            const auto cut = std::stable_partition(p.paths.begin(), p.paths.end(), [&](const std::string &x) { return !dlc(x); });
+            own.paths.insert(own.paths.end(), cut, p.paths.end());
+            p.paths.erase(cut, p.paths.end());
+        }
+        if (!own.paths.empty()) parts.push_back(std::move(own));
+    }
     const std::unordered_map<std::string, FileInfo> none;
     u64 budget = (u64)(o.budget_mb * 1e6), used = 0;
     bool ok = true;

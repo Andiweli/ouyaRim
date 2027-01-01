@@ -37,6 +37,7 @@ void osk_log_flush(void);
  * from any other long-running loop). */
 void osk_log_tick(void);
 
+
 /* Frames between the periodic statistics blocks (profiler zones, renderer / HUD / combat counters). Formatting them costs
  * ~3 ms on HARDWARE, a missed vblank each time in the cities: rare by default (one per minute at 60 fps), 300 with
  * ux0:data/opensk/stats_log.txt. */

@@ -127,15 +127,18 @@ const OskPropAnimHeader *osk_prop_anim_bind(const void *payload, u32 size) {
             if (!(TEXTS(h)[s->text_first + k].t >= TEXTS(h)[s->text_first + k - 1].t)) return NULL;
     }
     for (u32 i = 0; i < h->text_count; i++)
-        if (TEXTS(h)[i].name >= h->names_size || !sane(&TEXTS(h)[i].t, 1)) return NULL;
+        if (TEXTS(h)[i].name >= h->names_size || !sane((const f32[1]){TEXTS(h)[i].t}, 1)) return NULL;
     for (u32 i = 0; i < h->track_count; i++) {
         const OskPropTrack *t = &TRACKS(h)[i];
-        if (!part(t->key_first, t->key_count, h->key_count) || !sane(t->sphere, 4)) return NULL;
+        if (!part(t->key_first, t->key_count, h->key_count) || !sane(OSK_F4(t->sphere), 4)) return NULL;
         for (u32 k = 1; k < t->key_count; k++)
             if (!(KEYS(h)[t->key_first + k].t >= KEYS(h)[t->key_first + k - 1].t)) return NULL;
     }
-    for (u32 i = 0; i < h->key_count; i++)
-        if (!sane(&KEYS(h)[i].t, sizeof(OskPropKey) / sizeof(f32))) return NULL;
+    for (u32 i = 0; i < h->key_count; i++) {
+        f32 k[sizeof(OskPropKey) / sizeof(f32)];
+        osk_le32_copy(k, &KEYS(h)[i], sizeof k);
+        if (!sane(k, OSK_ARRAY_COUNT(k))) return NULL;
+    }
     return h;
 }
 
@@ -224,8 +227,8 @@ u32 osk_prop_anim_from_door(void *mem, u32 cap, const OskRecDoorAnim *a, const f
             for (u32 k = 0; k < OSK_DOOR_KEYS; k++, nk++) {
                 const f32 *v = key[p][forward ? k : OSK_DOOR_KEYS - 1u - k];
                 kk[nk].t = sq[s].duration * (f32)k / (f32)(OSK_DOOR_KEYS - 1);
-                memcpy(kk[nk].pos, v, sizeof kk[nk].pos);
-                memcpy(kk[nk].rot, v + 3, sizeof kk[nk].rot);
+                osk_le32_copy(kk[nk].pos, v, sizeof kk[nk].pos);
+                osk_le32_copy(kk[nk].rot, v + 3, sizeof kk[nk].rot);
                 kk[nk].scale = 1.f;
             }
         }

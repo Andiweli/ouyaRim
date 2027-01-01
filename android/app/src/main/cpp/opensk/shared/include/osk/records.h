@@ -26,12 +26,14 @@
  *   'EDHX' key_kind = OSK_REC_KEY_EDID_HASH (osk_rec_edid_hash), row = u32 form id (collisions: first wins,
  *          count reported by the converter; resolve with 'EDID' when it matters)
  *   'FDIR' key = form id, row = u32 table fourcc (which table holds the form)
+ *   'BTYP' key = form id, row = u32 record type of a placed base no table holds: DOOR ACTI FURN MSTT TREE FLOR TACT APPA IDLM
  *   'GMST' key_kind = OSK_REC_KEY_EDID_HASH (game settings are looked up by name)
  */
 #ifndef OSK_RECORDS_FORMAT_H
 #define OSK_RECORDS_FORMAT_H
 
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_RECORDS_MAGIC OSK_FOURCC('O', 'S', 'K', 'R')
 #define OSK_RECORDS_VERSION 1
@@ -99,9 +101,9 @@ static inline const void *osk_rec_find(const void *payload, u32 key) {
     if (lo < h->count && keys[lo] == key) return (const u8 *)payload + h->rows_offset + (size_t)lo * h->row_size;
     return 0;
 }
-static inline const u32 *osk_rec_list(const void *payload, OskRecList l, u32 entry_u32s) {
+static inline const OskLeU32 *osk_rec_list(const void *payload, OskRecList l, u32 entry_u32s) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
-    return (const u32 *)((const u8 *)payload + h->lists_offset) + (size_t)l.first * entry_u32s;
+    return (const OskLeU32 *)((const u8 *)payload + h->lists_offset) + (size_t)l.first * entry_u32s;
 }
 
 /* Does the list lie inside the table's lists (a damaged row)? */
@@ -380,5 +382,7 @@ static_assert(sizeof(OskRecGmst) == 16, "OskRecGmst");
 static_assert(sizeof(OskRecAvif) == 28, "OskRecAvif");
 static_assert(sizeof(OskRecAggro) == 8, "OskRecAggro");
 #endif
+
+#include <osk/le_end.h>
 
 #endif

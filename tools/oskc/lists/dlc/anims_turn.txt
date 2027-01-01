@@ -1,0 +1,37 @@
+# What the DLCs' creatures do besides standing, walking and striking: getting up, bleeding out, steps to every side, warnings,
+# casting, waiting in ambush (the tables of engine/actor and shared/include/osk/anim_*.h name them).
+[Dawnguard.esm]
+skeleton meshes/actors/draugr/character assets/skeleton.hkx
+project meshes/actors/draugr/character assets/skeleton.hkx DraugrProject.txt meshes/actors/draugr
+anim meshes/actors/draugr/character assets/skeleton.hkx meshes/actors/draugr/animations/dlc01/*
+skeleton meshes/actors/vampirelord/character assets/skeleton.hkx
+project meshes/actors/vampirelord/character assets/skeleton.hkx VampireLord.txt meshes/actors/vampirelord
+anim meshes/actors/vampirelord/character assets/skeleton.hkx meshes/actors/vampirelord/animations/*
+skeleton meshes/actors/dlc01/vampirebrute/character assets/skeleton.hkx
+project meshes/actors/dlc01/vampirebrute/character assets/skeleton.hkx VampireBruteProject.txt meshes/actors/dlc01/vampirebrute
+anim meshes/actors/dlc01/vampirebrute/character assets/skeleton.hkx meshes/actors/dlc01/vampirebrute/animations/*
+skeleton meshes/actors/dlc01/chaurusflyer/character assets/skeleton.hkx
+project meshes/actors/dlc01/chaurusflyer/character assets/skeleton.hkx ChaurusFlyer.txt meshes/actors/dlc01/chaurusflyer
+anim meshes/actors/dlc01/chaurusflyer/character assets/skeleton.hkx meshes/actors/dlc01/chaurusflyer/animations/*
+[Dragonborn.esm]
+skeleton meshes/actors/dlc02/benthiclurker/character assets/skeleton.hkx
+project meshes/actors/dlc02/benthiclurker/character assets/skeleton.hkx BenthicLurkerProject.txt meshes/actors/dlc02/benthiclurker
+anim meshes/actors/dlc02/benthiclurker/character assets/skeleton.hkx meshes/actors/dlc02/benthiclurker/animations/*
+skeleton meshes/actors/dlc02/boarriekling/character assets/skeleton.hkx
+project meshes/actors/dlc02/boarriekling/character assets/skeleton.hkx BoarProject.txt meshes/actors/dlc02/boarriekling
+anim meshes/actors/dlc02/boarriekling/character assets/skeleton.hkx meshes/actors/dlc02/boarriekling/animations/*
+skeleton meshes/actors/dlc02/dwarvenballistacenturion/character assets/skeleton.hkx
+project meshes/actors/dlc02/dwarvenballistacenturion/character assets/skeleton.hkx BallistaCenturion.txt meshes/actors/dlc02/dwarvenballistacenturion
+anim meshes/actors/dlc02/dwarvenballistacenturion/character assets/skeleton.hkx meshes/actors/dlc02/dwarvenballistacenturion/animations/*
+skeleton meshes/actors/dlc02/hmdaedra/character assets/skeleton.hkx
+project meshes/actors/dlc02/hmdaedra/character assets/skeleton.hkx HMDaedra.txt meshes/actors/dlc02/hmdaedra
+anim meshes/actors/dlc02/hmdaedra/character assets/skeleton.hkx meshes/actors/dlc02/hmdaedra/animations/*
+skeleton meshes/actors/dlc02/netch/characterassets/skeleton.hkx
+project meshes/actors/dlc02/netch/characterassets/skeleton.hkx NetchProject.txt meshes/actors/dlc02/netch
+anim meshes/actors/dlc02/netch/characterassets/skeleton.hkx meshes/actors/dlc02/netch/animations/*
+skeleton meshes/actors/dlc02/riekling/character assets/skeleton.hkx
+project meshes/actors/dlc02/riekling/character assets/skeleton.hkx RieklingProject.txt meshes/actors/dlc02/riekling
+anim meshes/actors/dlc02/riekling/character assets/skeleton.hkx meshes/actors/dlc02/riekling/animations/*
+skeleton meshes/actors/dlc02/scrib/character assets/skeleton.hkx
+project meshes/actors/dlc02/scrib/character assets/skeleton.hkx ScribProject.txt meshes/actors/dlc02/scrib
+anim meshes/actors/dlc02/scrib/character assets/skeleton.hkx meshes/actors/dlc02/scrib/animations/*

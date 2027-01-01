@@ -9,7 +9,7 @@ enum { MC_PRE = 0, MC_REL, MC_SELF_PRE, MC_SELF_REL, MC_CON_PRE, MC_CON_LOOP, MC
        MC_WARD_LOOP, MC_STF_PRE, MC_STF_REL, MC_STFCON_PRE, MC_STFCON_LOOP, MC_STF_IDLE, MC_HAND, MC_COUNT = 2 * MC_HAND };
 enum { MCS_AIMED = 0, MCS_SELF, MCS_CON, MCS_SELFCON, MCS_WARD, MCS_STAFF, MCS_STAFFCON, MCS_COUNT };
 enum { MF_HUMAN = 0, MF_DRAUGR, MF_PRIEST, MF_FLAME, MF_STORM, MF_FALMER, MF_SPRIGGAN, 
-       MF_WISP, MF_HAGRAVEN, MF_CHAURUS, MF_SPIDER, MF_DWSPIDER,
+       MF_WISP, MF_HAGRAVEN, MF_CHAURUS, MF_SPIDER, MF_DWSPIDER, MF_HUNTER, MF_LURKER, MF_SEEKER, MF_VLORD,
        MF_COUNT }; /* whose: rows of kMagFam */
 /* fire: when the spell leaves (after the release begins; a held one: after the cast begins), end: when the release is over */
 typedef struct { float fire[2], end[2]; } McTime; /* left, right hand */
@@ -104,6 +104,46 @@ static const OskCastClips kMagFam[MF_COUNT] = {
       {0, 0}}, {{0.267f, 0.267f}, {0, 0}}, {{0.267f, 0.267f}, {1.500f, 1.500f}}, {{0.267f, 0.267f}, {0, 0}}},
      {{"spitidle", 0}, {"attack_castinga", 0}, {"spitidle", 0}, {"attack_castinga", 0}, {"attack_castinga", 0}, {"spitidle", 0},
       {"attack_castinga", 0}, {"spitidle", 0}, {"attack_castinga", 0}, {"spitidle", 0}, {"spitidle", 0}, {"attack_castinga", 0},
-      {"attack_castinga", 0}, {"spitidle", 0}, {0, 0}}}};
+      {"attack_castinga", 0}, {"spitidle", 0}, {0, 0}}},
+    /* Dawnguard, Dragonborn */
+    {"dlc01/chaurusflyer", 1, 1, /* MF_HUNTER */
+     {{{0.433f, 0.433f}, {1.000f, 1.000f}}, {{0.433f, 0.433f}, {1.000f, 1.000f}}, {{0.433f, 0.433f}, {0, 0}},
+      {{0.433f, 0.433f}, {0, 0}}, {{0.433f, 0.433f}, {0, 0}}, {{0.433f, 0.433f}, {1.000f, 1.000f}}, {{0.433f, 0.433f},
+      {0, 0}}},
+     {{"idle", 0}, {"attack_spit", 0}, {"idle", 0}, {"attack_spit", 0}, {"attack_spit", 0}, {"idle", 0},
+      {"attack_spit", 0}, {"idle", 0}, {"attack_spit", 0}, {"idle", 0}, {"idle", 0}, {"attack_spit", 0},
+      {"attack_spit", 0}, {"idle", 0}, {0, 0}}},
+    {"dlc02/benthiclurker", 1, 1, /* MF_LURKER: it spits, or screams a stream (that clip goes on as long as the stream does) */
+     {{{1.235f, 1.235f}, {3.633f, 3.633f}}, {{1.235f, 1.235f}, {3.633f, 3.633f}}, {{1.533f, 1.533f}, {0, 0}},
+      {{1.533f, 1.533f}, {0, 0}}, {{1.533f, 1.533f}, {0, 0}}, {{1.235f, 1.235f}, {3.633f, 3.633f}}, {{1.533f, 1.533f},
+      {0, 0}}},
+     {{"combatidle", 0}, {"equip", 0}, {"combatidle", 0}, {"equip", 0}, {"sonicscream", 0}, {"sonicscream", 0},
+      {"sonicscream", 0}, {"sonicscream", 0}, {"sonicscream", 0}, {"sonicscream", 0}, {"combatidle", 0}, {"equip", 0},
+      {"sonicscream", 0}, {"sonicscream", 0}, {0, 0}}},
+    {"dlc02/hmdaedra", 1, 0, /* MF_SEEKER: its left "hand" is the mouth */
+     {{{0.205f, 0.194f}, {0.996f, 0.996f}}, {{0.205f, 0.194f}, {0.996f, 0.996f}}, {{0.267f, 0.167f}, {0, 0}},
+      {{0.267f, 0.167f}, {0, 0}}, {{0.267f, 0.167f}, {0, 0}}, {{0.205f, 0.194f}, {0.996f, 0.996f}}, {{0.267f, 0.167f},
+      {0, 0}}},
+     {{"magic_lchargeenter", "magic_rchargeenter"}, {"magic_lcastff", "magic_rcastff"}, {"magic_lchargeenter",
+      "magic_rchargeenter"}, {"magic_lcastff", "magic_rcastff"}, {"magic_lcastconenter", "magic_rcastconenter"},
+      {"magic_lcastconloop", "magic_rcastconloop"}, {"magic_lcastconenter", "magic_rcastconenter"},
+      {"magic_lcastconloop", "magic_rcastconloop"}, {"magic_lcastconenter", "magic_rcastconenter"},
+      {"magic_lcastconloop", "magic_rcastconloop"}, {"magic_lchargeenter", "magic_rchargeenter"}, {"magic_lcastff",
+      "magic_rcastff"}, {"magic_lcastconenter", "magic_rcastconenter"}, {"magic_lcastconloop", "magic_rcastconloop"},
+      {0, 0}}},
+    {"vampirelord", 1, 0, /* MF_VLORD */
+     {{{0.400f, 0.400f}, {0.833f, 0.833f}}, {{0.400f, 0.400f}, {0.833f, 0.833f}}, {{0.300f, 0.300f}, {0, 0}},
+      {{0.300f, 0.300f}, {0, 0}}, {{0.300f, 0.300f}, {0, 0}}, {{0.400f, 0.400f}, {0.833f, 0.833f}}, {{0.300f, 0.300f},
+      {0, 0}}},
+     {{"magic_fireforgetleft_charge", "magic_fireforgetright_charge"}, {"magic_fireforgetleft_release_fire",
+      "magic_fireforgetright_release_fire"}, {"magic_fireforgetleft_charge", "magic_fireforgetright_charge"},
+      {"magic_fireforgetleft_release_fire", "magic_fireforgetright_release_fire"}, {"magic_fireforgetleft_charge",
+      "magic_fireforgetright_charge"}, {"magic_fireforgetleft_release", "magic_fireforgetright_release"},
+      {"magic_fireforgetleft_charge", "magic_fireforgetright_charge"}, {"magic_fireforgetleft_release",
+      "magic_fireforgetright_release"}, {"magic_fireforgetleft_charge", "magic_fireforgetright_charge"},
+      {"magic_fireforgetleft_release", "magic_fireforgetright_release"}, {"magic_fireforgetleft_charge",
+      "magic_fireforgetright_charge"}, {"magic_fireforgetleft_release_fire", "magic_fireforgetright_release_fire"},
+      {"magic_fireforgetleft_charge", "magic_fireforgetright_charge"}, {"magic_fireforgetleft_release",
+      "magic_fireforgetright_release"}, {0, 0}}}};
 
 #endif

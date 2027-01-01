@@ -33,6 +33,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 #include <osk/types.h>
+#include <osk/le_begin.h>
 
 #define OSK_PROP_ANIM_MAGIC OSK_FOURCC('O', 'S', 'P', 'A')
 #define OSK_PROP_ANIM_VERSION 1
@@ -45,7 +46,7 @@ static inline u64 osk_prop_anim_key(u64 mesh_key) {
 
 typedef struct OskPropAnimHeader {
     u32 magic;
-    u16 version, flags; /* flags: 0 */
+    u16 version, flags; /* OSK_PROP_ANIM_* */
     u32 total_size;
     u32 seq_count, seq_offset;
     u32 track_count, track_offset;
@@ -53,8 +54,10 @@ typedef struct OskPropAnimHeader {
     u32 text_count, text_offset;
     u32 names_size, names_offset;
 } OskPropAnimHeader; /* 52 B */
+enum { OSK_PROP_ANIM_OWN = 1u << 0 /* a Havok graph's, whole: a sequence for each state of 'PGRF', with its times and events; nothing of the engine's goes over it */ };
 
-enum { OSK_PROP_SEQ_LOOP = 1u << 0, OSK_PROP_SEQ_LAST = 1u << 1 /* its graph hears nothing more after this one */ };
+enum { OSK_PROP_SEQ_LOOP = 1u << 0, OSK_PROP_SEQ_LAST = 1u << 1 /* its graph hears nothing more after this one */,
+       OSK_PROP_SEQ_BLEND_SHIFT = 8 /* flags >> this: sixteenths of a second in which it comes over from where it stood */ };
 typedef struct OskPropSeq {
     u32 name;       /* offset in names[] */
     f32 duration;   /* seconds */
@@ -92,5 +95,7 @@ OSK_STATIC_ASSERT(sizeof(OskPropSeq) == 24, "OskPropSeq size");
 OSK_STATIC_ASSERT(sizeof(OskPropTrack) == 36, "OskPropTrack size");
 OSK_STATIC_ASSERT(sizeof(OskPropKey) == 36, "OskPropKey size");
 OSK_STATIC_ASSERT(sizeof(OskPropTextKey) == 8, "OskPropTextKey size");
+
+#include <osk/le_end.h>
 
 #endif

@@ -106,7 +106,8 @@ u32 LoadOrder::resolve(u16 plugin_load_index, u32 local) const {
     const Plugin &p = *plugins_[plugin_load_index];
     u32 idx = local >> 24;
     u32 load = idx < p.master_load_index.size() ? p.master_load_index[idx] : p.load_index;
-    return (local & 0x00FFFFFFu) | (load << 24);
+    const u32 form = (local & 0x00FFFFFFu) | (load << 24);
+    return p.special_edition ? special_edition_old(form) : form;
 }
 
 bool LoadOrder::build(std::string *err) {
@@ -118,6 +119,7 @@ bool LoadOrder::build(std::string *err) {
         if (p.size < kHeaderSize || rd32(p.data) != tag("TES4")) { set_err(err, p.name + ": not a TES4 plugin"); return false; }
         u32 hsize = rd32(p.data + 4);
         p.header_flags = rd32(p.data + 8);
+        p.special_edition = special_edition_plugin(p.name, (u16)(p.data[20] | p.data[21] << 8));
         if (kHeaderSize + hsize > p.size) { set_err(err, p.name + ": truncated header"); return false; }
         std::vector<Subrecord> subs;
         if (!split_subrecords(p.data + kHeaderSize, hsize, subs)) { set_err(err, p.name + ": bad TES4 subrecords"); return false; }
@@ -184,6 +186,15 @@ bool LoadOrder::walk(Plugin &p, const u8 *beg, const u8 *end, u32 world, u32 cel
             continue;
         }
         if ((size_t)(end - q) < kHeaderSize + (size_t)size) { set_err(err, p.name + ": truncated record " + tag_str(type)); return false; }
+        if (p.special_edition) {
+            const u32 local = rd32(q + 12), m = local >> 24, id = local & 0xFFFFFFu;
+            const std::string &owner = plugins_[m < p.master_load_index.size() ? p.master_load_index[m] : p.load_index]->name;
+            const bool in_new_cell = cell && special_edition_id(plugins_[cell >> 24]->name, cell & 0xFFFFFFu);
+            if (in_new_cell || special_edition_extra(owner, id, type)) {
+                q += kHeaderSize + size;
+                continue;
+            }
+        }
         Record r;
         r.type = type;
         r.flags = rd32(q + 8);
@@ -225,13 +236,19 @@ bool LoadOrder::read(const Record &r, RecordData &out, std::string *err) const {
             set_err(err, "zlib inflate failed for " + tag_str(r.type));
             return false;
         }
-        inflated_bytes_ += raw;
+        inflated_bytes_.fetch_add(raw, std::memory_order_relaxed);
         p = out.inflated_.data();
         n = raw;
     } else {
         out.inflated_.clear();
     }
+    const bool to_2011 = plugins_[r.plugin]->special_edition && special_edition_changed(r.type);
+    if (to_2011 && !r.compressed()) {  // its own copy, to be changed
+        out.inflated_.assign(p, p + n);
+        p = out.inflated_.data();
+    }
     if (!split_subrecords(p, n, out.subs_)) { set_err(err, "bad subrecords in " + tag_str(r.type)); return false; }
+    if (to_2011) special_edition_values(plugins_[r.form_id >> 24]->name, r.form_id & 0xFFFFFFu, r.type, out.subs_);
     out.ok_ = true;
     return true;
 }
@@ -288,8 +305,9 @@ std::string normalize_asset_path(const std::string &in, const char *root) {
     }
     if (o.empty()) return o;
     std::string r = root;  // e.g. "meshes/"
-    if (o.compare(0, r.size(), r) != 0) o = r + o;
-    return o;
+    if (o.compare(0, r.size(), r) == 0) return o;
+    const size_t cut = o.find("/" + r); /* a path of the makers' own: what is before the root goes, as in util.cpp */
+    return cut != std::string::npos ? o.substr(cut + 1) : r + o;
 }
 
 }  // namespace esm

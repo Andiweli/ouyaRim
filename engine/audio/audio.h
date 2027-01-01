@@ -185,6 +185,10 @@ void osk_audio_set_underwater(f32 depth_0_to_1);
 void osk_audio_set_paused(u32 category_mask);
 
 void osk_audio_get_stats(OskAudioStats *out);
+/* The sounds that began last, the newest first (at most `cap`, at most 32); returns how many have begun in all. */
+u32 osk_audio_started(u64 *keys, u32 cap);
+/* A descriptor's i-th file, 0 = none. */
+u64 osk_audio_desc_key(const OskSoundDesc *d, u32 i);
 
 /* Mixer thread entry points. Output is interleaved 48 kHz stereo. */
 void osk_audio_render(s16 *stereo, u32 frames);

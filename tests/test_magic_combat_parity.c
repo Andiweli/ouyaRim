@@ -931,7 +931,7 @@ static f32 rune_flies(const OskPerkOwner *o, u32 form, f32 floor_at) { /* a targ
     g_floor = floor_at;
     OskMagicSpell s = spell(effect(OSK_MGEF_ARCH_SUMMON, -1, 1.f, 10.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_TARGET_LOCATION);
     s.form_id = form, s.effects[0].assoc = 0xABCu;
-    s.proj.form = 1, s.proj.type = OSK_PROJ_LOBBER, s.proj.speed = 2000.f, s.proj.range = 400.f;
+    s.proj.form = 1, s.proj.type = OSK_PROJ_LOBBER, s.proj.speed = 2000.f, s.proj.range = 4096.f, s.range = 400.f / OSK_MAGIC_FOOT;
     osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s);
     F.aim_dir[0] = 0.f, F.aim_dir[1] = F.aim_dir[2] = -0.70710678f, F.aim_dir[1] = 0.70710678f;
     F.held[OSK_MAGIC_HAND_RIGHT] = 1;
@@ -1578,7 +1578,9 @@ static void test_crossbow(void) {
     pc_hold(&pc, &pl, S.btn_attack, 0.1f);
     CHECK(pc.xbow_state == OSK_XBOW_AIMING && !pc.shot);
     pc_step(&pc, &pl, 0, 0);
-    CHECK(pc.shot && pc.shot_bolt); /* no draw: at once, at full power */
+    CHECK(!pc.shot);
+    pc_idle(&pc, &pl, 0.15f);
+    CHECK(pc.shot && pc.shot_bolt); /* no draw: at arrowRelease, at full power */
     NEAR(pc.shot_power, 1.f, 1e-6f);
     pc.shot = 0;
     pc_hold(&pc, &pl, S.btn_attack, 0.1f); /* empty: nothing to fire */
@@ -1586,19 +1588,19 @@ static void test_crossbow(void) {
     CHECK(!pc.shot && osk_pcombat_reload_progress(&pc) < 1.f);
     f32 t = 0.f;
     while (osk_pcombat_reload_progress(&pc) < 1.f && t < 5.f) pc_step(&pc, &pl, 0, 0), t += DT;
-    CHECK(t > 1.f && t < 2.5f);
+    CHECK(t > 2.4f && t < 2.85f);
     pc_idle(&pc, &pl, 0.1f);
     CHECK(pc.xbow_state == OSK_XBOW_READY);
     /* by hand: it waits for the button */
     pc.xbow_manual_reload = 1;
     pc_hold(&pc, &pl, S.btn_attack, 0.1f);
-    pc_step(&pc, &pl, 0, 0);
+    pc_idle(&pc, &pl, 0.15f);
     CHECK(pc.shot);
     pc.shot = 0;
     pc_idle(&pc, &pl, 4.f);
     CHECK(pc.xbow_state == OSK_XBOW_FIRED);
     pc_hold(&pc, &pl, S.btn_attack, 0.1f);
-    pc_idle(&pc, &pl, 2.5f);
+    pc_idle(&pc, &pl, 2.7f);
     CHECK(pc.xbow_state == OSK_XBOW_READY && !pc.shot);
 
     OskHit h;

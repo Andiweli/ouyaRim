@@ -168,7 +168,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     std::unordered_map<u32, std::array<u8, 3>> cls;        // CLAS: weights of One-handed, Two-handed, Archery
     struct Weap { std::string model; u8 anim = 0; u16 damage = 0; bool magic = false; };
     std::unordered_map<u32, Weap> weaps;
-    std::unordered_map<u32, f32> ammo, armor;              // AMMO damage; ARMO rating
+    std::unordered_map<u32, f32> ammo, bolts, armor;       // AMMO damage (bolts: those without "non-bolt"); ARMO rating
     RecordData d;
     // (LItemWeapon1HIronAndSteelOnly has the light of a room for its third weapon: whoever rolled it had none)
     auto can_carry = [&](u32 form) {
@@ -280,7 +280,10 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             w.magic = d.find(tag("EITM")) != nullptr;
             weaps[r.form_id] = std::move(w);
         } else if (t == tag("AMMO")) {
-            if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 12) ammo[r.form_id] = rdf(s->data + 8);
+            if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 12) {
+                ammo[r.form_id] = rdf(s->data + 8);
+                if (!(s->data[4] & 4)) bolts[r.form_id] = rdf(s->data + 8);
+            }
         } else if (t == tag("ARMO")) {
             if (const Subrecord *s = d.find(tag("DNAM")); s && s->size >= 4) armor[r.form_id] = (f32)rd32(s->data) * 0.01f;
         } else if (t == tag("OTFT")) {
@@ -381,7 +384,13 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     };
 
     // ---- door teleports (all XTEL doors; filtered to the cells schedules use below) ----
-    struct Door { u32 ref = 0, cell = 0, world = 0, dest = 0; f32 dpos[3], drot[3]; u32 xtel_flags = 0; bool locked = false; };
+    struct Door { u32 ref = 0, cell = 0, world = 0, dest = 0; f32 dpos[3], drot[3]; u32 xtel_flags = 0; bool locked = false, minimal = false; };
+    std::unordered_set<u32> minimal_doors;  // DOOR FNAM 0x08 "minimal use"
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("DOOR") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+        const Subrecord *f = d.find(tag("FNAM"));
+        if (f && f->size >= 1 && (f->data[0] & 8)) minimal_doors.insert(r.form_id);
+    }
     std::unordered_map<u32, Door> doors;
     for (const Record &r : lo.records()) {
         if (r.type != tag("REFR") || lo.winner(r.form_id) != &r || r.deleted()) continue;
@@ -396,6 +405,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         for (int i = 0; i < 3; i++) { dr.dpos[i] = rdf(x->data + 4 + 4 * i); dr.drot[i] = rdf(x->data + 16 + 4 * i); }
         if (x->size >= 32) dr.xtel_flags = rd32(x->data + 28);
         dr.locked = d.find(tag("XLOC")) != nullptr;
+        const Subrecord *base = d.find(tag("NAME"));
+        dr.minimal = base && base->size >= 4 && minimal_doors.count(ref(r, rd32(base->data)));
         doors[r.form_id] = dr;
     }
     // Entry point of an interior cell: the teleport marker of a door leading into it (first by form id).
@@ -586,7 +597,20 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                              achr, a.npc, npcs[a.npc].edid.c_str(), pf, p.edid.c_str(), proc_class(p.procs), p.hour, p.duration, p.dow,
                              p.loc_type, p.loc_form, e.cell, e.world, e.pos[0], e.pos[1], e.pos[2], e.radius, e.flags, p.conds.size(), p.quest);
         }
-        if (!any_loc || !moves) continue;  // actors whose packages all stay near the placement: wander covers them
+        // Who only stands at his spot (a posted guard, the mannequins of the player's homes) needs his package too: without one he strolls about.
+        bool stands = false;
+        for (u32 pf : plist) {
+            auto pit = packs.find(pf);
+            if (pit == packs.end()) continue;
+            const Pack &p = pit->second;
+            const bool always = p.conds.empty() && p.month < 0 && p.dow < 0 && !p.date && (p.hour < 0 || p.duration >= 1440);
+            if (!always) continue;
+            const int pc = proc_class(p.procs), lt = p.has_loc ? p.loc_type : -1;
+            stands = (pc == OSK_PROC_TRAVEL || pc == OSK_PROC_WAIT) && std::find(my_packs.begin(), my_packs.end(), pf) != my_packs.end() &&
+                     (lt == OSK_PLOC_NEAR_EDITOR || lt == OSK_PLOC_NEAR_LINKED_REF || lt == OSK_PLOC_NEAR_SELF || lt == OSK_PLOC_NEAR_CURRENT);
+            break;
+        }
+        if ((!any_loc || !moves) && !stands) continue;  // actors whose packages all stay near the placement: wander covers them
         used_packs.insert(my_packs.begin(), my_packs.end());
         used_cells.insert(my_cells.begin(), my_cells.end());
         S.sched_entries += (int)my_packs.size();
@@ -680,6 +704,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         }
         if (dr.xtel_flags & 1) l.flags |= OSK_DOORLINK_NO_ALARM;
         if (dr.locked) l.flags |= OSK_DOORLINK_LOCKED;
+        if (dr.minimal) l.flags |= OSK_DOORLINK_MINIMAL_USE;
         std::memcpy(l.dest_pos, dr.dpos, sizeof l.dest_pos);
         std::memcpy(l.dest_rot, dr.drot, sizeof l.dest_rot);
         door_t.add(df, l);
@@ -698,7 +723,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         case 4: return "WeaponMace";
         case 5: case 6: return "WeaponBack";
         case 7: return "WeaponBow";
-        case 9: return "WeaponCrossBow";
+        case 9: return "WeaponBow";
         default: return nullptr;  // hand-to-hand, staff (in the hand or not there: no sheath node)
         }
     };
@@ -782,7 +807,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             h.staff = staff;
             // a shield goes with a one-handed weapon, arrows or bolts with a bow; the best of each, the first of equals
             const u8 a = weaps[h.weapon].anim;
-            const std::unordered_map<u32, f32> *with = a >= 1 && a <= 4 ? &armor : a == 7 || a == 9 ? &ammo : nullptr;
+            const std::unordered_map<u32, f32> *with = a >= 1 && a <= 4 ? &armor : a == 7 ? &ammo : a == 9 ? &bolts : nullptr;
             u32 &to = with == &armor ? h.shield : h.ammo;
             f32 top = 0.f;
             if (with)

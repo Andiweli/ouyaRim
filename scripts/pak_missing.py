@@ -31,18 +31,22 @@ def path_key(p):  # osk_path_key (shared/include/osk/hash.h): FNV-1a 64 over the
     return k & (2**63 - 1)
 
 
+def missing(wanted, paks):
+    have = set()
+    for p in paks:
+        if os.path.exists(p):
+            have |= keys(p)
+    with open(wanted) as f:
+        lines = [line.strip() for line in f]
+    return [line for line in lines if line and path_key(line) not in have]
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    have = set()
-    for p in sys.argv[2:]:
-        if os.path.exists(p):
-            have |= keys(p)
-    with open(sys.argv[1]) as f:
-        for line in f:
-            line = line.strip()
-            if line and path_key(line) not in have:
-                print(line)
+    for line in missing(sys.argv[1], sys.argv[2:]):
+        print(line)
 
 
-main()
+if __name__ == "__main__":
+    main()

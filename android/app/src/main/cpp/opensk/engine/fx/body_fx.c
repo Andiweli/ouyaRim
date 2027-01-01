@@ -70,7 +70,7 @@ int osk_body_fx_look(const OskBodyFx *x, const OskRecEfsh *e, OskMembrane *out) 
     }
     /* the three colours, each at its own time */
     const u8 *key[3] = {d->fill_color, d->fill_color2, d->fill_color3};
-    const f32 *at = d->fill_color_time;
+    const f32 *at = OSK_F3(d->fill_color_time);
     f32 t = x->t > at[2] ? at[2] : x->t;
     if (t < at[0]) t = at[0];
     u32 hi = 0;

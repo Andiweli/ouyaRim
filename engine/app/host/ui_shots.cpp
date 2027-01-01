@@ -1,6 +1,7 @@
 // osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
 // Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>";
-// "give FORM [count]" puts an item in the player's pockets, or teaches a spell; "open help N" shows a first-time box; "open spend FORM TIMES" (hex) uses up an enchanted weapon's charge; "open use FORM" drinks, wears or casts it; "open cleared LOCATION" clears a dungeon.
+// "give FORM [count]" puts an item in the player's pockets, or teaches a spell; "open help N" shows a first-time box; "open spend FORM TIMES" (hex) uses up an enchanted weapon's charge; "open use FORM" drinks, wears or casts it; "open cleared LOCATION" clears a dungeon; "open console WORDS" types them;
+// "open rows" prints what the open crafting station offers.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,20 +9,25 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 #include "oskview/png_io.h"
 #include "app/host/soft_draw.h"
 #include "oskview/swf_raster.h"
 extern "C" {
+#include "app/app.h"
 #include "app/app_magic.h"
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
 #include "ui/ui_loading.h"
 #include "ui/ui_model.h"
 #include "ui/menu_art.h"
+#include "ui/ui_console.h"
 #include "ui/ui_data.h"
 #include "app/app_skills.h"
 #include "ui/ui_swf.h"
+#include "ui/ui_swf_int.h"
+#include "world/world.h"
 }
 
 namespace {
@@ -32,6 +38,7 @@ std::vector<Step> g_step;
 std::vector<std::pair<u32, s32>> g_give;
 size_t g_at;
 float g_t;
+u32 g_form; // "open form AVIF": he is in that form, for its perks
 
 int up(const SwfImage *im) {
     g_img.emplace_back();
@@ -44,7 +51,8 @@ void poly(int img, const SwfQuad *q) { osk::swf_raster(g_fb, *q, img > 0 ? &g_im
 u32 buttons(const std::string &s) {
     static const struct { const char *n; u32 b; } k[] = {{"up", OSK_BTN_UP}, {"down", OSK_BTN_DOWN}, {"left", OSK_BTN_LEFT}, {"right", OSK_BTN_RIGHT},
         {"cross", OSK_BTN_CROSS}, {"circle", OSK_BTN_CIRCLE}, {"square", OSK_BTN_SQUARE}, {"triangle", OSK_BTN_TRIANGLE},
-        {"start", OSK_BTN_START}, {"select", OSK_BTN_SELECT}, {"l", OSK_BTN_L}, {"r", OSK_BTN_R}};
+        {"start", OSK_BTN_START}, {"select", OSK_BTN_SELECT}, {"touchleft", OSK_BTN_FRONT_LEFT}, {"touchright", OSK_BTN_FRONT_RIGHT},
+        {"rearleft", OSK_BTN_REAR_LEFT}, {"rearright", OSK_BTN_REAR_RIGHT}, {"l", OSK_BTN_L}, {"r", OSK_BTN_R}};
     u32 b = 0;
     std::istringstream ss(s);
     for (std::string w; std::getline(ss, w, '+');)
@@ -62,6 +70,44 @@ void talk_say(const char *s) { g_talk.speaking = 1, g_talk.line = s, g_talk.turn
 void talk_list() { g_talk.speaking = 0, g_talk.line = "", g_talk.turn++; }
 void talk_choose(u32 i) { printf("menus: chose %u\n", (unsigned)i); talk_say("Everything's for sale, my friend. Everything. If I had a sister, I'd sell her in a second."); }
 bool g_loading;
+/* "open audit": every thing of the add-ons as the menus have it */
+void audit(const OskUiContext *ctx) {
+    ui_swf.ctx = ctx;
+    static const char *const types[] = {"WEAP", "ARMO", "AMMO", "ALCH", "INGR", "BOOK", "MISC", "KEYM", "SLGM", "SCRL", "SPEL", "SHOU"};
+    for (const char *ty : types) {
+        const OskRecLookup *t = ui_tab(ty);
+        for (u32 i = 0; t && i < t->hdr.count; i++) {
+            const u32 form = t->keys[i];
+            if (form >> 24 < 1 || form >> 24 > 4) continue;
+            OskItemInfo it;
+            UiEffect e[8];
+            char text[1024] = "", desc[512] = "", name[OSK_NAME_LEN] = "";
+            OskRecInvm m;
+            memset(&it, 0, sizeof it);
+            const bool spell = !strcmp(ty, "SPEL") || !strcmp(ty, "SHOU");
+            if (spell) {
+                OskUiSpell s;
+                memset(&s, 0, sizeof s);
+                s.form = form, s.kind = !strcmp(ty, "SHOU") ? OSK_UI_SHOUT : OSK_UI_SPELL;
+                ui_spell_name(&s, name, sizeof name);
+                if (ty[1] == 'P') ui_effects_text(form, e, ui_spell_effects(form, e, 8), text, sizeof text);
+            } else {
+                osk_items_get(form, &it);
+                snprintf(name, sizeof name, "%s", it.name);
+                u32 n = 0;
+                if (!strcmp(ty, "SCRL")) n = ui_spell_effects(form, e, 8);
+                else if (ui_item_ench(form)) n = ui_ench_effects(ui_item_ench(form), e, 8);
+                else for (; n < it.effect_count && n < 8; n++) e[n].mgef = it.effects[n].mgef, e[n].mag = it.effects[n].magnitude, e[n].dur = it.effects[n].duration;
+                ui_effects_text(form, e, n, text, sizeof text);
+                OskRecMgtx x;
+                if (ui_row("ITDS", form, &x, sizeof x)) ui_desc_text_u(x.desc, desc, sizeof desc);
+            }
+            const bool inv = !spell && ui_row("INVM", form, &m, sizeof m);
+            printf("audit\t%s\t%08x\t%s\t%d\t%g\t%d\t%g\t%g\t%u\t%s\t%s\t%s\n", ty, form, name, it.playable, (double)it.weight, (int)it.value, (double)it.damage, (double)it.armor_rating, it.kind,
+                   !inv ? "-" : osk_assets_find(m.model_key, nullptr) ? "model" : "LOST", text, desc);
+        }
+    }
+}
 void talk_start() {
     g_talking = true;
     g_talk = OskUiTalk{1, 0, "Belethor", "", 0, 4, g_choices, g_fresh, talk_choose, talk_list, [] { g_talk.active = 0; }};
@@ -85,7 +131,8 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
         }
         if (a == "open") {
             ls >> st.open;
-            ls >> std::hex >> st.ref >> st.base; // open 10 REF BASE: a container
+            if (st.open == "console") std::getline(ls >> std::ws, st.shot); // the rest is what is typed
+            else ls >> std::hex >> st.ref >> st.base; // open 10 REF BASE: a container
         }
         else {
             st.wait = (float)atof(a.c_str());
@@ -132,6 +179,14 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
         else if (st.open == "lock") osk_ui_open_lock(1, st.ref); // level
         else if (st.open == "book") printf("menus: book %d\n", osk_ui_open_book(st.ref, 0, (int)st.base, 0));
         else if (st.open == "craft") osk_ui_open_craft(st.ref);
+        else if (st.open == "form") g_form = st.ref;
+        else if (st.open == "audit") audit(ctx);
+        else if (st.open == "rows") osk_ui_craft_print(); // what the open station offers
+        else if (st.open == "console") {
+            osk_console_clear_log();
+            osk_console_exec(st.shot.c_str());
+            for (u32 i = osk_console_log_count(); i-- > 0;) printf("console: %s\n", osk_console_log_line(i));
+        }
         else if (st.open == "give") osk_inv_add(osk_inv_player(), st.ref, (s32)st.base, 0);
         else if (st.open == "use") { // FORM: drunk, put on, or cast on himself
             const f32 at[3] = {0, 0, 0};
@@ -165,6 +220,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     }
     if (st.shot == "hold") in.buttons = st.press; // all the while
     OskUiContext c = *ctx;
+    if (g_form) c.form_tree = g_form;
     if (g_talking) {
         if (g_talk.speaking && (g_line -= dt) <= 0) talk_list();
         c.talk = &g_talk;
@@ -175,13 +231,21 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
     osk_ui_swf_tick();
     osk_ui_model_tick(&in, view, dt);
+    OskUiMapView map;
+    const bool on_map = osk_ui_map_view(&map) && !map.local;
+    const OskAppFrame *land = on_map ? osk_app_map_frame(map.world, map.eye, map.yaw, map.pitch) : nullptr;
     if (g_t >= st.wait) {
+        for (int i = 0; on_map && !st.shot.empty() && i < 4000 && !(land && osk_world_map_whole()); i++) { // (its reads are not waited for)
+            usleep(1000);
+            land = osk_app_map_frame(map.world, map.eye, map.yaw, map.pitch);
+        }
         if (!st.shot.empty() && st.shot != "hold") {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
             if (!osk_ui_over_world() || g_loading) g_fb.assign(960 * 544 * 3, 0);
             const OskFrameView *mv;
             OskDrawList *ml;
+            if (land) osk::soft_draw(g_fb, land->view, land->draws);
             if (osk_ui_model_draws(&mv, &ml)) osk::soft_draw(g_fb, *mv, *ml);
             const int shown = osk_ui_swf_draw();
             osk_ui_swf_draw_box();

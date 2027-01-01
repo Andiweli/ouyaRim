@@ -245,6 +245,8 @@ typedef struct ResState {
     OskShimSema occ_wake;
     OskShimMutex occ_lock; /* for the two lists: */
     OskMeshOccluderInput *occ_todo[2], *occ_todo_last[2], *occ_done; /* [1]: those that have one from the table */
+    void *shapes_gone; /* of meshes that went while the shapes are read (osk_res_keep_shapes) */
+    int shapes_kept;
     atomic_uint occ_on, occ_quit, occ_hold, occ_hurry, occ_bytes; /* bytes: of the inputs on the way */
     OskResTimeline *tl; /* T-P5: per slot, parallel to slots (NULL if the allocation failed: no timelines) */
 } ResState;
@@ -763,11 +765,29 @@ static void gpu_destroy(u32 type, u32 h) {
     gpu_destroy_now(type, h);
 }
 
+static void shape_free(void *shape) {
+    if (!shape) return;
+    if (!R.shapes_kept) {
+        oskshim_free(shape);
+        return;
+    }
+    *(void **)shape = R.shapes_gone; /* (only its counts: whoever reads it has those) */
+    R.shapes_gone = shape;
+}
+void osk_res_keep_shapes(int keep) {
+    R.shapes_kept = keep != 0;
+    while (!keep && R.shapes_gone) {
+        void *next = *(void **)R.shapes_gone;
+        oskshim_free(R.shapes_gone);
+        R.shapes_gone = next;
+    }
+}
+
 static void meta_free(ResSlot *s) {
     if (!s->meta) return;
     for (u32 i = 0; i < s->meta->dep_count; i++)
         if (s->meta->deps[i]) osk_res_release(s->meta->deps[i]);
-    if (s->meta->mesh_occ) oskshim_free(s->meta->mesh_occ);
+    shape_free(s->meta->mesh_occ);
     free(s->meta->cloud);
     oskshim_heap_free(R.meta_heap, s->meta);
     s->meta = NULL;
@@ -911,6 +931,8 @@ int osk_res_mesh_occ(OskResMesh h, OskResMeshOcc *out) {
         out->tris = osk_mesh_occluder_tris(o);
         out->vert_count = o->vert_count;
         out->tri_count = o->tri_count;
+        out->parts = osk_mesh_occluder_parts(o);
+        out->part_count = o->part_count;
         out->area_score = o->area_score;
     }
     return 1;
@@ -1491,7 +1513,14 @@ static void lod_snow_patch_buf(u64 key, u8 *p, u32 size, u32 *verts_out, int *pa
     *verts_out = e->vertex_count;
 }
 
-/* Streams and channels: the original lets their pattern run along the texture coordinates of the mesh, which follow its bends, and
+/* The holes of distant houses (carved gables, fences, scaffolds): the converted blocks do not say that the game cuts them out, and
+ * they came out as black plates. Only the blocks that have any (one triangle in 60) get the test: it costs a tiled GPU a lot. A
+ * mountain's rock (the shapes with vertex colours) has none. After lod_snow_patch, which leaves the normal map of tested ones out. */
+static void lod_holes_patch(u64 key, OskMaterial *mats, u32 nmat) {
+    (void)key, (void)mats, (void)nmat;
+}
+
+/* Streams and channels: the original lets their waves go along the texture coordinates of the mesh, which follow its bends, and
  * only still water and rivers go in the directions of the world. The converted meshes have the coordinates but do not say so, and the
  * streams of Whiterun, Markarth and the tundra flowed across their beds or uphill. */
 static void water_flow_patch(u64 key, OskMaterial *mats, u32 nmat) {
@@ -1558,8 +1587,9 @@ static int on_mesh_payload(u32 idx) {
     } else {
         if (R.ls_count) lod_snow_patch(src_key(s), (u8 *)s->dst, size);
         if (R.at_count) at_solid_patch(src_key(s), (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
-        water_flow_patch(src_key(s), (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
+        lod_holes_patch(src_key(s), (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
         skin_patch(s->look, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
+        water_flow_patch(src_key(s), (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
         layers_patch((OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
     }
     OskMaterial mats_stack[64];
@@ -1606,9 +1636,9 @@ static int on_mesh_payload(u32 idx) {
     m->lod_cells = (osk_mesh_cell_table((const OskMeshHeader *)p, size) != NULL) || btr_l4;
     m->material_count = (u16)nmat;
     m->dep_count = (u16)(nmat * RES_MAT_DEPS);
-    memcpy(m->sphere, h->sphere, sizeof m->sphere);
-    memcpy(m->bounds, h->bounds_min, sizeof(f32) * 3);
-    memcpy(m->bounds + 3, h->bounds_max, sizeof(f32) * 3);
+    osk_le32_copy(m->sphere, h->sphere, sizeof m->sphere);
+    osk_le32_copy(m->bounds, h->bounds_min, sizeof(f32) * 3);
+    osk_le32_copy(m->bounds + 3, h->bounds_max, sizeof(f32) * 3);
     m->subs = (OskResSubmeshInfo *)(m + 1);
     m->deps = (u32 *)(m->subs + nsub);
     if (nbb) { /* after the deps: u32 aligned, the records hold only u16/u8/f32 */
@@ -1896,8 +1926,9 @@ static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
             if (R.ls_count) lod_snow_patch_buf(src_key(s), pl, size, &ls_verts, &ls_patched, &ls_stale);
             if (R.at_count) at_solid_patch_buf(src_key(s), (OskMaterial *)(void *)(pl + h->material_offset),
                                                h->material_count, &at_mats, &at_stale);
-            water_flow_patch(src_key(s), (OskMaterial *)(void *)(pl + h->material_offset), h->material_count);
+            lod_holes_patch(src_key(s), (OskMaterial *)(void *)(pl + h->material_offset), h->material_count);
             skin_patch(s->look, (OskMaterial *)(void *)(pl + h->material_offset), h->material_count);
+            water_flow_patch(src_key(s), (OskMaterial *)(void *)(pl + h->material_offset), h->material_count);
             layers_patch((OskMaterial *)(void *)(pl + h->material_offset), h->material_count);
             if (h->bounds_max[0] - h->bounds_min[0] < HOLES_WIDEST && h->bounds_max[1] - h->bounds_min[1] < HOLES_WIDEST)
                 osk_lod_holes_split(s_holes, s_hole_count, pl, size); /* (after the snow: its entry is told by the header) */
@@ -2098,7 +2129,9 @@ static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
             s->io_levels = osk_mesh_levels_build(pl, size);
             s->io_runs = osk_mesh_runs_build(pl, size, s->io_levels); /* (after the cells of a distant block's ground are in order) */
             s->io_fx = osk_fx_trim_build(pl, size);
+#ifndef OSK_ANDROID /* (the OpenGL renderers do not ask) */
             s->io_edges = osk_mesh_edges_build(pl, size);
+#endif
 #ifdef OSK_ANDROID
             s->io_cloud = osk_mesh_cloud_build(pl, size);
 #else
@@ -2385,6 +2418,23 @@ u32 osk_res_drop_cached(void) {
     while (evict_one(OSK_RES_TEXTURE)) n++;
     R.stats.cache_drops += n;
     return n;
+}
+
+u32 osk_res_free_oldest(u32 n) {
+    static const u32 k_types[3] = {OSK_RES_MESH, OSK_RES_TERRAIN, OSK_RES_TEXTURE}; /* (at the same age a mesh first: its textures follow) */
+    u32 done = 0;
+    if (!R.initialized) return 0;
+    for (; done < n; done++) {
+        u32 best = NONE, age = 0;
+        for (u32 k = 0; k < 3; k++) {
+            const u32 idx = R.lru_head[k_types[k]];
+            if (idx == NONE) continue;
+            const u32 a = R.frame - R.slots[idx].touch_frame;
+            if (best == NONE || a > age) best = k_types[k], age = a;
+        }
+        if (best == NONE || !evict_one(best)) break;
+    }
+    return done;
 }
 
 static u32 downgrade_lowest(f32 below, u32 need);

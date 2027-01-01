@@ -35,16 +35,19 @@ typedef struct Prop {
     u8 prev;               /* the set drawn until that one is in memory (a word wall's next light), + 1 */
     const OskPropSeq *prev_seq;
     f32 prev_t;
+    const OskPropSeq *from_seq; /* how it stood when this sequence began, which comes over from there in `blend` seconds */
+    f32 from_t, blend;
     u32 stamp;             /* tick it was started in: it does not move in that one */
     /* translation */
     u8 gliding, held;
     f32 tt, tdur;
     f32 p0[3], p1[3], q0[4], q1[4];
     /* this tick's */
-    u8 posed, off, hidden, col_in, col_n, col_todo;
+    u8 posed, off, hidden, col_in, col_n, col_todo, hung;
     f32 base[12], world[12]; /* where it is without / with a transform of the whole */
     u32 look;
     u16 ref_flags;
+    u32 host; /* the reference it hangs on, 0 = none */
     /* another model (osk_world_ref_set_mesh) */
     u8 swap, swap_flags;
     u64 swap_mesh;
@@ -74,11 +77,14 @@ static struct { /* survives osk_world_shutdown: the app sets these once */
     void *motion_user;
     OskWorldPropCollider col;
     int has_col;
+    const OskWorldPropAttach *att;
+    u32 natt;
 } H;
 
 void osk_world_prop_set_event_fn(OskWorldPropEventFn fn, void *user) { H.ev = fn, H.ev_user = user; }
 void osk_world_prop_set_clip_fn(OskWorldPropClipFn fn, void *user) { H.clip = fn, H.clip_user = user; }
 void osk_world_prop_set_motion_fn(OskWorldPropMotionFn fn, void *user) { H.motion = fn, H.motion_user = user; }
+void osk_world_prop_set_attached(const OskWorldPropAttach *list, u32 count) { H.att = list, H.natt = list ? count : 0; }
 void osk_world_prop_set_collider(const OskWorldPropCollider *c) {
     memset(&H.col, 0, sizeof H.col);
     H.has_col = c != NULL;
@@ -163,6 +169,20 @@ static u64 track_mesh(const OskPropTrack *t) { return (u64)t->mesh[1] << 32 | t-
 static const OskPropTrack *prop_tracks(const Prop *p, u32 *n) {
     *n = p->clip && p->seq ? p->seq->track_count : 0;
     return *n ? osk_prop_anim_tracks(p->clip, p->seq) : NULL;
+}
+/* Track i of what it plays, now (as osk_prop_anim_sample): on the way over from how it stood before, if its graph blends. */
+static int track_now(const Prop *p, const OskPropTrack *t, u32 i, f32 m[12]) {
+    const int on = osk_prop_anim_sample(p->clip, &t[i], p->t, m);
+    if (on < 0 || p->t >= p->blend) return on;
+    f32 a[12], qa[4], qb[4], q[4], pos[3];
+    if (p->from_seq && p->from_seq->track_count == p->seq->track_count) {
+        if (osk_prop_anim_sample(p->clip, &osk_prop_anim_tracks(p->clip, p->from_seq)[i], p->from_t, a) < 0) return on; /* (it was not to be seen) */
+    } else osk_prop_anim_sample(p->clip, &(OskPropTrack){.key_count = 0}, 0.f, a);
+    const f32 v = p->t / p->blend, u = v * v * (3.f - 2.f * v);
+    osk_m34_to_quat(a, 1.f, qa), osk_m34_to_quat(m, 1.f, qb), osk_quat_slerp(qa, qb, u, q);
+    for (int k = 0; k < 3; k++) pos[k] = a[k * 4 + 3] + (m[k * 4 + 3] - a[k * 4 + 3]) * u;
+    osk_m34_from_quat(q, pos, 1.f, m);
+    return 1;
 }
 /* The track that moves the mesh as a whole, if that is all the sequence does. */
 static const OskPropTrack *whole_track(const Prop *p) {
@@ -260,7 +280,7 @@ static void prop_unbind(Prop *p) {
     p->cell = 0;
     p->clip = NULL;
     p->comes = 0;
-    p->seq = NULL;
+    p->seq = p->from_seq = NULL, p->blend = 0.f;
     p->hidden = p->posed = 0;
 }
 static void prop_free(Prop *p) {
@@ -277,7 +297,7 @@ static void prop_bind(Prop *p, u32 cell, u32 ref) {
     const OskCellRef *r = &c->refs[ref];
     p->cell = cell;
     p->ref = ref;
-    p->mesh = r->mesh_index < c->mesh_count ? c->mesh_keys[r->mesh_index] : 0;
+    p->mesh = r->mesh_index < c->mesh_count ? c->mesh_keys[r->mesh_index].v : 0;
     p->scale = r->scale > 0.f ? r->scale : 1.f;
     p->ref_flags = r->flags;
     p->look = (u32)osk_world_snow_lookup(r->base_form_id) | osk_world_shade_lookup(r->form_id) << 8;
@@ -320,6 +340,17 @@ static Prop *prop_get(u32 form) {
     if (!p && !(p = prop_new(form))) return NULL;
     prop_bind(p, cell, ref);
     return p;
+}
+/* What hangs on it goes with it from now on. */
+static void kids_in(const Prop *p, int depth) {
+    for (u32 i = 0; i < H.natt; i++) {
+        if (H.att[i].on != p->form || H.att[i].ref == p->form) continue;
+        Prop *k = prop_get(H.att[i].ref);
+        if (!k) continue;
+        k->host = p->form;
+        k->stamp = P.tick;
+        if (depth < 4) kids_in(k, depth + 1);
+    }
 }
 
 /* ---------------- animation ---------------- */
@@ -373,6 +404,8 @@ int osk_world_prop_play(u32 ref_id, const char *anim, const char *wait_event, f3
     name_copy(p->anim, anim);
     name_copy(p->wait, wait_event);
     if (set_ready(p->parts)) p->prev_seq = p->seq, p->prev_t = p->t;
+    p->from_seq = p->seq, p->from_t = p->t;
+    p->blend = seq && !(flags & OSK_PROP_PLAYF_INSTANT) ? (f32)(seq->flags >> OSK_PROP_SEQ_BLEND_SHIFT) / 16.f : 0.f;
     p->seq = seq;
     p->source = (u8)source;
     p->playing = 1;
@@ -385,6 +418,7 @@ int osk_world_prop_play(u32 ref_id, const char *anim, const char *wait_event, f3
     p->v1 = to;
     p->stamp = P.tick;
     parts_in(p);
+    kids_in(p, 0);
     return source;
 }
 
@@ -423,6 +457,7 @@ static void anim_step(Prop *p, f32 dt) {
             anim_waited(p);
             t1 -= p->dur;
             if (t1 < p->dur) text_keys(p, 0.f, t1, 0);
+            p->blend = 0.f;
         }
         if (t1 >= p->dur) t1 = 0.f;
         else if (t0 + dt * p->speed < p->dur) text_keys(p, t0, t1, 0);
@@ -479,6 +514,7 @@ int osk_world_ref_translate_to(u32 ref_id, const f32 pos[3], const f32 rot[3], f
     p->tt = s > 1e-4f ? 0.f : p->tdur;
     p->gliding = p->held = 1;
     p->stamp = P.tick;
+    kids_in(p, 0);
     return 1;
 }
 int osk_world_ref_stop_translation(u32 ref_id) {
@@ -497,7 +533,7 @@ int osk_world_ref_stop_translation(u32 ref_id) {
 /* Transform of the whole mesh on top of `base`; 1 = not the identity. */
 static int whole_pose(const Prop *p, f32 m[12]) {
     const OskPropTrack *t = whole_track(p);
-    if (t) return osk_prop_anim_sample(p->clip, t, p->t, m);
+    if (t) return track_now(p, t, 0, m);
     if (p->clip || !p->fitted) return 0;
     return osk_prop_motion_at(&p->motion, p->v, m);
 }
@@ -506,7 +542,7 @@ static int tracks_posed(const Prop *p) {
     const OskPropTrack *t = prop_tracks(p, &n);
     f32 m[12];
     for (u32 i = 0; i < n; i++)
-        if (t[i].flags & OSK_PROP_TRACK_LIT || osk_prop_anim_sample(p->clip, &t[i], p->t, m)) return 1;
+        if (t[i].flags & OSK_PROP_TRACK_LIT || track_now(p, t, i, m)) return 1;
     return 0;
 }
 static int passable(const Prop *p) { /* a door that stands open, or swings: one walks through its leaf */
@@ -526,11 +562,25 @@ static u32 solid_parts(const Prop *p, int pose, OskWorldPropPart *out) {
     }
     for (u32 i = 0; i < n; i++) {
         f32 m[12];
-        if (t[i].flags & OSK_PROP_TRACK_PASSABLE || osk_prop_anim_sample(p->clip, &t[i], p->t, m) < 0) continue;
+        if (t[i].flags & OSK_PROP_TRACK_PASSABLE || track_now(p, t, i, m) < 0) continue;
         out[k].mesh = track_mesh(&t[i]);
         osk_m34_mul(p->base, m, out[k++].world);
     }
     return k;
+}
+/* On from where it stands by itself to where the thing it hangs on has taken it: as far as that is from its placement. */
+static void host_move(const Prop *p, f32 m[12]) {
+    const Prop *h = prop_find(p->host);
+    const OskCellRef *r = h ? prop_ref(h) : NULL;
+    if (!r || !h->posed || !memcmp(h->world, r->world, sizeof h->world)) return;
+    f32 d[12];
+    const f32 k = 1.f / (h->scale * h->scale);
+    for (int a = 0; a < 3; a++) {
+        for (int b = 0; b < 3; b++)
+            d[a * 4 + b] = (h->world[a * 4] * r->world[b * 4] + h->world[a * 4 + 1] * r->world[b * 4 + 1] + h->world[a * 4 + 2] * r->world[b * 4 + 2]) * k;
+        d[a * 4 + 3] = h->world[a * 4 + 3] - (d[a * 4] * r->world[3] + d[a * 4 + 1] * r->world[7] + d[a * 4 + 2] * r->world[11]);
+    }
+    osk_m34_mul(d, m, m);
 }
 /* Where it is now, whether world.c still draws the placement, and what one bumps into. */
 static void prop_pose(Prop *p) {
@@ -538,6 +588,7 @@ static void prop_pose(Prop *p) {
     if (!r) return;
     f32 base[12], m[12];
     base_matrix(p, r, base);
+    if (p->host) host_move(p, base);
     const int off = we_ref_off(p->cell, p->ref), whole = whole_pose(p, m), pose = whole || (p->seq && tracks_posed(p));
     const int away = memcmp(base, r->world, sizeof base) != 0;
     if (memcmp(base, p->base, sizeof base) || off != p->off) p->col_todo = 1;
@@ -568,7 +619,14 @@ static void prop_pose(Prop *p) {
     p->col_n = (u8)n;
     p->col_todo = 0;
 }
+static void hung_pose(Prop *p, int depth) { /* after what it hangs on */
+    Prop *h = p->hung && depth < 4 ? prop_find(p->host) : NULL;
+    if (h) hung_pose(h, depth + 1);
+    if (p->hung && p->cell) prop_pose(p);
+    p->hung = 0;
+}
 void wp_update(f32 dt) {
+    u32 hung = 0;
     P.tick++;
     grave_run(0);
     for (u32 i = 0; i < P.n; i++) {
@@ -587,9 +645,11 @@ void wp_update(f32 dt) {
                 if (!p->playing) p->col_todo = 1;
             }
         }
-        if (p->cell) prop_pose(p);
+        if (p->host) p->hung = 1, hung++;
+        else if (p->cell) prop_pose(p);
         for (u32 k = P.qn; k && event_pop(); k--) {} /* with everything in its place; may start, stop or clear any */
     }
+    for (u32 i = 0; hung && i < P.n; i++) if (P.e[i].hung) hung_pose(&P.e[i], 0);
     for (u32 k = P.qn; k && event_pop(); k--) {} /* of references that went with their cell */
 }
 
@@ -617,6 +677,8 @@ void wp_cell_event(const OskWorldCell *c, int ready) {
         prop_bind(p, c->id, k);
         any--;
     }
+    for (u32 i = 0; H.natt && i < P.n; i++) /* (what came back moved, or moves) */
+        if (P.e[i].form && P.e[i].cell == c->id && !P.e[i].host && !at_rest(&P.e[i])) kids_in(&P.e[i], 0);
 }
 void osk_world_prop_clear(u32 ref_id) {
     Prop *p = prop_find(ref_id);
@@ -685,9 +747,9 @@ u32 wp_build(u32 flip, const WpDraw **out) {
             const OskPropTrack *t = parts ? osk_prop_anim_tracks(p->clip, seq) : NULL;
             for (u32 k = 0; parts && k < seq->track_count && k < P.pt[set - 1u].n; k++) {
                 f32 m[12];
-                if (osk_prop_anim_sample(p->clip, &t[k], at, m) < 0) continue;
+                if ((last ? osk_prop_anim_sample(p->clip, &t[k], at, m) : track_now(p, t, k, m)) < 0) continue;
                 osk_m34_mul(p->base, m, m);
-                osk_m34_point(m, t[k].sphere, s);
+                osk_m34_point(m, OSK_F4(t[k].sphere), s);
                 s[3] = t[k].sphere[3] * p->scale;
                 draw_add(flip, p, P.pt[set - 1u].mesh[k], m, s, 1, t[k].flags & OSK_PROP_TRACK_LIT ? at : -1.f);
             }
@@ -818,7 +880,7 @@ u64 osk_world_ref_model(u32 ref_id) {
     u32 cell, ref;
     if (!ref_id || !w_ref_find(ref_id, &cell, &ref)) return 0;
     const OskWorldCell *c = osk_world_cell(cell);
-    return c->refs[ref].mesh_index < c->mesh_count ? c->mesh_keys[c->refs[ref].mesh_index] : 0;
+    return c->refs[ref].mesh_index < c->mesh_count ? c->mesh_keys[c->refs[ref].mesh_index].v : 0;
 }
 static const Prop *prop_at(u32 cell, u32 ref) {
     for (u32 i = 0; i < P.n; i++)
@@ -847,7 +909,7 @@ u32 wp_moved_parts(u32 cell_id, u32 ref_index, OskWorldPropPart *out, f32 (*sphe
         const int gone = osk_prop_anim_sample(p->clip, &t[i], p->t, m) < 0;
         osk_m34_mul(p->base, m, out[i].world);
         out[i].mesh = gone || t[i].flags & OSK_PROP_TRACK_PASSABLE ? 0 : track_mesh(&t[i]);
-        osk_m34_point(out[i].world, t[i].sphere, sphere[i]);
+        osk_m34_point(out[i].world, OSK_F4(t[i].sphere), sphere[i]);
         sphere[i][3] = gone ? -1.f : t[i].sphere[3] * p->scale;
     }
     return n;

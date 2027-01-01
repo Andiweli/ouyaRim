@@ -9,6 +9,7 @@
 #define OSK_LANDHIDE_H
 
 #include "types.h"
+#include <osk/le_begin.h>
 
 #define OSK_LANDHIDE_MAGIC OSK_FOURCC('O', 'S', 'L', 'H')
 #define OSK_LANDHIDE_VERSION 1
@@ -28,5 +29,7 @@ typedef struct OskLandHideEntry {
     u32 quads; /* bit q: quadrant q is not drawn */
 } OskLandHideEntry;
 OSK_STATIC_ASSERT(sizeof(OskLandHideEntry) == 12, "OskLandHideEntry size");
+
+#include <osk/le_end.h>
 
 #endif
