@@ -5467,7 +5467,9 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
     } else if (a->d_clip == CLIP_D_COMES || a->d_clip == CLIP_D_HOLELAND || a->d_clip == CLIP_D_PLEAVE || a->d_clip == CLIP_D_HOLELEAVE ||
                a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE || a->d_clip == CLIP_D_LAND || a->d_clip == CLIP_D_TAKEOFF) {
         if (a->d_on) { if (a->perched) d_play(a, idle, 1); else d_stop(a); }
-    } else if (a->perched && !a->d_on) d_play(a, idle, 1);
+    } else if (a->perched) {
+        if (!a->d_on || (a->d_loop && a->d_clip != idle)) d_play(a, idle, 1);
+    } else if (a->d_on && a->d_loop) d_stop(a); /* in the air nothing it stood or sat with is left: Alduin came to Kynesgrove with the ground's idle, its wings folded */
     /* issue #4: a shout from a tower perch is the graph's ST_Perch_Tower_Shout (inhale, exhale), as on the rock and word
      * wall perches; it used to be the Alduin tower roar, so Helgen's keep top and scene C's wall roared where the game
      * draws breath and shouts (scene C: fire down into the street). The roar is kept for data without the two clips. */
