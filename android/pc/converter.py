@@ -1,6 +1,6 @@
 # ouyaRim-Converter: makes the folder "ouyaRim" for the OUYA's USB drive out of the user's own Skyrim (2011 or Special Edition, Steam).
 # OpenSK-Vita's converter does the work (scripts/convert_all.py); this asks the questions and lays out what the OUYA needs.
-import filecmp, os, shutil, subprocess, sys, time
+import filecmp, json, os, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -9,6 +9,7 @@ import convert_all
 import opensk_install as inst
 
 WORK, DATA, NEW = (os.path.join(ROOT, n) for n in ('Work', 'ouyaRim', 'ouyaRim-new-only'))
+ANSWERS = os.path.join(ROOT, 'answers.json')  # of a run that has not come to its end: the next one goes on with them
 STEPS = {
     'records': 'Items, people, quests', 'scripts': 'Scripts', 'questai': 'What people do', 'env': 'Weather and sky',
     'world': 'The world, first pass', 'anims': 'Movements', 'horses': 'Horses', 'werewolf': 'Werewolf', 'killmoves': 'Killing blows',
@@ -209,16 +210,18 @@ def lay_out():
     return total
 
 
-def main():
-    print('ouyaRim-Converter %s\n' % inst.release_version())
-    print('It makes the folder "ouyaRim" for the USB drive of your OUYA from your own Skyrim.\nYour Skyrim is only read, never changed.')
-    need_programs()
-    files, _ = inst.manifest_state(WORK)
-    if files and inst.optional_pending(WORK) and ask(
-            'The last run has made everything but the tables of what is in view in the walled cities. The game runs without them,\n'
-            'a little slower in the cities.', ['Go on and make them, too', 'Finish without them']) == 2:
-        done(lay_out())
-        return
+def last_answers():
+    try:
+        with open(ANSWERS, encoding='utf-8') as f:
+            a = json.load(f)
+        if not skyrim_problem(a['data']) and a['lang'] in convert_all.found_languages(a['data']):
+            return {k: a[k] for k in ('data', 'lang', 'addons', 'voices')}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def questions():
     data = find_skyrim()
     lang = find_language(data)
     there = [name for _, name in convert_all.dlcs_there(data)]
@@ -228,6 +231,26 @@ def main():
     voices = ask('Do you want the voices of all people? They take about %s GB.\n'
                  'Without them most people outside Riverwood and Whiterun are silent, but the subtitles are there.' %
                  ('3.4' if addons else '2.8'), ['Yes', 'No']) == 1
+    return {'data': data, 'lang': lang, 'addons': addons, 'voices': voices}
+
+
+def main():
+    print('ouyaRim-Converter %s\n' % inst.release_version())
+    print('It makes the folder "ouyaRim" for the USB drive of your OUYA from your own Skyrim.\nYour Skyrim is only read, never changed.')
+    need_programs()
+    files, _ = inst.manifest_state(WORK)
+    a = last_answers()
+    if files and inst.optional_pending(WORK):
+        if ask('The last run has made everything but the tables of what is in view in the walled cities. The game runs\n'
+               'without them, a little slower in the cities.', ['Go on and make them, too', 'Finish without them']) == 2:
+            done(lay_out())
+            return
+    elif a and ask('The last run was stopped before its end: %s, %s.' % (inst.with_edition(a['data']), a['lang']),
+                   ['Go on with it', 'Answer the questions again']) == 2:
+        a = None
+    a = a or questions()
+    data, lang, addons, voices = a['data'], a['lang'], a['addons'], a['voices']
+    there = [name for _, name in convert_all.dlcs_there(data)]
     need_ffmpeg()
     print('\nSkyrim:   %s\nLanguage: %s\nAdd-ons:  %s' % (inst.with_edition(data), lang, ', '.join(there) if addons else 'none'))
     size = 10 if addons else 8
@@ -237,13 +260,17 @@ def main():
     if free < need:
         raise Stop('Only %d GB are free on this drive, %d are needed. Please move the whole folder of the converter\n'
                    'to a drive with more space.' % (free, need))
-    print('\nConverting, from a few minutes to half an hour. Several steps run at the same time. You can close this window at any time,\n'
-          'the next start goes on where it stopped.\n', flush=True)
+    with open(ANSWERS, 'w', encoding='utf-8') as f:
+        json.dump(a, f)
+    print('\nConverting, from a few minutes to half an hour. Several steps run at the same time.\n'
+          'You can close this window at any time, the next start goes on where it stopped.\n', flush=True)
     convert(data, lang, addons, voices)
     done(lay_out())
 
 
 def done(total):
+    if os.path.isfile(ANSWERS):
+        os.remove(ANSWERS)
     print('\nDone: %d MB in\n  %s\n\nCopy the folder "ouyaRim" to the top level of the USB drive, not into another folder.\n'
           'Is there one already? Then copy into it and keep its folder "saves": your saved games are in there.' % (total // 1000000, DATA))
     print('You can delete the folder "Work" when everything is on the USB drive. With it, a later run only makes what is new.\n'
