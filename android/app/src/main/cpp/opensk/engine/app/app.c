@@ -9760,12 +9760,15 @@ static int q3_walled_in(void *user, u32 ref, const f32 pos[3], f32 out[3]) {
 /* Quest actors about a place the player comes to (OskQuestWalkFns.settle): a floor of theirs, on the storey of `at` and not far from it, with a way there. */
 #define WAY_ASKED 1500.f /* (farther off the search for a way takes long, and gives up in a large cave) */
 typedef struct About { const f32 *at; f32 radius; u32 asked; } About;
-static int floor_under(const f32 c[3]) {
+static int floor_near(const f32 c[3], f32 *z) {
     static const f32 down[3] = {0.f, 0.f, -1.f};
     const f32 o[3] = {c[0], c[1], c[2] + 60.f};
     OskRayHit hit;
-    return osk_collision_raycast(A.col, o, down, 110.f, &hit) && hit.normal[2] > 0.7f;
+    if (!osk_collision_raycast(A.col, o, down, 110.f, &hit) || hit.normal[2] <= 0.7f) return 0;
+    *z = hit.point[2];
+    return 1;
 }
+static int floor_under(const f32 c[3]) { f32 z; return floor_near(c, &z); }
 static int way_about(const f32 at[3], const f32 c[3]) {
     static f32 pts[OSK_NAV_MAX_PATH][3];
     return osk_nav_find_path(at, c, pts, OSK_NAV_MAX_PATH) != 0;
@@ -9788,16 +9791,25 @@ static int wall_between(const f32 a[3], const f32 b[3]) {
 }
 static int level_foot(void *at, const f32 c[3]) { return fabsf(c[2] - ((const f32 *)at)[2]) < 80.f && floor_under(c); }
 static int can_be(const f32 p[3], const f32 about[3]) {
-    f32 near[3];
+    f32 near[3], z;
+    const int floor = floor_near(p, &z);
+    if (floor && z - p[2] > 24.f) return 0; /* (up to his knees in it: on his way up he was stopped there) */
     if (osk_nav_stands(p)) return !DR.interior || fabsf(p[0] - about[0]) + fabsf(p[1] - about[1]) > WAY_ASKED || way_about(about, p);
-    if (!floor_under(p)) return 0;
+    if (!floor) return 0;
     /* (beside the navmesh, in the open: on a dais, behind a table) */
     if (!osk_nav_footing(p, 320.f, level_foot, (void *)(uintptr_t)p, near)) memcpy(near, about, sizeof near);
     return !wall_between(p, near);
 }
-/* Arrived at a room by the map, but on another storey: the way there is measured on the map only (Saadia stood on the stairs under hers, and sat
- * down in the kitchen). Not in a large place, a cave goes up and down. */
-static int storey_off(const f32 p[3], const f32 about[3], f32 radius, int there) { return there && DR.interior && radius <= 512.f && fabsf(p[2] - about[2]) > 160.f; }
+static int q3_storey(void *user, const f32 at[3], const f32 of[3], u32 cell) {
+    (void)user;
+    static const f32 down[3] = {0.f, 0.f, -1.f};
+    const f32 o[3] = {of[0], of[1], of[2] + 32.f};
+    OskRayHit hit;
+    if (!DR.interior || cell != DR.interior_cell || !A.col || !solid_about(of)) return -1;
+    return !osk_collision_raycast(A.col, o, down, 1024.f, &hit) || fabsf(at[2] - hit.point[2]) <= 160.f;
+}
+/* Arrived by the map, but on another storey: saves have people there. (Not in a large place, a cave goes up and down.) */
+static int storey_wrong(const f32 p[3], const f32 about[3], f32 radius, int there) { return there && DR.interior && radius <= 512.f && fabsf(p[2] - about[2]) > 160.f; }
 static int q3_settle(void *user, u32 ref, const f32 about[3], f32 radius, int there, u32 world, u32 cell, const f32 pos[3], f32 *out) {
     (void)user;
     OskActorState as;
@@ -9806,8 +9818,8 @@ static int q3_settle(void *user, u32 ref, const f32 about[3], f32 radius, int th
     const int here = osk_actors_get_loaded(ref, &as);
     if (here && (as.dead || as.talking || as.combat || as.at_furniture || as.dragon || as.swimming || as.kneels)) return 1;
     if (!A.col || !solid_about(pos) || !floor_under(about)) return 0; /* (walls and floors are still to come) */
-    const int ok = !storey_off(pos, about, radius, there) && can_be(pos, about);
-    if (ok && (!here || (!storey_off(as.pos, about, radius, there) && can_be(as.pos, about)))) return 1;
+    const int ok = !storey_wrong(pos, about, radius, there) && can_be(pos, about);
+    if (ok && (!here || (!storey_wrong(as.pos, about, radius, there) && can_be(as.pos, about)))) return 1;
     if (here && as.visible && DR.phase == OSK_APP_TRANSITION_NONE) return 0; /* (not before the player's eyes) */
     if (ok) { memcpy(out, pos, 12); return 2; }
     About b = {about, radius, 0};
@@ -13916,6 +13928,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         wf.path = q3_path;
         wf.stroll = q3_stroll;
         wf.settle = q3_settle;
+        wf.storey = q3_storey;
         wf.beside = q3_beside;
         wf.walled_in = q3_walled_in;
         wf.set_motion_type = q3_set_motion_type;

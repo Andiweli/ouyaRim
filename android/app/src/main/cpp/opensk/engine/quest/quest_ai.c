@@ -1139,6 +1139,12 @@ static int same_floor(OskQuestSys *qs, const Spot *at, const f32 to[3]) {
     if (fabsf(at->pos[2] - to[2]) <= 160.f) return 1;
     return !qs->wf.ground || !qs->wf.ground(qs->wf.user, to[0], to[1], to[2] + 32.f, at->world, at->cell, &gz) || fabsf(at->pos[2] - gz) <= 160.f;
 }
+/* About a place indoors he is there on its storey only: Saadia, sent up to her room (MS08 160), came within 250 of it down in the kitchen and
+ * stayed there, or on the stairs. Where the game does not know the floor he goes on, all the way to the place if need be. */
+static int storey_off(OskQuestSys *qs, const AiActor *a, const f32 at[3]) {
+    if (!a->goal_cell || !qs->wf.storey || (a->proc != OSK_AIPROC_SANDBOX && a->proc != OSK_AIPROC_WANDER) || fabsf(at[2] - a->goal[2]) <= 160.f) return 0;
+    return qs->wf.storey(qs->wf.user, at, a->goal, a->goal_cell) != 1;
+}
 static int pulls(const OskQuestSys *qs, u32 ref) { /* a cart */
     for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == ref) return 1;
     return 0;
@@ -1155,7 +1161,7 @@ static void about_settle(OskQuestSys *qs, AiActor *a, AiProcAux *ax, f32 dt) {
     if (!r || !(r->flags & RS_MOVED) || !same_space(r->world, r->cell, ax->anchor_world, ax->anchor_cell) || a->mount || a->mounted) return;
     for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return; /* (it pulls a cart) */
     f32 to[3];
-    const int is = qs->wf.settle(qs->wf.user, a->ref, ax->anchor, a->radius, !(a->kind == OSK_QAI_DIR_GOTO && !ax->sub_mode), ax->anchor_world, ax->anchor_cell, r->pos, ax->settled ? NULL : to);
+    const int is = qs->wf.settle(qs->wf.user, a->ref, ax->anchor, a->radius, a->kind != OSK_QAI_DIR_GOTO || ax->sub_mode, ax->anchor_world, ax->anchor_cell, r->pos, ax->settled ? NULL : to);
     if (is < 0) ax->settled = 0;
     if (is <= 0 || ax->settled) return;
     ax->settled = 1;
@@ -1212,7 +1218,7 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
     {
         f32 tol = radius > 64.f ? radius : 64.f;
         if (a->stall_t > 2.f && tol < 200.f) tol = 200.f;
-        if (dist2d(at, to) <= tol && same_floor(qs, cur, to)) return 1; /* (others stand there) */
+        if (dist2d(at, to) <= tol && same_floor(qs, cur, to) && !storey_off(qs, a, at)) return 1; /* (others stand there) */
     }
     a->walking = 1;
     if (qs->wf.walled_in && a->stall_t > WALK_SHUT_S && a->stall_t - dt <= WALK_SHUT_S) {
@@ -1709,7 +1715,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
                    (unsigned)a->goal_world, (unsigned)a->goal_cell);
       } }
     const int air = here && !a->live && ai_airborne(qs, a);
-    if (here && !air && dist2d(cur.pos, a->goal) <= radius && same_floor(qs, &cur, a->goal)) { a->moving = 0; return 1; }
+    if (here && !air && dist2d(cur.pos, a->goal) <= radius && same_floor(qs, &cur, a->goal) && !storey_off(qs, a, cur.pos)) { a->moving = 0; return 1; }
     if (osk_quest_actor_bleeding(qs, a->ref)) { a->moving = a->walking = 0, a->stall_t = 0.f; return 0; } /* on its knees: it goes nowhere until it is up again (Ildari, beaten, slid off to where her orders send her) */
     /* a dragon goes through no door: Paarthurnax, about to greet the player, came after him into High Hrothgar and hung in its hall
      * (MQ301 10). He waits where he is until the player is back */
@@ -1790,7 +1796,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     if (a->mount && !a->on_dragon) set_logical(qs, a->mount, cur.pos, cur.world, cur.cell);
     a->moving = 1;
     qs->ai_st.moves_logical++;
-    return here && dist2d(cur.pos, a->goal) <= radius;
+    return here && dist2d(cur.pos, a->goal) <= radius && !storey_off(qs, a, cur.pos);
 }
 
 /* The player waited, slept or travelled and `a` was on its way: it is there, anywhere within the radius of the place. (Seen in the

@@ -6532,7 +6532,8 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         /* On another floor right over or under it he is not there yet (the bride on the balcony over her chair, DB05): what
          * counts is the floor at the goal, a marker may hang in the air. */
         int level = 1;
-        if (fabsf(a->q_goal[2] - a->pos[2]) > 160.f && gx * gx + gy * gy < 256.f * 256.f) {
+        const f32 over = a->q_may && G.loc.cell && stay > 256.f ? stay : 256.f; /* (about a place indoors, as far as it goes: quest_ai.c's storey_off) */
+        if (fabsf(a->q_goal[2] - a->pos[2]) > 160.f && gx * gx + gy * gy < over * over) {
             if (memcmp(a->q_floor_of, a->q_goal, sizeof a->q_floor_of) || !a->q_floor_at || G.frame - a->q_floor_at > 30u) {
                 a->q_floor = ground_any(col, a->q_goal[0], a->q_goal[1], a->q_goal[2] + 32.f, &a->q_floor_ok);
                 memcpy(a->q_floor_of, a->q_goal, sizeof a->q_floor_of), a->q_floor_at = G.frame | !G.frame;

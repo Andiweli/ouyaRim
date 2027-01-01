@@ -576,6 +576,9 @@ typedef struct OskQuestWorldFns {
      * lines, through walls and floors. -1: the game does not know that place (any more), 0: not yet, 1: he can be there, 2: he cannot, `out`
      * is where he can. out NULL: only whether the place is known. there: he counts as arrived, not as on his way. Optional. */
     int (*settle)(void *user, u32 ref, const f32 about[3], f32 radius, int there, u32 world, u32 cell, const f32 pos[3], f32 *out);
+    /* Is `at` on the storey of `of`, a place in interior `cell`? (What counts is the floor there, a marker may hang in the air.) -1: the game
+     * does not know that place (now). Optional. */
+    int (*storey)(void *user, const f32 at[3], const f32 of[3], u32 cell);
     /* The nth place beside `pos` where one more can stand, into `pos`; 0 = none known, -1 = it is still loading. */
     int (*beside)(void *user, f32 pos[3], u32 nth, u32 world, u32 cell);
     /* `ref` at `pos` gets nowhere: 1 and where he can go on from, if he is shut in beside the navmesh (in a hollow pillar). Optional. */
