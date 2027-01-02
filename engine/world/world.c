@@ -2082,11 +2082,15 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
                 f32 prio = (want_draw_d ? 120000.0f : 100000.0f) - d / OSK_CELL_SIZE * 1000.0f + ahead * 2000.0f;
                 if (want_t && (W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) {
                     f32 rp = osk_res_priority(d, 2900.0f, W.proj_scale, 1.0f) * (1.0f + 0.5f * (ahead > 0 ? ahead : 0));
-                    if (!s->terrain)
+                    u8 *met;
+                    if (s->terrain)
+                        osk_res_touch(s->terrain, rp);
+                    else {
                         s->terrain = osk_res_terrain_acquire(
                             osk_synth_key(OSK_ASSET_TERRAIN, W.terrain_world, (u32)x, (u32)y), rp);
-                    else
-                        osk_res_touch(s->terrain, rp);
+                        /* still there from before, but not what lies around it: that came anew, or comes */
+                        if (s->terrain && osk_res_terrain_land(s->terrain, &met)) *met = 0;
+                    }
                 }
                 if (want_d && s->cstate == C_NONE) {
                     /* keep the best MAX_CANDIDATES by priority (insertion into a small sorted array) */
