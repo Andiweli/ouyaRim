@@ -1,8 +1,6 @@
 # ouyaRim
 
-*The Elder Scrolls V: Skyrim* on the **[OUYA](https://en.wikipedia.org/wiki/Ouya)** (Android 4.1, Tegra 3). It is a port of
-[OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita), a Skyrim engine written from scratch for the PlayStation Vita, and plays
-your own copy of the game at 960 x 544.
+*The Elder Scrolls V: Skyrim* on the **[OUYA](https://en.wikipedia.org/wiki/Ouya)** (Android 4.1, Tegra 3). It is a port of [OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita), a Skyrim engine written from scratch for the PlayStation Vita, and plays your own copy of the game at 960 x 544.
 
 ![OS](https://img.shields.io/badge/Android%204.1.2-green)
 ![Architecture](https://img.shields.io/badge/architecture-32bit-orange.svg)
