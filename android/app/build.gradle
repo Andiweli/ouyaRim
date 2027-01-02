@@ -7,7 +7,7 @@ android {
         applicationId 'com.ast.ouyarim' + (project.findProperty('testId') ?: '') // -PtestId=.test: beside the installed app
         minSdk 16
         targetSdk 16
-        versionCode 20
+        versionCode 21
         versionName '1.5.1a'
         manifestPlaceholders = [label: project.hasProperty('testId') ? 'Skyrim 1.1' : '@string/app_name']
         ndk { abiFilters 'armeabi-v7a' }
