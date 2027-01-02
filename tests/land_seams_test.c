@@ -11,6 +11,7 @@ typedef struct Cell {
     u8 w[4][N * N][4];
 } Cell;
 
+static u32 thick = 64; /* how much of a layer at most, 0..255: from 65 on, points painted with more than a whole */
 /* Each quadrant takes `layers` of `of` textures, smooth weights; with dropped = 1 as a converter that left one out says it. */
 static void make(Cell *c, u32 layers, u32 of, u32 dropped) {
     memset(c, 0, sizeof *c);
@@ -27,7 +28,7 @@ static void make(Cell *c, u32 layers, u32 of, u32 dropped) {
             } while (again && of >= layers);
         }
         for (u32 v = 0; v < N * N; v++)
-            for (u32 l = 0; l < 4; l++) c->w[q][v][l] = l + 1 < layers ? (u8)rnd_below(64) : (u8)0;
+            for (u32 l = 0; l < 4; l++) c->w[q][v][l] = l + 1 < layers ? (u8)rnd_below(thick) : (u8)0;
     }
 }
 
@@ -57,6 +58,7 @@ static f32 row_apart(const Cell *a, u32 qa, const Cell *b, u32 qb, int north) {
 int main(void) {
     static Cell a, b, c, d, was;
     for (u32 round = 0; round < 200; round++) {
+        thick = round % 3u ? 64 : 200;
         make(&a, 5, 8, 1), make(&b, 5, 8, round & 1u);
         was = a;
         osk_land_seams_inside(&a.h);
@@ -69,7 +71,7 @@ int main(void) {
                 const u32 x = v % N, y = v / N;
                 int sum = 0;
                 for (u32 l = 0; l < 4; l++) sum += a.w[q][v][l];
-                CHECK(sum <= 255);
+                CHECK(sum <= 255 || !memcmp(a.w[q][v], was.w[q][v], 4));
                 if ((q & 1u ? x > 1 : x < N - 2) && (q >> 1 ? y > 1 : y < N - 2)) CHECK(!memcmp(a.w[q][v], was.w[q][v], 4));
             }
         osk_land_seams_inside(&b.h);
@@ -92,6 +94,15 @@ int main(void) {
         was = a, c = b;
         osk_land_seams_inside(&a.h), osk_land_seams_inside(&b.h), osk_land_seams_between(&a.h, &b.h, 1);
         CHECK(!memcmp(&a, &was, sizeof a) && !memcmp(&b, &c, sizeof b));
+        /* the same on both sides, with more than a whole, over two bases: what is taken from the base shows one from the other */
+        make(&a, 3, 3, 1);
+        for (u32 q = 0; q < 2; q++) {
+            a.h.quad[q].layer_keys[0] = 120 + q, a.h.quad[q].layer_keys[1] = 110 + q, a.h.quad[q].layer_keys[2] = 111 - q;
+            for (u32 v = 0; v < N * N; v++) a.w[q][v][0] = a.w[q][v][1] = 200;
+        }
+        osk_land_seams_inside(&a.h);
+        CHECK(row_apart(&a, 0, &a, 1, 0) < 0.02f);
+        CHECK(a.w[0][8 * N + N - 1][0] > 120 && a.w[0][8 * N + N - 1][0] < 135); /* half of each */
         /* one texture twice in a quadrant, and quadrants that have nothing in common */
         make(&a, 5, 3, 1);
         osk_land_seams_inside(&a.h);
