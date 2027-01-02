@@ -2,7 +2,7 @@
 
 ## 1.5.1b
 
-- Dragons in the air beat their wings again. Alduin hung over Kynesgrove with folded wings, and so did others at times.
+- Dragons in the air beat their wings again, also while they land, and fold them only when they stand. They hung over Kynesgrove or dropped out of the sky with folded wings. One that speaks while it lands no longer stops in the air.
 - Fields and other ground no longer end in a hard, straight edge, as at the vegetable garden of Kynesgrove.
 - Whoever attacks your follower has a red dot on the compass too, and the dots are no longer hidden behind the pictures of places.
 
