@@ -24,6 +24,7 @@
 
 #include "world/billboard.h"
 #include "world/idle_motion.h"
+#include "world/land_seams.h"
 #include "world/cull.h"
 #include "world/light_slots.h"
 #include "world/lod_select.h"
@@ -1911,6 +1912,36 @@ void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1
 
 void osk_world_unseen(void) { W.unseen++; }
 
+/* The land of a cell meets that of the cells around it (land_seams.h), once, as soon as it is there; two cells a frame. */
+#define LAND_SEAMS_A_FRAME 2u
+static void land_seams_update(void) {
+    for (u32 i = 0, done = 0; i < W.max_cells && done < LAND_SEAMS_A_FRAME; i++) {
+        const CellSlot *s = &W.cells[i];
+        u8 *met, *its;
+        OskTerrainHeader *h = s->used && s->terrain ? osk_res_terrain_land(s->terrain, &met) : NULL;
+        if (!h || *met) continue;
+        OskTerrainHeader *n[3][3] = {{NULL}};
+        for (u32 j = 0; j < W.max_cells; j++) {
+            const CellSlot *o = &W.cells[j];
+            const s32 x = o->gx - s->gx + 1, y = o->gy - s->gy + 1;
+            if (!o->used || !o->terrain || (u32)x > 2u || (u32)y > 2u || j == i) continue;
+            OskTerrainHeader *t = osk_res_terrain_land(o->terrain, &its);
+            if (t && *its) n[y][x] = t;
+        }
+        osk_land_seams_inside(h);
+        if (n[1][0]) osk_land_seams_between(n[1][0], h, 0);
+        if (n[1][2]) osk_land_seams_between(h, n[1][2], 0);
+        if (n[0][1]) osk_land_seams_between(n[0][1], h, 1);
+        if (n[2][1]) osk_land_seams_between(h, n[2][1], 1);
+        n[1][1] = h;
+        for (u32 k = 0; k < 4; k++) {
+            OskTerrainHeader **lo = &n[k >> 1][k & 1u], **hi = &n[(k >> 1) + 1u][k & 1u];
+            osk_land_seams_corner((OskTerrainHeader *const[4]){lo[0], lo[1], hi[0], hi[1]});
+        }
+        *met = 1, done++;
+    }
+}
+
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (!W.initialized) return;
     W.lod_sim_time += W.sim_dt;
@@ -2116,6 +2147,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         cell_drawn_update(&wd_c, &wd_draw_p, &kd_k);
         lod_cover_update();
         lod_update();
+        land_seams_update();
     }
     if (g_osk_render_sync) s_wl_due = 1; /* T-RTIDLE: osk_world_idle_update */
     else wl_update(cam_pos, W.frame);
