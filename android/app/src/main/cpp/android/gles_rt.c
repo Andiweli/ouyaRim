@@ -106,6 +106,7 @@ static void frame_run(void *p) {
     (void)p;
     const u32 t0 = now_us();
     bury();
+    gl_land_upload();
     gl_first_person_moved(RT.src, &RT.list);
     RT.recorded = 1; /* begin_frame keeps the UI that is there */
     osk_gfx_begin_frame();
@@ -144,6 +145,7 @@ int osk_gfx_rt_record(void) {
 void osk_gfx_rt_kick(const OskFrameView *view, const OskDrawList *list) {
     osk_gfx_rt_sync();
     RT.view = *view, RT.list = *list, RT.src = list;
+    gl_land_hand_over();
     RT.wait_us = RT.wait_acc;
     RT.wait_acc = 0;
     post(frame_run, NULL);

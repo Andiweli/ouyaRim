@@ -497,7 +497,8 @@ static void mesh_kill(GlMesh *g) {
     }
     g_gl.mesh_bytes -= g->bytes;
     gl_shade_hold(1);
-    free(g->subs); free(g->mats); free(g->cells); free(g->anim); free(g->runs); free(g->cpu);
+    free(g->subs); free(g->mats); free(g->cells); free(g->anim); free(g->runs); free(g->cpu); free(g->land);
+    g->land = NULL;
     g->cpu = NULL;
     g->runs = NULL;
     g->subs = NULL, g->mats = NULL, g->cells = NULL, g->anim = NULL;
@@ -718,6 +719,52 @@ static void terrain_tex(GlMesh *g, const OskGpuTexture t[4][5]) {
     }
 }
 
+/* What world/land_seams.c mixes anew once the cells around are there. The game thread changes w, gl_land_hand_over puts what is
+ * new into `up` while the render thread is idle, and that one brings it to the card before its next frame. */
+typedef struct GlLand {
+    OskTerrainHeader h;           /* its weight_offsets lead to w */
+    u8 w[4][OSK_TERRAIN_QUAD_VERTS * OSK_TERRAIN_QUAD_VERTS][4], up[4][OSK_TERRAIN_QUAD_VERTS * OSK_TERRAIN_QUAD_VERTS][4];
+    u8 fresh;                     /* a bit for each quadrant that waits in up */
+    u8 told;
+} GlLand;
+static OskGpuMesh s_land[128], s_land_up[128]; /* told of a change (game thread); for the card (render thread, from the hand-over on) */
+static u32 s_nland, s_nland_up;
+
+OskTerrainHeader *osk_gfx_land(OskGpuMesh h) {
+    const GlMesh *g = gl_mesh_get(h);
+    return g && g->land ? &g->land->h : NULL;
+}
+void osk_gfx_land_changed(const OskTerrainHeader *land) {
+    GlLand *l = (GlLand *)(void *)land;
+    if (l->told || s_nland == OSK_ARRAY_COUNT(s_land)) return;
+    l->told = 1;
+    s_land[s_nland++] = l->h.reserved[0];
+    if (!osk_gfx_rt_on()) gl_land_hand_over(), gl_land_upload();
+}
+void gl_land_hand_over(void) {
+    for (u32 i = 0; i < s_nland; i++) {
+        GlMesh *g = gl_mesh_get(s_land[i]);
+        GlLand *l = g ? g->land : NULL;
+        if (!l) continue;
+        for (u32 q = 0; q < 4; q++)
+            if (memcmp(l->w[q], l->up[q], sizeof l->w[q])) memcpy(l->up[q], l->w[q], sizeof l->w[q]), l->fresh |= (u8)(1u << q);
+        l->told = 0;
+        if (l->fresh) s_land_up[s_nland_up++] = s_land[i];
+    }
+    s_nland = 0;
+}
+void gl_land_upload(void) {
+    for (u32 i = 0; i < s_nland_up; i++) {
+        GlMesh *g = gl_mesh_get(s_land_up[i]);
+        GlLand *l = g ? g->land : NULL;
+        if (!l) continue;
+        for (u32 q = 0; q < 4; q++)
+            if (l->fresh >> q & 1u) gl_vbo(g->vbo), glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)g->subs[q].weight_off, (GLsizeiptr)sizeof l->up[q], l->up[q]);
+        l->fresh = 0;
+    }
+    s_nland_up = 0;
+}
+
 static OskGpuMesh terrain_create(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]) {
     Pend *c = (Pend *)cookie;
     const u8 *p = (const u8 *)c->p;
@@ -768,6 +815,16 @@ static OskGpuMesh terrain_create(void *user, void *cookie, const OskGpuTexture l
     gl_shade_hold(1);
     g->cpu = (u8 *)land, g->bmin[0] = x0, g->bmin[1] = y0;
     gl_shade_hold(0);
+    g->land = (GlLand *)malloc(sizeof *g->land);
+    if (g->land) {
+        GlLand *l = g->land;
+        l->h = *h, l->h.reserved[0] = hd, l->fresh = l->told = 0;
+        for (u32 q = 0; q < 4; q++) {
+            memcpy(l->w[q], p + h->quad[q].weight_offset, sizeof l->w[q]);
+            memcpy(l->up[q], l->w[q], sizeof l->w[q]);
+            l->h.quad[q].weight_offset = (u32)((const u8 *)l->w[q] - (const u8 *)&l->h);
+        }
+    }
     terrain_tex(g, layer_tex);
     mesh_buffers(g, p, c->size, p + h->index_offset, h->index_count * 2);
     pend_free(user, cookie);
